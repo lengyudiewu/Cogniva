@@ -1,8 +1,27 @@
 {
     admin off
-    acme_ca https://acme-v02.api.letsencrypt.org/directory
+    default_sni {$SITE_DOMAIN}
+    on_demand_tls {
+        ask http://web:8080/internal/certificate
+    }
 }
-{$SITE_DOMAIN} {
+(ip) {
+    tls {
+        issuer acme https://acme-v02.api.letsencrypt.org/directory {
+            disable_tlsalpn_challenge
+            profile shortlived
+        }
+    }
+}
+(dns) {
+    tls {
+        issuer acme
+    }
+}
+(workspace) {
+    handle /internal/* {
+        respond 404
+    }
     encode zstd gzip
     header -Server
     @runner path /mcp/runner /mcp/runner/ /mcp/runner/oauth/* /mcp/runner/files/* /.well-known/oauth-protected-resource/mcp/runner /.well-known/oauth-authorization-server/mcp/runner/oauth /dot-connect/* /api/dot-mcp/requests/* /assets/* /favicon.ico
@@ -21,4 +40,15 @@
     handle {
         reverse_proxy web:8080
     }
+}
+https://{$SITE_DOMAIN} {
+    import {$SITE_TYPE:dns}
+    import workspace
+}
+https:// {
+    tls {
+        on_demand
+        issuer acme
+    }
+    import workspace
 }

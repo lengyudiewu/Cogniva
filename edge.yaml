@@ -5,6 +5,7 @@ services:
     restart: unless-stopped
     environment:
       SITE_DOMAIN: ${SITE_DOMAIN:?missing domain}
+      SITE_TYPE: ${SITE_TYPE:-dns}
     volumes:
       - ./Caddyfile:/etc/caddy/Caddyfile:ro
       - tls:/data

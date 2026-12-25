@@ -7,6 +7,7 @@ x-python: &python
     INSTANCE: ${COMPOSE_PROJECT_NAME}
     COGNIVA_PAPERCLIP_ORIGIN: ${COGNIVA_PAPERCLIP_ORIGIN:-}
     PUBLIC_ORIGIN: ${COGNIVA_ORIGIN:-}
+    COGNIVA_SITE: ${COGNIVA_SITE:-0}
   networks: [private]
 services:
   prepare:
@@ -17,6 +18,7 @@ services:
       - ./ops:/app/ops:ro
       - ./app.py:/app/app.py:ro
       - accounts:/state
+      - site:/site
       - seal:/seal
       - link:/link
       - recovery:/recovery
@@ -40,6 +42,7 @@ services:
       - ./app.py:/app/app.py:ro
       - ./ops:/app/ops:ro
       - accounts:/state
+      - site:/site
     command: ["python", "app.py", "serve"]
     ports:
       - "127.0.0.1:${COGNIVA_PORT:-18231}:8080"
@@ -84,7 +87,7 @@ services:
         fi
         BETTER_AUTH_SECRET=$$(cat "$$file")
         export BETTER_AUTH_SECRET
-        exec node --max-old-space-size=768 node_modules/@paperclipai/server/dist/index.js
+        exec node --import file:///site.mjs --max-old-space-size=768 node_modules/@paperclipai/server/dist/index.js
     environment:
       HOST: 0.0.0.0
       PORT: "3100"
@@ -92,6 +95,7 @@ services:
       SERVE_UI: "true"
       DATABASE_IDLE_TIMEOUT_SECONDS: "10"
       PAPERCLIP_PUBLIC_URL: ${COGNIVA_PAPERCLIP_ORIGIN:-}
+      COGNIVA_SITE: ${COGNIVA_SITE:-0}
       PAPERCLIP_HOME: /paperclip
       PAPERCLIP_DEPLOYMENT_MODE: authenticated
       PAPERCLIP_DEPLOYMENT_EXPOSURE: private
@@ -101,6 +105,8 @@ services:
       PAPERCLIP_TELEMETRY_DISABLED: "true"
     volumes:
       - paper:/paperclip
+      - site:/site:ro
+      - ./ops/site.mjs:/site.mjs:ro
   indexer:
     image: ghcr.io/ggml-org/llama.cpp:server@sha256:51eedc876589a6ac3f0d99b62aa37a538250801c3045e9fdf344cd3c3bdd63fe
     networks: [private]
@@ -138,6 +144,7 @@ volumes:
   seal: {}
   recovery: {}
   accounts: {}
+  site: {}
   bao: {}
   paper: {}
   archive: {}

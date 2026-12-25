@@ -23,6 +23,9 @@ def save(path,raw,uid=0):
     tmp.replace(path)
 
 def prepare():
+    if Path("/site").is_dir():
+        os.chown("/site",10001,10001)
+        Path("/site").chmod(0o755)
     home=Path("/state")
     home.chmod(0o700)
     os.chown(home,10001,10001)

@@ -1,6 +1,7 @@
 """Single-owner Cogniva web service. Business integrations run separately."""
 import studio
-import desktop, cloud, i18n
+import desktop, cloud, i18n, public_site
+from urllib.parse import parse_qs
 import hashlib
 import hmac
 import json
@@ -181,6 +182,9 @@ def api(env,path):
                 return {"mustChangePassword":True},[]
             if not (change and path=="/api/password"):
                 raise Failure(403,"api.first_password")
+        if change and path=="/api/site":
+            try:return public_site.apply(form.get("domain","")),[]
+            except public_site.Problem as exc:raise Failure(400,str(exc))
         if change and path.startswith("/api/members/"):
             try:return cloud.handle(db,path.split("/")[-1],form),[]
             except cloud.Problem as e:raise Failure(400,str(e))
@@ -195,7 +199,7 @@ def api(env,path):
             except Exception as e:
                 raise Failure(503,"api.channel_failed")
         if not change and path=="/api/state":
-            return {**row,"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":studio.config(db),"chatModels":studio.chat_models(studio.config(db)),"chatOptions":studio.chat_options(studio.config(db))},[]
+            return {**row,"site":public_site.status(),"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":studio.config(db),"chatModels":studio.chat_models(studio.config(db)),"chatOptions":studio.chat_options(studio.config(db))},[]
         if not change and path=="/api/checks":
             result=checks()
             cfg=studio.config(db)
@@ -262,6 +266,10 @@ def app(env,start):
     kind="application/json; charset=utf-8"
     try:
         host=env.get("HTTP_HOST","")
+        if path=="/internal/certificate" and host=="web:8080":
+            name=parse_qs(env.get("QUERY_STRING","")).get("domain",[""])[0]
+            start("200 OK" if public_site.authorized(name) else "403 Forbidden",headers)
+            return [b""]
         if host=="web:8080" and path=="/api/desktop/hermes" and env["REQUEST_METHOD"]=="POST":
             from locker import desktop_key
             if not hmac.compare_digest(env.get("HTTP_X_ASSISTANT",""),desktop_key()):
@@ -282,9 +290,13 @@ def app(env,start):
                 with connect() as db:desktop.wake(db,env.get("HTTP_X_PAPERCLIP_RUN_ID",""))
             start("200 OK",headers)
             return [b""]
-        if (ORIGIN and host!=ORIGIN.split("//",1)[1]) or (not ORIGIN and host.split(":")[0] not in ("127.0.0.1","localhost")):
+        if ORIGIN:
+            if host!=ORIGIN.split("//",1)[1] and (not host or host!=public_site.active()):
+                raise Failure(403,"api.host")
+        elif host.split(":")[0] not in ("127.0.0.1","localhost"):
             raise Failure(403,"api.host")
-        if env.get("HTTP_ORIGIN",ORIGIN or "http://"+host)!=(ORIGIN or "http://"+host):
+        expected=("https://" if ORIGIN else "http://")+host
+        if env.get("HTTP_ORIGIN",expected)!=expected:
             raise Failure(403,"api.origin")
         if path=="/locales.js" and env["REQUEST_METHOD"]=="GET":
             payload=i18n.bundle()

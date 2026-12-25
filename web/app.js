@@ -109,8 +109,52 @@ function clock(){
  }catch{$('#clock').textContent=zoneLabel(zone)}
 }
 setInterval(clock,1000)
+function domainFields(){
+ const s=state.site
+ return `<label for="domain">${msg('ui.site_domain')}</label>
+ <input id="domain" name="domain" autocomplete="off" autocapitalize="none" inputmode="url" maxlength="253" placeholder="cogniva.example.org" value="${esc(s.domain)}">
+ <small class="siteHint">${msg(/^[.0-9]+$/.test(s.address)?'ui.site_hint':'ui.site_existing',{address:esc(s.address)})}</small>
+ <div role="status" id="siteStatus" hidden></div>`
+}
+function siteSetup(){
+ frame(`<form id="siteSetup">${zonePicker()}${domainFields()}
+ <div class="row actions"><button type="button" class="exitInitial" data-act="out">${msg('ui.sign_out')}</button>
+ <button class="primary" type="submit">${msg('ui.next')} ${icon('arrow',16)}</button></div></form>`,msg('ui.site_setup'))
+ clock()
+}
+function sitePanel(){
+ if(!state.site)return ''
+ return `<section class="panel"><h2>${msg('ui.site_address')}</h2><p class="muted">${esc(location.origin)}</p>
+ <form id="siteSettings">${domainFields()}
+ <small class="siteHint">${msg('ui.site_reconnect')}</small>
+ <button type="submit" class="primary">${msg('ui.site_apply')}</button></form></section>`
+}
+async function bindSite(form){
+ const setup=form.id==='siteSetup',input=$('#domain'),name=input.value.trim().toLowerCase()
+ const zone=$('#zone')?.value
+ const status=$('#siteStatus')
+ input.disabled=true
+ if(setup)$('#zone').disabled=true
+ try{
+  if(!name&&!setup)throw Error(msg('api.domain_invalid'))
+  if(name){
+   status.hidden=false;status.textContent=msg('ui.site_check')
+   const site=await api('site',{domain:name})
+   if(!form.isConnected)return
+   state.site=site
+  }
+  if(setup){await api('zone',{zone});state.zone=zone}
+  if(name&&name!==location.hostname){
+   status.hidden=false;status.textContent=msg('ui.site_open')
+   location.replace('https://'+state.site.domain+'/')
+  }else if(setup){choose()}
+  else status.textContent=msg('ui.site_ready')
+ }catch(e){status.hidden=true;throw e}
+ finally{input.disabled=false;if(setup&&$('#zone'))$('#zone').disabled=false}
+}
 function choose(){
- frame(`<p class="lead">${msg('ui.choose_your_time_zone_and_whether_to')}</p>${zonePicker()}
+ if(state.site&&!state.zone)return siteSetup()
+ frame(`<p class="lead">${state.site?msg('ui.site_choose_assistant'):msg('ui.choose_your_time_zone_and_whether_to')}</p>${state.site?'':zonePicker()}
  <h3>${msg('ui.server_assistant')}</h3>${assistantCard()}
  <div class="row actions"><button class="link" data-x="skip">${msg('ui.skip_for_now')}</button><button data-x="install" class="primary">${msg('ui.enable_hermes')} ${icon('arrow',16)}</button></div>`,msg('ui.set_up_your_workspace'),1)
  clock()
@@ -184,7 +228,7 @@ function overview(){
 }
 function settings(){
  return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs"><button data-act="settings" aria-pressed="${view==='settings'}">${msg('ui.profile_assistant')}</button><button data-act="server" aria-pressed="${view==='server'}">${msg('ui.server')}</button></div>`+
- (view==='server'?`<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
+ (view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
  `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_12_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
  ${studioSettings()}`)
 }
@@ -223,6 +267,7 @@ root.onsubmit=e=>{
  if(e.target.dataset.form)return
  const data=Object.fromEntries(new FormData(e.target))
  perform(e.target.querySelector('[type=submit]'),async()=>{
+  if(['siteSetup','siteSettings'].includes(e.target.id))return bindSite(e.target)
   if(e.target.id==='auth'){await api('login',data);await load()}
   else{
    if(data.new!==data.confirm)throw Error(msg('ui.passwords_do_not_match'))
@@ -237,6 +282,7 @@ root.onsubmit=e=>{
 root.onchange=e=>{
  if(e.target.id!=='zone')return
  const zone=e.target.value,active=state;clock()
+ if($('#siteSetup'))return
  zoneQueue=zoneQueue.then(()=>api('zone',{zone})).then(()=>{active.zone=zone;clock()}).catch(e=>{error(e);if($('#zone')){$('#zone').value=active.zone||local;clock()}})
 }
 root.onclick=e=>{

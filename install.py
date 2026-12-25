@@ -17,6 +17,11 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 start = time.monotonic()
 
+def progress(detail):
+    path=os.getenv("COGNIVA_PROGRESS")
+    if path:
+        Path(path).write_text(detail+"\n",encoding="utf8")
+
 def log(msg):
     print(f"[{time.monotonic()-start:5.1f}s] {msg}", flush=True)
 
@@ -75,6 +80,7 @@ def model():
     with urllib.request.urlopen(url,timeout=60) as resp,partial.open("wb") as out:
         while chunk:=resp.read(1024*1024):
             out.write(chunk)
+            progress(f"OpenViking · {min(99,out.tell()*100//47886240)}%")
             if out.tell()%(10*1024*1024)==0:
                 log(f"本地索引模型 {out.tell()*100//47886240}%")
     if not matches(partial):
@@ -126,6 +132,7 @@ def ready(wait):
     last=None
     while True:
         state=check()
+        progress(f"检查 / Checks · {sum(bool(x) for x in state.values())}/5")
         if last!=state:
             log("　".join(f"{k} {'正常' if v else '未就绪'}" for k,v in state.items()))
             last=state
@@ -188,7 +195,10 @@ def install():
         if missing:
             raise RuntimeError("已有安装缺少数据卷，请先核对备份　"+", ".join(missing))
     log("2/6　核对基础镜像。已下载的版本会复用")
-    for image in sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines())):
+    images=sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines()))
+    for n,image in enumerate(images,1):
+        component=image.split("@")[0].split(":")[0].split("/")[-1]
+        progress(f"{component}  {n}/{len(images)}")
         log(image.split("@")[0])
         if image.startswith("cogniva/paperclip:"):
             paperclip_image(image)
@@ -207,18 +217,23 @@ def install():
                 run("docker","image","inspect",image,"--format","{{.Id}}",capture=True)
             else:
                 run("docker","pull",image)
+    progress("OpenViking · 48 MB")
     model()
+    progress("工作区 / Workspace")
     log("3/6　准备私人空间、数据库和首次登录文件")
     password,_=credentials()
     dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
+    progress("OpenBao")
     log("4/6　启动凭证服务并检查解封状态")
     dc("up","-d","openbao")
     dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","vault")
     dc("run","--rm","--no-deps","-T","prepare","python","ops/locker.py")
+    progress("启动 / Starting")
     log("5/6　启动成员协作、知识库和网页")
     dc("up","-d","indexer","paperclip","openviking","assistant","web")
     log("6/6　等待基础服务通过实际检查")
     ready(180)
+    progress("Paperclip · 初始化 / Setup")
     log("初始化 Paperclip 工作空间及本地成员接口")
     dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
     marker.write_text("2\n",encoding="ascii")
@@ -283,7 +298,9 @@ if __name__=="__main__":
         origin=os.environ.get("COGNIVA_ORIGIN",saved.get("origin","")).rstrip("/")
         address=f"http://127.0.0.1:{port}/"
         os.environ.update(COGNIVA_PORT=port,COGNIVA_ORIGIN=origin)
-        if origin:os.environ.setdefault("COGNIVA_PAPERCLIP_ORIGIN",origin)
+        if origin:
+            os.environ.setdefault("COGNIVA_PAPERCLIP_ORIGIN",origin)
+            if (ROOT/".release").is_file():os.environ["COGNIVA_SITE"]="1"
         main()
     except (OSError,RuntimeError,ValueError,KeyboardInterrupt) as exc:
         log("已停止。"+str(exc))

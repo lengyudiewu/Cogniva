@@ -6,26 +6,31 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 
 ## 从零安装 · Install
 
-建议使用全新的 Ubuntu 24.04 LTS x86-64，预留至少 30 GB 磁盘空间。域名的 A 记录指向这台主机。若有 AAAA 记录，IPv6 也要能连到它。允许公网访问 TCP 80 和 443。无需开放数据库或其他服务端口。首次安装需要联网下载容器、npm 包和本地索引模型。
+建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间，允许公网访问 TCP 80 和 443。首次安装联网下载镜像、工具和索引模型，需要直达本机的公网 IPv4。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。无法识别时可手动输入公网 IPv4 或已解析的域名。安装前可查看 [install.sh](install.sh)。
 
-Use a clean Ubuntu 24.04 LTS x86-64 server with at least 30 GB free. Point your DNS name to it, allow inbound TCP 80 and 443, and enter your domain when prompted. Review [install.sh](install.sh) before executing it as root.
+Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/v0.3.0-preview.2/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/v0.3.0-preview.3/install.sh | sudo bash
 ```
 
-在本人的服务器终端按提示输入域名，例如 `cogniva.example.org`。安装器按需安装 Docker 和 Compose，校验发行包，启动服务，通过 Caddy 申请 HTTPS 证书。安装成功后终端直接显示登录地址、账号和随机临时密码。首次登录必须设置新密码才能继续。请勿分享终端截图。
+安装过程显示进度和耗时。Caddy 使用 Let’s Encrypt 的短期证书提供 IP 访问并自动续签。完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
 
-Enter the domain in your server terminal. The installer prepares Docker Compose, verifies the archive and sets up HTTPS with Caddy. The terminal displays the URL, account and a random temporary password. You must choose a new password before continuing. Keep the terminal output private.
+The terminal shows progress, then the HTTPS address and random temporary password. Keep these private. Select a language before signing in and change the temporary password before setup.
 
-登录后再选时区、助手、模型、消息通道和成员。可以跳过暂时不用的功能。接入 Dots 或 Grok Bot 时，在目标账号完成原生授权，配对码只在本人的授权页面使用。Windows 客户端只连接你信任的工作台，接入后可访问本机项目并发起操作。请勿公开分享邀请、二维码、个人数据或密钥。
+在初始化时选择时区并按需绑定域名，也可以稍后在设置的服务器页绑定。将域名的 A 记录直接指向登录所用的公网 IPv4，确保没有错误的 AAAA 记录。通过验证后请在新地址重新登录。变更域名会短暂重启 Paperclip，已有成员可能需要重新授权。可以跳过暂时不用的功能。接入 Dots 或 Grok Bot 时，在目标账号完成原生授权，配对码只在本人的授权页面使用。Windows 客户端只连接你信任的工作台，接入后可访问本机项目并发起操作。请勿公开分享邀请、二维码、个人数据或密钥。
+
+Use the IP or enter a domain during setup or later in Settings → Server. Point the domain directly to the same public IPv4. Switching addresses requires signing in again and restarts Paperclip. Some integrations may require reauthorization.
 
 ## 维护 · Maintenance
+
+- 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
+- 检测到 preview.2 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.2-original`。 / A preview.2 installation requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`
 - 重设密码 / Reset password — `sudo python3 /opt/cogniva/install.py reset-password`
-- 安装中断可重跑同版本、同域名的安装命令。不要删除数据卷。重跑不会升级版本或重置账号。
+- 安装中断可重跑同版本安装命令。不要删除数据卷。重跑不会升级版本或重置账号。
 - If HTTPS fails, check DNS and port reachability, then inspect `sudo docker logs --tail 50 cogniva-ingress-1` locally. Rerun the same command to resume.
 - Preserve `/opt/cogniva/.local` and all `cogniva_` volumes. These include user data, sessions, OpenBao storage, local unsealing material and TLS state. Host administrators have access to sensitive data. Protect backups accordingly.
 - 此版本不自动导入历史数据。实际第三方授权、费用及通道可用性由各服务提供方和账号决定。

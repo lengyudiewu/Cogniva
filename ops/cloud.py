@@ -4,7 +4,7 @@ from pathlib import Path
 from urllib.request import Request,build_opener,ProxyHandler
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
-import desktop
+import desktop, public_site
 
 ORIGIN=os.getenv("COGNIVA_PAPERCLIP_ORIGIN","").rstrip("/")
 SESSION=Path("/state/pairing-session")
@@ -121,11 +121,13 @@ def handle(db,op,data):
     info=call(path)
     b=info.get("binding") or {}
     if not info.get("enabled"):return {"phase":"disabled"}
-    if info.get("resourceUrl")!=ORIGIN+"/mcp/runner":raise Problem("api.paperclip_host")
+    domain=public_site.active()
+    public="https://"+domain if domain else ORIGIN
+    if info.get("resourceUrl")!=public+"/mcp/runner":raise Problem("api.paperclip_host")
     if op=="invite" and (not b or b.get("status")=="pairing"):
         if not info.get("canConfigureConnection"):return {"phase":"approval"}
         pair=call(path,{"replaceBindingId":b["id"]} if b else {})
-        return {"phase":"pairing","name":previous[1],"agent":previous[0],"prompt":ORIGIN+"/mcp/runner\n"+pair["instructions"]+"\nOne-use pairing code: "+pair["pairingCode"],"expires":pair["expiresAt"]}
+        return {"phase":"pairing","name":previous[1],"agent":previous[0],"prompt":public+"/mcp/runner\n"+pair["instructions"]+"\nOne-use pairing code: "+pair["pairingCode"],"expires":pair["expiresAt"]}
     if op=="event-test" and key=="dot":
         if not (b.get("connected") and b.get("subscriptionVerified")):raise Problem("api.dot_offline")
         if not b.get("hasPendingChallenge") and not b.get("wakeVerified"):
