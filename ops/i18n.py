@@ -71,7 +71,7 @@ def present(lang,path,data):
         for item in data.get("items",[data.get("chat")]):
             if item and not item.get("title"):
                 item["title"]=text(lang,"ui.new_chat_2")
-    if path=="/api/state":
+    if path in ("/api/state","/api/studio/model","/api/studio/profile"):
         channels=(data.get("assistant") or {}).get("channels") or {}
         for k,v in list(channels.items()):
             if k in ("weixin","feishu") and native_codes().get(v) in ("api.personal_wechat","api.feishu_app"):

@@ -14,6 +14,7 @@ class Members(unittest.TestCase):
         self.db.row_factory=sqlite3.Row
         self.addCleanup(self.db.close)
         desktop.init(self.db)
+        cloud.delivery_schema(self.db)
         self.db.execute("CREATE TABLE external_members(kind TEXT PRIMARY KEY,agent TEXT,name TEXT)")
     def test_revisions_do_not_duplicate_conversations(self):
         rows=[dict(id="same",root="P",name="same",updated=k) for k in [4,3,2,1]]

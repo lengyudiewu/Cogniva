@@ -67,10 +67,11 @@ def install(env):
         if check.poll() is None:
             check.kill()
     store(".cogniva-installed","v1.1.0")
-    status("安装完成",100,installed=True)
+    status("正在加载模型列表",82)
 
 catalog={}
 model_env={}
+option_cache={}
 model_worker=None
 
 def hermes_helper(req,env,timeout=50):
@@ -148,11 +149,14 @@ def apply(cfg):
     model=cfg["model"]
     provider=model.get("native") or "custom"
     names=list(dict.fromkeys([model["id"],*catalog.get(provider,{}).get("models",[])]))
-    try:
-        choices=hermes_helper(dict(action="options",provider=provider,models=names),model_env,timeout=12)
-    except Exception:
-        choices={}
-    write("chat-options.json",dict(provider=provider,choices=choices))
+    signature=(provider,tuple(names))
+    if signature not in option_cache:
+        option_cache.clear()
+        try:
+            option_cache[signature]=hermes_helper(dict(action="options",provider=provider,models=names),model_env,timeout=12)
+        except Exception:
+            pass
+    write("chat-options.json",dict(provider=provider,choices=option_cache.get(signature,{})))
     def secret(key):
         return vault(key,role="runner")
     env.update(API_SERVER_KEY=read("internal.json"),API_SERVER_HOST="0.0.0.0",API_SERVER_PORT="8642")
@@ -197,17 +201,21 @@ def send_original(cfg):
         return
     write("out.json",None)
     key=pending["channel"]
-    ok=False
+    ok=inactive=False
     if proc and key in cfg.get("channels",{}) and pending["rev"]==revision:
         try:
             account=vault(key,role="runner")
-            result=subprocess.run([cli,"send","--to",key+":"+account["user"],"--file","-","--json"],
+            cmd=([sys.executable,"-B","/bundle/weixin_send.py"] if key=="weixin" else
+                 [cli,"send","--to",key+":"+account["user"],"--file","-","--json"])
+            result=subprocess.run(cmd,
                 env=runtime_env,input=pending["body"].encode(),stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,user=user,group=user,extra_groups=[],timeout=40,cwd="/opt/hermes")
-            ok=result.returncode==0 and json.loads(result.stdout).get("success") is True
+            reply=json.loads(result.stdout)
+            ok=result.returncode==0 and reply.get("success") is True and not reply.get("skipped")
+            inactive=reply.get("inactive") is True
         except Exception:
             pass
-    write("sent.json",{"nonce":pending["nonce"],"ok":ok})
+    write("sent.json",{"nonce":pending["nonce"],"ok":ok,"inactive":inactive})
 
 def supervise():
     global revision
@@ -239,7 +247,7 @@ def supervise():
             halt()
         if cfg.get("active"):model_requests()
         send_original(cfg)
-        time.sleep(.5)
+        time.sleep(.12 if cfg.get("active") and not proc else .4)
     halt()
 
 if __name__=="__main__":

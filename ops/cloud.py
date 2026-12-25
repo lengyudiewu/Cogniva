@@ -1,5 +1,15 @@
 """Paperclip onboarding for the owner, plus direct tasks for the owner and assistant."""
-import json,os,uuid
+import json,os,uuid,time
+from datetime import datetime
+
+# Single owner. Never persist a pairing capability or return it to the Hermes tools.
+_pending={}
+def remember(agent,public,pair):
+    until=datetime.fromisoformat(pair["expiresAt"].replace("Z","+00:00")).timestamp()
+    item=dict(endpoint=public+"/mcp/runner",code=pair["pairingCode"],expires=pair["expiresAt"])
+    _pending[agent]=(until,pair.get("bindingId"),item)
+    return item
+
 from pathlib import Path
 from urllib.request import Request,build_opener,ProxyHandler
 from urllib.error import HTTPError
@@ -64,6 +74,10 @@ def verification_pending(routine):
     if last.get("kind")!="verify" or last.get("status") not in ("prepared","sending","accepted"):return False
     return not last.get("expiresAt") or datetime.fromisoformat(last["expiresAt"])>datetime.now(timezone.utc)
 
+def shared_bot(db):
+    row=db.execute("SELECT agent FROM grok_route WHERE slot=1").fetchone()
+    return row[0] if row else None
+
 def bots(db):
     return [dict(id=a,name=n) for a,n in db.execute(
         "SELECT agent,name FROM external_members WHERE kind='grok' OR kind LIKE 'grok:%' ORDER BY rowid")]
@@ -114,6 +128,8 @@ def handle(db,op,data):
         else:selected=agent["name"]
         previous=(agent["id"],selected)
         db.execute("INSERT OR REPLACE INTO external_members VALUES(?,?,?)",(slot,*previous))
+        if key=="grok" and data.get("route")=="shared":
+            db.execute("INSERT OR REPLACE INTO grok_route VALUES(1,?)",(previous[0],))
         db.commit()
         if invitation.get("approvalId"):return {"phase":"approval","agent":agent["id"]}
     if not previous:return {"phase":"new"}
@@ -124,10 +140,16 @@ def handle(db,op,data):
     domain=public_site.active()
     public="https://"+domain if domain else ORIGIN
     if info.get("resourceUrl")!=public+"/mcp/runner":raise Problem("api.paperclip_host")
+    until,bid,item=_pending.get(previous[0],(0,None,{}))
+    reusable=(until>time.time() and item.get("endpoint")==public+"/mcp/runner"
+              and b.get("status")=="pairing" and (not bid or bid==b.get("id")))
+    if not reusable:_pending.pop(previous[0],None)
+    if op=="guide" and reusable:
+        return dict(phase="pairing",agent=previous[0],name=previous[1],**item)
     if op=="invite" and (not b or b.get("status")=="pairing"):
         if not info.get("canConfigureConnection"):return {"phase":"approval"}
         pair=call(path,{"replaceBindingId":b["id"]} if b else {})
-        return {"phase":"pairing","name":previous[1],"agent":previous[0],"prompt":public+"/mcp/runner\n"+pair["instructions"]+"\nOne-use pairing code: "+pair["pairingCode"],"expires":pair["expiresAt"]}
+        return dict(phase="pairing",name=previous[1],agent=previous[0],**remember(previous[0],public,pair))
     if op=="event-test" and key=="dot":
         if not (b.get("connected") and b.get("subscriptionVerified")):raise Problem("api.dot_offline")
         if not b.get("hasPendingChallenge") and not b.get("wakeVerified"):
@@ -157,10 +179,10 @@ def handle(db,op,data):
         if key=="dot" and b.get("hasPendingChallenge"):phase="checking"
         if b.get("connected") and b.get("wakeVerified") and b["status"]=="ready" and info.get("agentLifecycleState")=="ready":phase="ready"
     elif not info.get("canConfigureConnection"):phase="approval"
-    result={"phase":phase,"name":previous[1],"busy":bool(b.get("assignment")),"subscribed":bool(b.get("subscriptionVerified"))}
+    result={"phase":phase,"hasGuide":reusable,"name":previous[1],"busy":bool(b.get("assignment")),"subscribed":bool(b.get("subscriptionVerified"))}
     if key=="grok":
         routine=b.get("routine") or {}
-        result.update(agent=previous[0],bots=bots(db),binding=b.get("id"),revision=routine.get("revision",0),
+        result.update(agent=previous[0],shared=previous[0]==shared_bot(db),bots=bots(db),binding=b.get("id"),revision=routine.get("revision",0),
                       queued=info.get("queuedTaskCount",0))
         if info.get("recoveryNeeded") or routine.get("recoveryNeeded"):result["phase"]="recovery"
         elif phase=="routine" and routine.get("configured"):
@@ -245,8 +267,11 @@ def for_assistant(db,action,args):
         members=bots(db)
         if len(members)>1:
             if op=="list":return {"bots":members,"phase":"select"}
-            raise Problem("api.grok_select")
-        if members:data["bot"]=members[0]["id"]
+            route=shared_bot(db)
+            if op!="send" or data.get("id") or not any(m["id"]==route for m in members):
+                raise Problem("api.grok_select")
+            data["bot"]=route
+        elif members:data["bot"]=members[0]["id"]
     if op=="list":
         info=handle(db,"state",data)
         if info["phase"] in ("new","local","disabled","approval","pairing"):return info
@@ -263,6 +288,7 @@ def for_assistant(db,action,args):
     return {**sent,"notify":notify}
 
 def delivery_schema(db):
+    db.execute("CREATE TABLE IF NOT EXISTS grok_route(slot INTEGER PRIMARY KEY,agent TEXT NOT NULL)")
     db.execute("CREATE TABLE IF NOT EXISTS dot_delivery(issue TEXT PRIMARY KEY, after_id TEXT, target TEXT, bot TEXT DEFAULT '')")
     if not any(row[1]=="bot" for row in db.execute("PRAGMA table_info(dot_delivery)")):
         db.execute("ALTER TABLE dot_delivery ADD COLUMN bot TEXT DEFAULT ''")

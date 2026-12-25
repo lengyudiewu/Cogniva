@@ -28,8 +28,10 @@ const $=s=>document.querySelector(s)
 const root=$('#root')
 const brand=`<div class="brand">${logo}<b>知衍</b><span>Cogniva</span></div>`
 const local=Intl.DateTimeFormat().resolvedOptions().timeZone
-const names={web:msg('ui.cogniva_web'),database:msg('ui.workspace_database'),paperclip:msg('ui.paperclip_collaboration'),openviking:msg('ui.openviking_knowledge'),openbao:msg('ui.openbao_credentials')}
-const favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}
+let names={web:msg('ui.cogniva_web'),database:msg('ui.workspace_database'),paperclip:msg('ui.paperclip_collaboration'),openviking:msg('ui.openviking_knowledge'),openbao:msg('ui.openbao_credentials')}
+translations.push(()=>{names={web:msg('ui.cogniva_web'),database:msg('ui.workspace_database'),paperclip:msg('ui.paperclip_collaboration'),openviking:msg('ui.openviking_knowledge'),openbao:msg('ui.openbao_credentials')}})
+let favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}
+translations.push(()=>{favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}})
 let state,view='home',generation=0,zoneQueue=Promise.resolve()
 async function api(name,payload){
  let res
@@ -76,7 +78,8 @@ function login(){
  }
 
 }
-const logout='<button data-act="out" class="link">'+icon('exit',16)+(msg('ui.sign_out')+"</button>")
+let logout='<button data-act="out" class="link">'+icon('exit',16)+(msg('ui.sign_out')+"</button>")
+translations.push(()=>{logout='<button data-act="out" class="link">'+icon('exit',16)+(msg('ui.sign_out')+"</button>")})
 function firstPassword(){
  frame(`<p class="lead">${msg('ui.initial_hint')}</p>
  <form id="initialPassword" method="post">
@@ -91,7 +94,15 @@ function firstPassword(){
 function zonePicker(){
  const list=[...new Set([local,...Object.keys(favorites),...state.zones])].filter(k=>state.zones.includes(k))
  const current=state.zone||local
- const labels=list.map(k=>[k,zoneLabel(k)])
+ const available=new Set(Intl.supportedValuesOf?.('timeZone')||list)
+ const keep=new Set([local,current,'UTC',...Object.keys(favorites)])
+ const used=new Set(),labels=[]
+ for(const k of list){
+  if(!keep.has(k)&&!available.has(k)&&!/^Etc\/GMT[+-][1-9]/.test(k))continue
+  const label=zoneLabel(k)
+  const display=/^UTC[+-]/.test(label)&&!k.startsWith('Etc/')?label+' · '+k.replaceAll('_',' '):label
+  labels.push([k,used.has(display)?display+' · '+k:display]);used.add(display)
+ }
  return `<label for="zone">${msg('ui.workspace_time_zone')}</label><select id="zone">${labels.map(([k,label])=>`<option value="${esc(k)}" ${k===current?'selected':''}>${esc(label)}${k===local?msg('ui.recommended'):''}</option>`).join('')}</select><small id="clock"></small>`
 }
 let clockZone,clockFmt
@@ -133,12 +144,13 @@ async function bindSite(form){
  const setup=form.id==='siteSetup',input=$('#domain'),name=input.value.trim().toLowerCase()
  const zone=$('#zone')?.value
  const status=$('#siteStatus')
+ const picker=$('#language');if(picker)picker.disabled=true
  input.disabled=true
  if(setup)$('#zone').disabled=true
  try{
   if(!name&&!setup)throw Error(msg('api.domain_invalid'))
   if(name){
-   status.hidden=false;status.textContent=msg('ui.site_check')
+   status.hidden=false;status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
    const site=await api('site',{domain:name})
    if(!form.isConnected)return
    state.site=site
@@ -150,7 +162,7 @@ async function bindSite(form){
   }else if(setup){choose()}
   else status.textContent=msg('ui.site_ready')
  }catch(e){status.hidden=true;throw e}
- finally{input.disabled=false;if(setup&&$('#zone'))$('#zone').disabled=false}
+ finally{if(picker)picker.disabled=false;input.disabled=false;if(setup&&$('#zone'))$('#zone').disabled=false}
 }
 function choose(){
  if(state.site&&!state.zone)return siteSetup()
@@ -233,10 +245,6 @@ function settings(){
  ${studioSettings()}`)
 }
 function workspace(){
- if(sessionStorage.getItem('cogniva.openSettings')){
-  sessionStorage.removeItem('cogniva.openSettings')
-  view='settings'
- }
  const choices={home:msg('ui.home'),chat:msg('ui.chats'),team:'Agent',schedule:msg('ui.schedules'),library:msg('ui.knowledge'),lock:msg('ui.credentials')}
  const nav=Object.entries(choices).map(([k,v])=>`<button title="${v}${['home','chat','team'].includes(k)?'':msg('ui.coming_soon')}" ${k==='team'?'data-act="team"':k==='home'?'data-act="home"':k==='chat'?'data-x="conversation"':'disabled'} class="nav ${k===view?'selected':''}">${icon(k)}<span>${v}</span></button>`).join('')
  page(`<div id="desk" class="${state.collapsed?'compact':''}"><button class="veil" data-act="menu" aria-label="${msg('ui.close_menu')}"></button><aside><div class="row">${brand}<button class="toggle" data-act="collapse" aria-label="${msg('ui.toggle_navigation')}">${icon('collapse')}</button></div>
@@ -260,7 +268,12 @@ async function perform(button,fn){
  if(button.disabled)return
  button.disabled=true
  const el=$('#error');if(el)el.hidden=true
- try{await fn()}catch(e){error(e)}finally{if(button.isConnected)button.disabled=false}
+ const form=button.closest('form')
+ try{await fn()}catch(e){
+  const field=form?.querySelector('#domain,#confirm,#password')
+  if(field?.isConnected&&el){(field.closest('.pwd')||field).after(el);field.setAttribute('aria-invalid','true');field.oninput=()=>{field.removeAttribute('aria-invalid');el.hidden=true}}
+  error(e)
+ }finally{if(button.isConnected)button.disabled=false}
 }
 root.onsubmit=e=>{
  e.preventDefault()
@@ -312,3 +325,16 @@ root.onclick=e=>{
 function closeMenu(){if($('#popup')){$('#popup').hidden=true;$('[data-act=account]').setAttribute('aria-expanded','false')}}
 document.onkeydown=e=>{if(e.key==='Escape'){closeMenu();$('#desk')?.classList.remove('open')}}
 window.addEventListener('pageshow',e=>{if(e.persisted)load().catch(error)})
+
+function askConfirm(title,detail='',label=msg('ui.confirm')){
+ return new Promise(resolve=>{
+  const dialog=document.createElement('dialog')
+  dialog.className='confirmBox'
+  dialog.setAttribute('aria-labelledby','questionTitle')
+  dialog.innerHTML=`<form method="dialog"><h2 id="questionTitle">${esc(title)}</h2>${detail?`<p>${esc(detail)}</p>`:''}<div><button autofocus class="softBtn" value="cancel">${msg('ui.cancel')}</button><button class="primary" value="yes">${esc(label)}</button></div></form>`
+  document.body.append(dialog)
+  dialog.onclose=()=>{dialog.remove();resolve(dialog.returnValue==='yes')}
+  dialog.showModal()
+ })
+}
+const secretAttrs=`type="${CSS.supports('-webkit-text-security','disc')?'text':'password'}" class="secretField" autocomplete="new-password" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore`

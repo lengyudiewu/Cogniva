@@ -1,4 +1,4 @@
-"""Apply the preview.2 source delta only. No database, credentials or volume operations."""
+"""Apply a versioned source delta only. No database, credentials or volume operations."""
 from pathlib import Path
 import hashlib,json,os,shutil,sys
 
@@ -7,7 +7,11 @@ def digest(path):
 
 def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
-    backup=root/".local"/"preview.2-original"
+    version=(root/".release").read_text("ascii").split()[0]
+    if version not in ("v0.3.0-preview.2","v0.3.0-preview.3"):
+        raise SystemExit("Unsupported release")
+    updates=updates[version]
+    backup=root/".local"/(version.split("-")[1]+"-original")
     for name,expected in updates.items():
         dest=root/name
         if dest.is_symlink() or dest.resolve()!=dest:
@@ -29,7 +33,7 @@ def apply(source,root):
         with tmp.open("xb") as out:
             out.write((source/name).read_bytes())
         tmp.replace(dest)
-    print("Saved originals in .local/preview.2-original")
+    print("Saved originals in",backup)
 
 if __name__=="__main__":
     apply(Path(__file__).resolve().parents[1],Path(sys.argv[1]))

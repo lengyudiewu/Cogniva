@@ -2,6 +2,7 @@
 import studio
 import desktop, cloud, i18n, public_site
 from urllib.parse import parse_qs
+from functools import lru_cache
 import hashlib
 import hmac
 import json
@@ -25,7 +26,11 @@ COOKIE = "cogniva_" + os.environ.get("INSTANCE", "local")
 ORIGIN = os.environ.get("PUBLIC_ORIGIN", "").rstrip("/")
 ZONES = sorted(available_timezones() - {"localtime","Factory"})
 TTL = 12 * 3600
-ASSETS = {"/dots.js":("dots.js","text/javascript; charset=utf-8"),"/locale.js":("locale.js","text/javascript; charset=utf-8"),"/zones.js":("zones.js","text/javascript; charset=utf-8"),"/picker.js":("picker.js","text/javascript; charset=utf-8"),"/codex.svg":("codex.svg","image/svg+xml"),"/desktop.js":("desktop.js","text/javascript; charset=utf-8"),"/desktop.css":("desktop.css","text/css; charset=utf-8"),"/hermes.svg": ("hermes.svg","image/svg+xml"),"/": ("index.html","text/html; charset=utf-8"),
+ASSETS = {"/openai.svg":("openai.svg","image/svg+xml"),
+          "/grok.svg":("grok.svg","image/svg+xml"),
+          "/codex.png":("codex.png","image/png"),
+          "/hermes.png":("hermes.png","image/png"),
+          "/dots.js":("dots.js","text/javascript; charset=utf-8"),"/locale.js":("locale.js","text/javascript; charset=utf-8"),"/zones.js":("zones.js","text/javascript; charset=utf-8"),"/picker.js":("picker.js","text/javascript; charset=utf-8"),"/codex.svg":("codex.svg","image/svg+xml"),"/desktop.js":("desktop.js","text/javascript; charset=utf-8"),"/desktop.css":("desktop.css","text/css; charset=utf-8"),"/hermes.svg": ("hermes.svg","image/svg+xml"),"/": ("index.html","text/html; charset=utf-8"),
           "/app.js": ("app.js","text/javascript; charset=utf-8"),
           "/studio.js":("studio.js","text/javascript; charset=utf-8"),
           "/studio.css":("studio.css","text/css; charset=utf-8"),
@@ -63,6 +68,7 @@ def initialize(secret):
         """)
         studio.dbinit(db)
         desktop.init(db)
+        cloud.delivery_schema(db)
         db.execute("CREATE TABLE IF NOT EXISTS external_members(kind TEXT PRIMARY KEY,agent TEXT,name TEXT)")
         if not db.execute("SELECT 1 FROM owner").fetchone():
             if len(secret)<12:
@@ -146,7 +152,14 @@ def current(db,sid):
 @lru_cache(maxsize=1)
 def desktop_hash():
     exe=BASE/"desktop/cogniva-codex.exe"
-    return hashlib.sha256(exe.read_bytes()).hexdigest() if exe.is_file() else ""
+    if not exe.is_file():return ""
+    meta=exe.stat()
+    return _fingerprint(exe,meta.st_ino,meta.st_size,meta.st_mtime_ns)
+
+@lru_cache(maxsize=1)
+def _fingerprint(exe,inode,size,modified):
+    with exe.open("rb") as stream:
+        return hashlib.file_digest(stream,"sha256").hexdigest()
 
 def api(env,path):
     method=env["REQUEST_METHOD"]
@@ -199,7 +212,8 @@ def api(env,path):
             except Exception as e:
                 raise Failure(503,"api.channel_failed")
         if not change and path=="/api/state":
-            return {**row,"site":public_site.status(),"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":studio.config(db),"chatModels":studio.chat_models(studio.config(db)),"chatOptions":studio.chat_options(studio.config(db))},[]
+            assistant=studio.config(db)
+            return {**row,"site":public_site.status(),"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,"chatModels":studio.chat_models(assistant),"chatOptions":studio.chat_options(assistant)},[]
         if not change and path=="/api/checks":
             result=checks()
             cfg=studio.config(db)

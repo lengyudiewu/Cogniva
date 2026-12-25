@@ -3,10 +3,11 @@ const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const studio=(path,d={})=>api('studio/'+path,d)
 const cfg=()=>state?.assistant||{}
 const active=()=>cfg().active&&cfg().profile&&cfg().model
-const platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'),telegram:'Telegram'}
+let platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'),telegram:'Telegram'}
+translations.push(()=>{platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'),telegram:'Telegram'}})
 const act=(x,label,cls='link',value='')=>`<button type="button" class="${cls}" data-x="${x}" data-v="${esc(value)}">${label}</button>`
-const field=(label,k,v='',ph='',type='text',required=true)=>`<label>${label}<input type="${type}" name="${k}" value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''} autocomplete="off"></label>`
-const portrait=(p=cfg().profile)=>`<img class="portrait" alt="" src="${esc(p?.avatar||'/hermes.svg')}">`
+const field=(label,k,v='',ph='',type='text',required=true)=>`<label>${label}<input ${type==='password'?secretAttrs:`type="${type}" autocomplete="off"`} name="${k}"  value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''}></label>`
+const portrait=(p=cfg().profile)=>`<img class="portrait" alt="" src="${esc(p?.avatar||'/hermes.png')}">`
 const heading=()=>`<div class="identity">${portrait()}<b>${esc(cfg().profile?.name||msg('ui.assistant'))}</b></div>`
 function assistantCard(){
  return `<div class="option">${portrait()}<div><strong>${esc(cfg().profile?.name||'Hermes')}</strong><small>${msg('ui.chat_coordinate_tasks_and_deliver_updates')}</small></div><span class="tag">${cfg().active?msg('ui.selected'):msg('ui.optional')}</span></div>`
@@ -19,7 +20,7 @@ function healthItems(data={}){
  }).join('')
 }
 function healthCard(){
- return `<section class="health"><h2>${msg('ui.core_services')}</h2><div id="health">${healthItems()}</div>${act('refresh',msg('ui.check_again'))}</section>`
+ return `<section class="health"><h2>${msg('ui.core_services')}</h2><div id="health">${healthItems()}</div>${act('refresh',msg('ui.check_again'),'softBtn')}</section>`
 }
 let memberPage=0
 function teamRoster(){
@@ -30,7 +31,7 @@ function teamRoster(){
 }
 function memberTile(item){
  const name=esc(item.name),platform=item.platform==='本地'?msg('ui.local'):esc(item.platform)
- const photo=item.name==="Codex"&&item.platform==='本地'&&!item.assistant?cxMark:item.avatar||item.assistant?portrait(item):`<span class="portrait monogram">${esc(item.name?.[0]||'A')}</span>`
+ const photo=item.name==="Codex"&&item.platform==='本地'&&!item.assistant?cxMark:item.avatar||item.assistant?portrait(item):item.platform==='Grok Bot'?memberMark('grok'):item.platform==='Dots'?memberMark('dot'):`<span class="portrait monogram" >${esc(item.name?.[0]||'A')}</span>`
  const detail=esc(item.task||item.model||msg('ui.no_tasks'))
  const status=item.assistant?("<span id=\"connection\" class=\"state wait\">"+msg('ui.checking')+"</span>"):
    `<span class="state ${item.status==='offline'?'bad':item.status==='busy'?'doing':item.status==='idle'?'idle':''}">${({busy:msg('ui.working'),idle:msg('ui.idle'),offline:msg('ui.offline')})[item.status]||msg('ui.unknown')}</span>`
@@ -85,7 +86,7 @@ function studioSettings(){
  <div class="service"><span>${msg('ui.channels_2')} <small>${Object.keys(a.channels||{}).map(k=>platforms[k]).join('、')||msg('ui.web_only')}</small></span>${act('edit',msg('ui.manage_channels'),'link','channels')}</div>
  `:''}</section>`
 }
-let ticker,probeToken=0,avatar='',meta={},pendingStep=''
+let modelInfo=null,ticker,probeToken=0,avatar='',meta={},pendingStep=''
 function tick(fn,delay=1700){
  clearTimeout(ticker)
  const seq=generation
@@ -144,7 +145,12 @@ async function latest(){state=await api('state');if(!state)throw Error(msg('ui.p
  if(cfg().active)names.assistant=msg('ui.assistant_channels');else delete names.assistant}
 async function setupView(which){
  const seq=generation
- meta=await studio('info')
+ if(which==='profile')modelInfo=studio('info').catch(()=>null)
+ if(which==='model'){
+  const ready=await modelInfo
+  modelInfo=null
+  meta=ready?.catalog&&Object.keys(ready.catalog).length?ready:await studio('info')
+ }
  if(generation!==seq)return
  pendingStep=which
  const wizard=state.step!=='home'
@@ -182,10 +188,10 @@ function formEnd(prev,label){
 function profileForm(){
  const p=cfg().profile||{}
  avatar=p.avatar||''
- return `<form data-form="profile" class="studioForm"><div class="identity"><div id="photo">${portrait(p)}</div>
+ return `<form autocomplete="off" data-form="profile" class="studioForm"><div class="identity"><div id="photo">${portrait(p)}</div>
  ${act('upload',msg('ui.upload_image'),'photoBtn')}${act('defaultPhoto',msg('ui.reset'),'link')}</div>
  ${field(msg('ui.assistant_name'),'name',p.name,msg('ui.name_your_assistant'))}${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
- <label>${msg('ui.communication_and_responsibilities_optional')}<textarea name="style" rows="3" maxlength="1600" placeholder="${msg('ui.for_example_start_with_the_answer_and')}">${esc(p.style)}</textarea></label>
+ <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="style" rows="3" maxlength="1600" placeholder="${msg('ui.for_example_start_with_the_answer_and')}">${esc(p.style)}</textarea></label>
  ${formEnd('choose',state.step==='home'&&cfg().model?msg('ui.save'):msg('ui.next'))}</form>`
 }
 let loginNonce=''
@@ -199,7 +205,7 @@ function modelForm(){
   return opts.length?`<optgroup label="${title}">${opts.map(([key,v])=>`<option value="${esc(key)}">${esc(v.label)}</option>`).join('')}</optgroup>`:''
  }).join('')
  const compatible=Object.keys(meta.providers).filter(k=>!native.length||k==='硅基流动'||k===current||Object.values(cfg().refs||{}).some(r=>r.url===meta.providers[k]))
- return `<form data-form="model" class="studioForm">
+ return `<form autocomplete="off" data-form="model" class="studioForm">
  <label>${msg('ui.provider')}<select name="provider">${list}<optgroup label="${msg('ui.compatible_endpoint')}">${compatible.map(k=>`<option value="${esc(k)}">${k==='硅基流动'?msg('ui.siliconflow'):esc(k)}${native.length&&k!=='硅基流动'?msg('ui.saved_endpoint'):''}</option>`).join('')}<option value="自定义">${msg('ui.custom')}</option></optgroup></select></label>
  <div id="endpoint">${field(msg('ui.openai_compatible_base_url'),'url',current==='自定义'?m.url:'','https://…/v1','url',false)}</div>
  <label id="listed">${msg('ui.model')}<select id="modelList"></select></label>
@@ -288,10 +294,17 @@ function channelForm(){
  <span>${opts.includes(k)?act('unlink',msg('ui.disconnect'),'link',k):''}${act('bind',opts.includes(k)?msg('ui.reconnect'):msg('ui.connect'),'link',k)}</span></div>`).join('')}</div>
  <p id="channelNotice" role="status" hidden></p><div id="authPanel"></div>
  <label>${msg('ui.send_notifications_to')}<select id="notify"><option value="">${msg('ui.web_only')}</option>${opts.map(k=>`<option value="${k}" ${cfg().notify===k?'selected':''}>${platforms[k]}</option>`).join('')}</select></label>
- <div id="testSend" ${cfg().notify?'':'hidden'}>${act('preview',msg('ui.preview_and_send_a_test'))}</div>
+ <div id="testSend" ${cfg().notify?'':'hidden'}><small id="wxTip" ${cfg().notify==='weixin'?'':'hidden'}>${msg('ui.wx_intro')}</small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
  <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',state.step==='home'?msg('ui.done'):msg('ui.check_settings'),'primary')}</div>`
 }
+function gateChannels(){
+ const done=$('[data-x=done]'),preview=$('[data-x=preview]')
+ if(!done)return
+ done.disabled=!!$('#authPanel')?.dataset.platform||!!$('.channelList .dot:not(.off):not(.good)')
+ if(preview&&!preview.dataset.pending)preview.disabled=done.disabled||!cfg().notify
+}
 async function pollChannels(){
+ gateChannels()
  const box=$('#channelNotice')
  if(!box)return
  let s
@@ -311,25 +324,25 @@ async function pollChannels(){
   dot.className='dot '+status;dot.title=label;dot.setAttribute('aria-label',label)
   $('#ch-'+k).textContent=name+(status==='bad'?msg('ui.reconnect_or_check_settings'):'')
  }
- tick(pollChannels,3000)
+ gateChannels();tick(pollChannels,$(".channelList .dot.wait")?950:4000)
 }
 function resetBind(){
  const panel=$('#authPanel'),k=panel?.dataset.platform
  if(!k)return
  const dot=$('#dot-'+k)
  if(dot&&!cfg().channels?.[k]){dot.className='dot off';dot.title=msg('ui.not_connected');dot.setAttribute('aria-label',msg('ui.not_connected'))}
- panel.replaceChildren();delete panel.dataset.platform
+ panel.replaceChildren();delete panel.dataset.platform;gateChannels()
 }
 async function bind(k){
  const box=$('#authPanel'),t=++probeToken
  resetBind()
- box.dataset.platform=k
+ box.dataset.platform=k;gateChannels()
  $('#ch-'+k).closest('.service').after(box)
  const close=act('cancelBind',msg('ui.cancel'))
  const dot=$('#dot-'+k)
  dot.className='dot wait';dot.title=msg('ui.connecting');dot.setAttribute('aria-label',msg('ui.connecting'))
  if(k!=='weixin'){
-  box.innerHTML=`<form data-form="bind" class="studioForm"><input type="hidden" name="platform" value="${k}">
+  box.innerHTML=`<form autocomplete="off" data-form="bind" class="studioForm"><input type="hidden" name="platform" value="${k}">
   ${k==='feishu'?field(msg('ui.app_id'),'app','','cli_…'):''}${field(k==='feishu'?'App Secret':'Bot Token','token','','','password')}
   ${field(k==='feishu'?msg('ui.your_open_id'):msg('ui.your_numeric_telegram_id'),'user','',msg('ui.only_messages_from_this_user'))}
   <div class="row">${close}<button class="primary">${msg('ui.verify_and_connect')}</button></div></form>`
@@ -346,9 +359,9 @@ async function bind(k){
   if(!box.isConnected||t!==probeToken)return
   if(!r.waiting)return showChannels()
   if(r.scanned)$('#wxState').textContent=msg('ui.confirm_on_your_phone')
-  setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),1500)
+  setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),700)
  }
- setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),1400)
+ setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),200)
 }
 async function showChannels(){await latest();return setupView('channels')}
 function assistantPage(){
@@ -359,12 +372,34 @@ function assistantPage(){
    team:[msg('ui.agent_member_status'),msg('ui.cards_show_status_and_activity_autonomous_and'),msg('ui.who_is_online'),msg('ui.how_can_i_see_collaboration')]
  }[view]
  if(!page)return null
- let [name,info,...suggestions]=page
+ let [name,,...suggestions]=page
  if(view==='team'){
   const d=overviewData?.device
-  info+=d?msg('ui.computer')+(d.online?msg('ui.online'):msg('ui.offline'))+msg('ui.total_2')+d.projects.length+msg('ui.projects'):msg('ui.not_connected_copy_the_instructions_into_codex')
   if(!d)suggestions=[msg('ui.how_do_i_connect_codex'),msg('ui.what_can_i_do_once_connected')]
  }
+ const sections=[]
+ const w=innerWidth,h=innerHeight
+ const position=el=>{
+  const r=el.getBoundingClientRect()
+  return [Math.round(100*r.left/w),Math.round(100*r.top/h),Math.round(100*r.right/w),Math.round(100*r.bottom/h)]
+ }
+ for(const panel of document.querySelectorAll('.dashboard>section,main section.panel,.roster .memberBox,main .tabs')){
+  const heading=panel.querySelector('h2,small')
+  if(!panel.getClientRects().length)continue
+  const title=panel.matches('.tabs')?panel.textContent:panel.matches('.memberBox')?panel.dataset.platform||(panel.querySelector('#cxBinding')?'Codex':'Hermes'):heading?.textContent
+  if(!title)continue
+  const data={title,rect:position(panel)}
+  if(panel.matches('.health'))data.services=[...panel.querySelectorAll('[aria-label]')].map(el=>el.getAttribute('aria-label'))
+  if(panel.matches('.team,.memberBox'))data.status=[...panel.querySelectorAll('.state,.connPill')].map(el=>el.textContent)
+  if(panel.querySelector('#services'))data.services=[...panel.querySelectorAll('#services .service')].map(el=>el.textContent.trim())
+  if(panel.matches('.usage,.trend,.summary'))data.visible=panel.innerText.trim().slice(0,150)
+  const controls=[...panel.querySelectorAll('button:not([disabled])')].filter(el=>el.getClientRects().length&&!el.closest('.member,.pwd')).map(el=>el.textContent.trim()).filter(Boolean)
+  if(controls.length)data.controls=controls
+  sections.push(data)
+ }
+ const actions=pageActions()
+ const bubble=$('.bubble')
+ const info=JSON.stringify({sections,overlay:bubble?position(bubble):null,actions})
  return {name,info,suggestions}
 }
 
@@ -399,7 +434,7 @@ async function closeFloat(){
  chatSeq++;floatId=current;current=mainId;thread=null;floating=false
  if($('#float'))$('#float').innerHTML=act('float',portrait(),'orb')
 }
-function resetChat(){remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);clearTimeout(typingTimer)}
+function resetChat(){modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);clearTimeout(typingTimer)}
 function chatPage(){
  if(!chatMode)chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
@@ -407,7 +442,7 @@ function chatPage(){
  if(!active())return `<div class="chatShell"><div class="rail"><h2>${msg('ui.chats')}</h2>${chatTabs()}</div><div class="talk"><div class="welcome">${chatTabs()}<h2>${msg('ui.hermes_is_disabled')}</h2>${act('manage',msg('ui.open_settings'),'primary')}</div></div></div>`
  return `<div class="chatShell"><div class="rail"><div class="row"><h2>${archive?msg('ui.archived'):msg('ui.chats')}</h2>${act('rail','×','fold')}</div>
  ${chatTabs()}<button class="new" data-x="${archive?'archiveList':'new'}">${archive?msg('ui.back_to_chats'):icon('compose',17)+msg('ui.new_chat')}</button>
- <input type="search" id="filter" placeholder="${msg('ui.search_chats')}">
+ <input autocomplete="off" type="search" id="filter" placeholder="${msg('ui.search_chats')}">
  <div class="row"><small>${msg('ui.my_groups')}</small>${archive?'':act('folder',msg('ui.new_group'))}</div>
  <div id="threads"></div>${archive?'':act('archiveList',msg('ui.archived'),'archive')}</div>
  <div class="talk"><div class="talkTop">${act('rail',icon('collapse'),'toggle')}${heading()}</div><div id="conversation"></div></div></div>`
@@ -449,13 +484,13 @@ function more(b,id){
 function composer(){
  const waiting=!!current&&sending===current
  const turns=thread?.messages||[],text=waiting?'':thread?.chat?.draft||''
- let body=turns.map(t=>`<div class="mine">${esc(t.question)}</div><div class="reply">${portrait()}<div>${esc(t.answer)}</div></div>`).join('')
+ let body=turns.map(t=>`<div class="mine">${esc(t.question)}</div><div class="reply">${portrait()}<div>${assistantReply(t.answer)}</div></div>`).join('')
 
  if(waiting&&thread?.chat?.draft)body+=`<div class="mine">${esc(thread.chat.draft)}</div><div class="reply">${portrait()}<div>${msg('ui.replying')}</div></div>`
  if(!body)body=floating?`<div class="welcome">${portrait()}<h2>${msg('ui.hi_im')}${esc(cfg().profile.name)}</h2>
  ${(assistantPage()?.suggestions||[]).map(q=>act('suggest',q,'suggest',q)).join('')}</div>`:`<div class="welcome">${portrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
- return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form data-form="say" class="composer">
- <textarea name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}">${esc(text)}</textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
+ return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" class="composer">
+ <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}">${esc(text)}</textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
 function drawChat(){
  if(!$('#conversation'))return
@@ -501,14 +536,41 @@ async function jump(fresh=false,promote=false){
  await workspace()
  $('.composer textarea')?.focus()
 }
+function pageActions(){
+ return {services:msg('ui.show_services'),check:msg('ui.recheck_services'),team:'Agent',settings:msg('ui.settings'),server:msg('ui.settings_server'),model:msg('ui.show_model'),channels:msg('ui.show_channels')}
+}
+function assistantReply(text){
+ const actions=pageActions(),buttons=new Set()
+ const answer=String(text??'').replace(/\[\[cogniva:([a-z]+)\]\]/g,(tag,key)=>{
+  if(!Object.hasOwn(actions,key))return tag
+  buttons.add(key);return ''
+ })
+ return esc(answer.trim())+[...buttons].map(key=>act('pageAction',actions[key],'softBtn pageAction',key)).join('')
+}
+async function showPanel(key){
+ if(!Object.hasOwn(pageActions(),key))return
+ if(floating)await closeFloat()
+ else if(view==='chat')await draft()
+ if(key==='model'||key==='channels')return active()?go(key):manage()
+ const dest=['services','check'].includes(key)?'home':key
+ if(view!==dest){view=dest;workspace().catch(error)}
+ else if(key==='check')refresh().catch(error)
+ if(dest==='home'){
+  const panel=$('.dashboard .health')
+  if(!panel)return
+  panel.scrollIntoView({block:'center',behavior:'smooth'})
+  panel.tabIndex=-1;panel.focus({preventScroll:true})
+  panel.animate([{outline:'3px solid #416cf9'},{outline:'3px solid transparent'}],{duration:2600})
+ }
+}
 async function chatAction(k,id,b){
+ if(k==='pageAction')return showPanel(id)
  if(k==='rail'){$('.chatShell').classList.toggle('flip');return}
  if(k==='float'){
   await draftQueue.catch(()=>{})
   mainId=current;current=floatId;thread=null;floating=true;archive=false
   $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${act('new','＋','toggle')}${act('expand-chat','↗','toggle')}${act('min','×','toggle')}</div></div><div id="conversation"></div></div>`
   for(const [i,t] of [msg('ui.new_chat_2'),msg('ui.open_in_chats'),msg('ui.collapse')].entries())$('.bubble').querySelectorAll('.toggle')[i].title=t
-  const here=assistantPage();if(here)$('#float .identity').insertAdjacentHTML('beforeend','<span class="cxContext">'+esc(here.name)+'</span>')
   await openChat();$('.composer textarea')?.focus();return
  }
  if(k==='min')return closeFloat()
@@ -528,11 +590,11 @@ async function chatAction(k,id,b){
    const placeholder=k==='folder'?msg('ui.new_group_2'):msg('ui.rename_chat')
    const edit=k==='rename'?allChats.items.find(r=>r.id===id).title:''
    const box=k==='folder'?$('#threads'):b.closest('#more')||$('#threads')
-   box.insertAdjacentHTML('afterbegin',`<form data-form="${k}" data-id="${id}" class="inline"><input name="title" required maxlength="${k==='folder'?44:100}" placeholder="${placeholder}" value="${esc(edit)}"><button>${msg('ui.save')}</button></form>`)
+   box.insertAdjacentHTML('afterbegin',`<form autocomplete="off" data-form="${k}" data-id="${id}" class="inline"><input name="title" required maxlength="${k==='folder'?44:100}" placeholder="${placeholder}" value="${esc(edit)}"><button>${msg('ui.save')}</button></form>`)
    box.querySelector('input').select()
    return
  }else{
-   if(k==='delete'&&!confirm(msg('ui.delete_this_chat_extracted_knowledge_will_remain')))return
+   if(k==='delete'&&!await askConfirm(msg('ui.delete_this_chat_extracted_knowledge_will_remain')))return
    await studio('chat-'+k,{id})
    if(current===id&&k!=='pin')current=''
  }
@@ -556,7 +618,7 @@ async function runX(b){
    await studio('install');await latest();return setupView('install')
  }
  if(k==='disable'){
-   if(!confirm(msg('ui.disable_the_assistant_and_channels_settings_and')))return
+   if(!await askConfirm(msg('ui.disable_the_assistant_and_channels_settings_and')))return
    await studio('disable');resetChat();return load()
  }
  if(k==='restart'){await studio('restart');return manage()}
@@ -567,17 +629,20 @@ async function runX(b){
  if(k==='bind')return bind(id)
  if(k==='cancelBind'){probeToken++;resetBind();return}
  if(k==='unlink'){
-   if(!confirm(msg('ui.disconnect')+platforms[id]+msg('ui.and_remove_local_authorization')))return
+   if(!await askConfirm(msg('ui.disconnect')+platforms[id]+msg('ui.and_remove_local_authorization')))return
    await studio('unlink',{platform:id});return showChannels()
  }
  if(k==='forget'){
-   if(!confirm(msg('ui.remove_this_credential_from_openbao')))return
+   if(!await askConfirm(msg('ui.remove_this_credential_from_openbao')))return
    await studio('forget',{ref:id});await latest();return updateRefs()
  }
  if(k==='preview'){
   const text=msg('ui.cogniva_connected_this_is_a_test_notification')
-  if(confirm(msg('ui.send_to')+platforms[$('#notify').value]+'？\\n\\n'+text)){
-   await studio('deliver',{text});b.textContent=msg('ui.accepted')
+  if(await askConfirm(msg('ui.send_to')+platforms[$('#notify').value]+(locale==='zh-CN'?'？':'?'),text,msg('ui.send'))){
+   b.dataset.pending='1';b.textContent=msg('ui.working_2');$('#notify').disabled=true
+   try{await studio('deliver',{text});b.textContent=msg('ui.accepted')}
+   catch(e){b.textContent=msg('ui.preview_and_send_a_test');$('#testSend').append($('#error'));throw e}
+   finally{delete b.dataset.pending;if($('#notify'))$('#notify').disabled=false}
   }
   return
  }
@@ -658,7 +723,7 @@ function photoDialog(){
 root.addEventListener('click',e=>{
  const b=e.target.closest('[data-x]')
  if(!e.target.closest('#more'))removeMenu()
- if(b)perform(b,()=>runX(b))
+ if(b)perform(b,()=>runX(b)).finally(()=>{if(b.isConnected&&$('#channelNotice'))gateChannels()})
 })
 root.addEventListener('input',e=>{
  if(e.target.id==='filter')groupRows()
@@ -677,7 +742,7 @@ root.addEventListener('change',async e=>{
   try{
    await studio('notify',{platform:f.value})
    cfg().notify=f.value
-   $('#testSend').hidden=!f.value
+   $('#testSend').hidden=!f.value;$('#wxTip').hidden=f.value!=='weixin';gateChannels()
    $('[data-x=preview]').textContent=msg('ui.preview_and_send_a_test')
   }catch(ex){f.value=cfg().notify||'';throw ex}finally{f.disabled=false}
  }
@@ -704,9 +769,16 @@ root.addEventListener('submit',e=>{
     if(data.ref)data.key=''
     if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
    }
-   try{await studio(k,data)}finally{b.textContent=label}
-   if(state.step!=='home')return load()
-   await latest();return k==='model'?setupView('channels'):cfg().model?manage():setupView('model')
+   const pageId=generation
+   let updated
+   try{updated=await studio(k,data)}finally{b.textContent=label}
+   if(pageId!==generation)return
+   if(!updated.assistant)return load()
+   Object.assign(state,updated)
+   if(state.step==='home'&&k==='profile'&&cfg().model)return manage()
+   const next=k==='model'?'channels':'model'
+   if(state.step!=='home')state.step=next
+   return setupView(next)
   }
   if(k==='bind'){
    try{await studio('bind',data)}catch(err){

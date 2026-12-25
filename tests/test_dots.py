@@ -75,7 +75,10 @@ class Dots(unittest.TestCase):
         self.assist=lambda op,**d:cloud.for_assistant(self.db,op,d)
         self.assertEqual(self.handle("state")["phase"],"new")
         pair=self.handle("invite")
-        self.assertIn("EXAMPLE",pair["prompt"])
+        self.assertEqual("EXAMPLE",pair["code"])
+        self.assertNotIn("prompt",pair)
+        self.assertEqual(self.handle("guide")["code"],pair["code"])
+        self.assertNotIn("code",self.handle("state"))
         self.assertTrue(self.pc.enabled)
         self.assertNotIn("EXAMPLE",str(self.db.execute("select * from external_members").fetchall()))
         self.pc.phase="ready"

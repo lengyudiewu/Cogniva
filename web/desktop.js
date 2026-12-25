@@ -3,10 +3,11 @@ const desktopApi=(op,data={})=>api('codex/'+op,data)
 const deskButton=(op,text,kind='link',id='')=>`<button type="button" class="${kind}" data-desk="${op}" data-id="${esc(id)}">${text}</button>`
 let waitingForPC=false,overviewData,deskTimer,latestDesk=0,selectedRoot='',selectedThread='',taskScope='all',pendingSend=false
 let cxHistory=[],cxHistoryState='',historySeq=0,lastView='',pendingThread='',cxDevice=''
-const labels={assigning:msg('ui.assigning'),queued:msg('ui.waiting_for_computer'),working:msg('ui.working_2'),stopping:msg('ui.stopping'),syncing:msg('ui.returning_result'),done:msg('ui.completed'),failed:msg('ui.incomplete'),stopped:msg('ui.stopped')}
+let labels={assigning:msg('ui.assigning'),queued:msg('ui.waiting_for_computer'),working:msg('ui.working_2'),stopping:msg('ui.stopping'),syncing:msg('ui.returning_result'),done:msg('ui.completed'),failed:msg('ui.incomplete'),stopped:msg('ui.stopped')}
+translations.push(()=>{labels={assigning:msg('ui.assigning'),queued:msg('ui.waiting_for_computer'),working:msg('ui.working_2'),stopping:msg('ui.stopping'),syncing:msg('ui.returning_result'),done:msg('ui.completed'),failed:msg('ui.incomplete'),stopped:msg('ui.stopped')}})
 const ongoing=t=>!['done','failed','stopped'].includes(t.state)
 const shortPath=x=>x.split(/[\\/]/).filter(Boolean).pop()||x
-const cxMark='<img class="cxMark" src="/codex.svg" alt="">'
+const cxMark='<img class="cxMark" src="/codex.png" alt="">'
 const cxTime=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:state.zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 function connectPane(){return '<div class="localBox" id="cxBinding"></div>'}
 function enrollment(){
@@ -18,11 +19,10 @@ const refreshMark='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
 const refreshControl=()=>deskButton('refresh',refreshMark+msg('ui.check_again'),'softBtn')
 const livePill=(status,kind='')=>`<span class="connPill ${kind}" role="status">${status}</span>`
 function chatTabs(){
- return `<div class="chatTabs" aria-label="${msg('ui.chat_with')}">
- <button data-desk="to-hermes" aria-pressed="${chatMode==='hermes'}">${portrait()}<span>Hermes</span></button>
- <button data-desk="to-codex" aria-pressed="${chatMode==='codex'}">${cxMark}<span>Codex</span></button>
- <button data-desk="to-dot" aria-pressed="${chatMode==='dot'}"><i class="providerMark dot">D</i><span>Dots</span></button>
- <button data-desk="to-grok" aria-pressed="${chatMode==='grok'}"><i class="providerMark grok">G</i><span>Grok</span></button></div>`
+ const choices={hermes:[portrait(),cfg().profile?.name||'Hermes'],codex:[cxMark,'Codex'],dot:[memberMark('dot'),'Dots'],grok:[memberMark('grok'),'Grok Bot']}
+ const item=k=>choices[k][0]+'<span>'+esc(choices[k][1])+'</span>'
+ return `<details class="agentMenu"><summary aria-label="${msg('ui.chat_with')}">${item(chatMode||'hermes')}${icon('expand',16)}</summary>
+ <div>${Object.keys(choices).map(k=>`<button type="button" data-desk="to-${k}" aria-pressed="${chatMode===k}">${item(k)}${chatMode===k?icon('check',16):''}</button>`).join('')}</div></details>`
 }
 function teamPage(){
  taskScope='all'
@@ -62,7 +62,7 @@ function codexPage(){
  <button class="toggle" data-desk="reload" aria-label="${msg('ui.refresh_chat')}" title="${msg('ui.refresh_chat')}">${refreshMark}</button></div>
  <div id="cxStream" role="log" aria-live="polite"></div>
  <div class="cxFoot"><div class="cxInput">
- <textarea id="cxPrompt" rows="2" maxlength="16000" aria-label="${msg('ui.send_to_codex')}" placeholder="${msg('ui.message_codex')}"></textarea>
+ <textarea autocomplete="off" id="cxPrompt" rows="2" maxlength="16000" aria-label="${msg('ui.send_to_codex')}" placeholder="${msg('ui.message_codex')}"></textarea>
  <div class="row cxToolbar"><div class="cxOptions">
  <select class="chatModel" id="cxModel" aria-label="Codex ${msg('ui.model')}"></select>
  <select id="cxEffort" aria-label="${msg('ui.reasoning_effort')}" title="${msg('ui.reasoning_effort')}"></select>
@@ -173,8 +173,10 @@ function projectPicker(){
 
  $('#cxCustom').hidden=$('#cxRoot').value!==':custom'
 }
-const effortLabel={none:msg('ui.off'),minimal:msg('ui.minimal'),low:msg('ui.low'),medium:msg('ui.medium'),high:msg('ui.high'),xhigh:msg('ui.extra_high'),max:msg('ui.max'),ultra:msg('ui.ultra'),persistent:msg('ui.persistent')}
-const tierLabel={standard:msg('ui.standard'),default:msg('ui.standard'),priority:msg('ui.fast'),fast:msg('ui.fast'),ultrafast:msg('ui.ultrafast')}
+let effortLabel={none:msg('ui.off'),minimal:msg('ui.minimal'),low:msg('ui.low'),medium:msg('ui.medium'),high:msg('ui.high'),xhigh:msg('ui.extra_high'),max:msg('ui.max'),ultra:msg('ui.ultra'),persistent:msg('ui.persistent')}
+translations.push(()=>{effortLabel={none:msg('ui.off'),minimal:msg('ui.minimal'),low:msg('ui.low'),medium:msg('ui.medium'),high:msg('ui.high'),xhigh:msg('ui.extra_high'),max:msg('ui.max'),ultra:msg('ui.ultra'),persistent:msg('ui.persistent')}})
+let tierLabel={standard:msg('ui.standard'),default:msg('ui.standard'),priority:msg('ui.fast'),fast:msg('ui.fast'),ultrafast:msg('ui.ultrafast')}
+translations.push(()=>{tierLabel={standard:msg('ui.standard'),default:msg('ui.standard'),priority:msg('ui.fast'),fast:msg('ui.fast'),ultrafast:msg('ui.ultrafast')}})
 const lastNativeSettings=new Map()
 function modelChoices(d,t){
  const desktop=t?.desktop||t?.status==='active',key=cxKey()
@@ -315,7 +317,8 @@ function showConversation(){
  }
 }
 const providers={grok:{name:'Grok Bot',host:'Grok',glyph:'G'},dot:{name:'Dots',host:'ChatGPT',glyph:'D'}}
-const memberPhase={verify:msg('ui.grok_verify'),rejected:msg('ui.grok_rejected'),recovery:msg('ui.grok_recovery'),expired:msg('ui.dot_expired'),local:msg('ui.not_connected'),new:msg('ui.not_connected'),disabled:msg('ui.disabled'),pairing:msg('ui.pairing'),approval:msg('ui.pending_approval'),subscribe:msg('ui.pending_subscription'),routine:msg('ui.set_up_wake_up'),checking:msg('ui.checking'),ready:msg('ui.connected'),error:msg('ui.check_failed')}
+let memberPhase={verify:msg('ui.grok_verify'),rejected:msg('ui.grok_rejected'),recovery:msg('ui.grok_recovery'),expired:msg('ui.dot_expired'),local:msg('ui.not_connected'),new:msg('ui.not_connected'),disabled:msg('ui.disabled'),pairing:msg('ui.pairing'),approval:msg('ui.pending_approval'),subscribe:msg('ui.pending_subscription'),routine:msg('ui.set_up_wake_up'),checking:msg('ui.checking'),ready:msg('ui.connected'),error:msg('ui.check_failed')}
+translations.push(()=>{memberPhase={verify:msg('ui.grok_verify'),rejected:msg('ui.grok_rejected'),recovery:msg('ui.grok_recovery'),expired:msg('ui.dot_expired'),local:msg('ui.not_connected'),new:msg('ui.not_connected'),disabled:msg('ui.disabled'),pairing:msg('ui.pairing'),approval:msg('ui.pending_approval'),subscribe:msg('ui.pending_subscription'),routine:msg('ui.set_up_wake_up'),checking:msg('ui.checking'),ready:msg('ui.connected'),error:msg('ui.check_failed')}})
 let grokAgent=''
 const cloudApi=(op,provider,data={})=>api('members/'+op,{provider,...(provider==='grok'?{bot:grokAgent}:{}),...data})
 function botPicker(s){
@@ -336,10 +339,10 @@ function cloudPill(phase){
 }
 function cloudCard(k,s,full){
  const p=providers[k],ready=s.phase==='ready'
- return `<div class="memberHead"><i class="providerMark ${k}">${p.glyph}</i><div><h2>${p.name}</h2><small>${esc(s.name||p.host)}</small></div>${cloudPill(s.phase)}</div>
+ return `<div class="memberHead">${memberMark(k)}<div><h2>${p.name}</h2><small>${esc(s.name||p.host)+(s.shared?' · '+msg('guide.unified'):'')}</small></div>${cloudPill(s.phase)}</div>
  ${full?`<div class="memberState"><small>${msg('ui.environment')}</small><b>${p.host} ${msg('ui.cloud')}</b><small>${msg('ui.activity')}</small><b>${ready?s.busy?msg('ui.working'):msg('ui.idle'):msg('ui.pending_2')}</b></div>`:''}
  ${botPicker(s)}
- <div class="memberActions">${full&&k==='grok'&&s.agent?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready?msg('ui.connection_details'):msg('ui.instructions'),ready&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
+ <div class="memberActions">${k==='grok'&&s.agent&&ready?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready?msg('ui.connection_details'):msg('ui.instructions'),ready&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
 }
 async function detect(k){
  const node=document.querySelector('[data-platform="'+k+'"]')
@@ -374,30 +377,41 @@ function showActivity(){
 }
 async function cloudModal(k,action='state'){
  const p=providers[k]
- const input=action==='routine'?{revision:$('#hookURL').dataset.revision,url:$('#hookURL').value.trim(),key:$('#hookKey').value.trim()}:action==='invite'?{add:$('#botName')?.dataset.add||'',name:$('#botName')?.value.trim()||p.name}:{}
+ const input=action==='routine'?{revision:$('#hookURL').dataset.revision,url:$('#hookURL').value.trim(),key:$('#hookKey').value.trim()}:action==='invite'?{route:$('#botRoute')?.value||'named',add:$('#botName')?.dataset.add||'',name:$('#botName')?.value.trim()||p.name}:{}
  if(k==='grok'&&['routine','verify'].includes(action)){
   input.bot=$('#cloudGuide').dataset.bot;input.binding=$('#cloudGuide').dataset.binding
  }
  if(action==='routine'&&(!input.url||!input.key))throw Error(msg('ui.enter_a_webhook_url_and_key'))
- const s=action==='add-bot'?{phase:'new'}:['state','edit-bot'].includes(action)?await detect(k):await cloudApi(action,k,input)
+ if(action==='invite'&&$('#botName')?.required&&!$('#botName').value.trim())throw Error(msg('guide.name'))
+ let s=action==='add-bot'?{phase:'new'}:['state','edit-bot'].includes(action)?await detect(k):await cloudApi(action,k,input)
+ if(s.phase==='pairing'&&s.hasGuide)s=await cloudApi('guide',k,{bot:s.agent})
  if(k==='grok'&&s.agent)grokAgent=s.agent
  const button=(op,label)=>deskButton(op,label,'primary',k)
  let body='',next=''
  if(s.phase==='local'){
   body=`<p>${p.name} ${msg('ui.runs_in_the')} ${p.host} ${msg('ui.cloud_and_cannot_reach_localhost')}</p><small>${msg('ui.configure_a_paperclip_https_url_then_generate')}${k==='dot'?' Dot':' Bot'} ${msg('ui.target_chat')}</small>`
- }else if(s.prompt){
-  body=`<p>${msg('ui.send_instructions_to')} ${p.name}${locale==='zh-CN'?'，':', '}${msg('ui.follow_the_authorization_prompts')}</p><textarea aria-label="${msg('ui.instructions')}" readonly rows="6">${esc(s.prompt)}</textarea><small>${msg('ui.expires')} ${esc(new Date(s.expires).toLocaleString(locale,{timeZone:state.zone}))}</small>`
+ }else if(s.code){
+  const prompt=msg('guide.'+k,{url:s.endpoint})
+  body=`<p>${msg('ui.send_instructions_to')} ${p.name}</p><textarea aria-label="${msg('ui.instructions')}" readonly rows="4">${esc(prompt)}</textarea>
+  <p>${msg('guide.pair',{host:esc(new URL(s.endpoint).host)})}</p>
+  <div class="codeRow"><code>${esc(s.code)}</code>${deskButton('copy-code',msg('guide.code'),'softBtn',k)}</div>
+  <small>${msg('ui.expires')} ${esc(new Date(s.expires).toLocaleString(locale,{timeZone:state.zone}))}</small>
+  <small>${msg('guide.reconnect')}</small>`
   next=button('cloud-copy',msg('ui.copy_instructions'))
  }else if(['new','pairing','disabled'].includes(s.phase)){
   body=`<p>${msg('ui.create_a_one_time_paperclip_invitation_for')}${p.host} ${msg('ui.destination_chat')}</p>`
-  if(k==='grok'&&s.phase!=='pairing')body+=`<label>${msg('ui.bot_name')}<input id="botName" data-add="${action==='add-bot'?'1':''}" maxlength="100" placeholder="Grok Bot"></label>`
+  if(k==='grok'&&s.phase!=='pairing'){
+   const adding=action==='add-bot'
+   body+=`<label>${msg('guide.routing_label')}<select id="botRoute"><option value="shared">${msg('guide.unified')}</option><option value="named" ${adding?'selected':''}>${msg('guide.named')}</option></select></label>
+   <small>${msg('guide.routing')}</small><label id="botLabel" ${adding?'':'hidden'}>${msg('ui.bot_name')}<input autocomplete="off" id="botName" data-add="${adding?'1':''}" maxlength="100" ${adding?'required':''} placeholder="${msg('guide.name')}"></label>`
+  }
   if(s.phase==='pairing')body+=("<small>"+msg('ui.a_new_code_invalidates_the_old_one')+"</small>")
   next=button('invite',s.phase==='pairing'?msg('ui.regenerate'):msg('ui.generate_instructions'))
  }else if(k==='dot'&&['expired','subscribe'].includes(s.phase)){
   body='<p>'+msg('ui.dot_subscribe')+'</p><textarea readonly rows="4" aria-label="'+msg('ui.instructions')+'">'+esc(msg('ui.dot_renew'))+'</textarea>'
   next=button('cloud-copy',msg('ui.copy_instructions'))+(s.subscribed?deskButton('event-test',msg('ui.test_wake_up'),'softBtn',k):'')
  }else if(k==='grok'&&(s.phase==='routine'||action==='edit-bot')){
-  body=`<p>${msg('ui.create_a_webhook_only_grok_bot_routine')}</p><label>${msg('ui.webhook_url')}<input id="hookURL" type="url" autocomplete="off" data-revision="${s.revision||0}"></label><label>${msg('ui.webhook_key')}<input id="hookKey" type="password" autocomplete="off"></label>`
+  body=`<p>${msg('ui.create_a_webhook_only_grok_bot_routine')}</p><label>${msg('ui.webhook_url')}<input id="hookURL" type="url" autocomplete="off" data-revision="${s.revision||0}"></label><label>${msg('ui.webhook_key')}<input id="hookKey" ${secretAttrs}></label>`
   next=button('routine',msg('ui.save_routine'))
  }else if(k==='grok'&&['verify','rejected'].includes(s.phase)){
   body='<p>'+msg(s.phase==='verify'?'ui.grok_verify_help':'ui.grok_rejected_help')+'</p>'
@@ -412,6 +426,11 @@ async function cloudModal(k,action='state'){
   if(view==='team'||$('#dotBoard'))next+=button('to-'+k,msg('ui.open_chat'))
  }
  cxModal(msg('ui.connect_2')+esc(s.name||p.name),`<div id="cloudGuide" data-bot="${esc(s.agent)}" data-binding="${esc(s.binding)}">${cloudPill(s.phase)}${body}<div role="alert" class="bad" id="cloudError"></div><div class="memberActions">${deskButton('cloud',refreshMark+msg('ui.check_again'),'softBtn',k)}${next}</div></div>`)
+ if($('#botRoute'))$('#botRoute').onchange=e=>{
+  const named=e.target.value==='named'||$('#botName').dataset.add==='1'
+  $('#botLabel').hidden=!named;$('#botName').required=named
+  if(!named)$('#botName').value=''
+ }
  if(action!=='state')detect(k)
 }
 
@@ -475,7 +494,7 @@ function guide(){
   const command=msg('guide.windows',{base,hash:state.desktopHash})
  cxModal(msg('ui.connect_local_codex'),`<div id="cxGuide"><div id="guideState">${waitingForPC?livePill(msg('ui.waiting_for_computer_2'),"pending"):livePill(msg('ui.not_connected'))}</div><p>${msg('ui.send_these_instructions_in_any_desktop_codex')}</p>
  <textarea readonly rows="6" aria-label="${msg('ui.instructions')}">${esc(command)}</textarea>
- <small>${msg('ui.connect_once_new_projects_appear_automatically')}</small><div class="row">${refreshControl()}${deskButton('copy',msg('ui.copy_instructions'),'primary')}</div></div>`)
+ <small>${msg('guide.manual')}</small><div class="row">${refreshControl()}${deskButton('copy',msg('ui.copy_instructions'),'primary')}</div></div>`)
 }
 root.addEventListener('input',e=>{
  if(e.target.id==='cxSearch')projectChoices(overviewData.device)
@@ -527,6 +546,7 @@ root.addEventListener('click',async e=>{
   finally{setTimeout(()=>{b.disabled=false;b.innerHTML=refreshMark+msg('ui.check_again')},1200)}
   return
  }
+ if(k==='copy-code'){await navigator.clipboard.writeText($('#cloudGuide code').textContent);b.textContent=msg('ui.copied');return}
  if(k==='cloud-copy'){await navigator.clipboard.writeText($('#cloudGuide textarea').value);b.textContent=msg('ui.copied');return}
  if(['cloud','invite','routine','verify-bot','event-test','add-bot','edit-bot'].includes(k)){
   b.disabled=true
@@ -597,7 +617,7 @@ root.addEventListener('click',async e=>{
  }
  if(k==='approve')await desktopApi('approve',{code:overviewData.request.code})
  if(k==='forget'){
-  if(!confirm(msg('ui.disconnect_codex_chats_and_project_files_will')))return
+  if(!await askConfirm(msg('ui.disconnect_codex_chats_and_project_files_will')))return
   await desktopApi('forget');$('#cxDialog')?.close()
  }
  if(k==='stop'){
@@ -629,3 +649,10 @@ root.addEventListener('click',async e=>{
 
 
 
+
+document.addEventListener('click',e=>{
+ for(const box of document.querySelectorAll('.agentMenu[open]'))if(!box.querySelector('summary').contains(e.target))box.open=false
+})
+document.addEventListener('keydown',e=>{
+ if(e.key==='Escape')for(const box of document.querySelectorAll('.agentMenu[open]')){box.open=false;box.querySelector('summary').focus()}
+})

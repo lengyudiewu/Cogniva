@@ -27,3 +27,29 @@ The following projects are fetched as separate upstream components. The release 
 The Paperclip application is MIT licensed. Its dependencies have separate notices, including LGPL and package-specific terms. Review those if you redistribute images or dependencies.
 
 The Weixin and Feishu plug-ins come from [hermes-official-plugins](https://github.com/NousResearch/hermes-official-plugins), revisions 29d4315d151fed9cd4c8c4e196f3dc5007ad4167 and 7828002508f90f974b9381c6c0dcc5a72e044526 respectively.
+
+## Product identification
+
+Hermes Agent (Nous Research) and Codex (OpenAI) use the respective desktop app icons for identification. Dots uses its ChatGPT host's OpenAI mark. OpenAI and Grok SVGs are from [Lobe Icons](https://github.com/lobehub/lobe-icons). All marks belong to their owners. No endorsement is implied.
+
+MIT License
+
+Copyright (c) 2023 LobeHub
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.

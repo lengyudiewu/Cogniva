@@ -43,7 +43,18 @@ SPDX-License-Identifier: Unicode-3.0
 
 */
 
+const cityCache=new Map()
 function zoneLabel(zone){
+ const key=locale+'/'+zone
+ if(!cityCache.has(key))cityCache.set(key,cityLabel(zone))
+ return cityCache.get(key)
+}
+function cityLabel(zone){
+ if(favorites[zone])return favorites[zone]
+ const known=languagePacks[locale].cities?.[zone]
+ if(known)return known
+ if(locale==='en'&&zone.includes('/')&&!zone.startsWith('Etc/'))return zone.replaceAll('_',' ').replaceAll('/',' · ')
+
  if(zone==='UTC'||zone==='Etc/UTC')return msg('ui.coordinated_universal_time')
  let canonical=zone
  try{canonical=new Intl.DateTimeFormat('en',{timeZone:zone}).resolvedOptions().timeZone}catch{}

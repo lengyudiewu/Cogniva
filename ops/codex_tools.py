@@ -70,7 +70,7 @@ def grok_list(bot_id:str="",offset:int=0):
 
 @server.tool()
 def grok_assign(instruction:str,bot_id:str="",task_id:str=""):
-    """给 Grok Bot 交办任务。多个 Bot 时从 grok_list 选择 bot_id。追加消息填写原任务的 task_id。"""
+    """给 Grok Bot 交办任务。用户指定时从 grok_list 选择 bot_id。未指定时可直接派给统一入口，若提示选择再根据任务选择合适的一位。追加消息填写原任务的 task_id。"""
     return ask("grok_send",bot=bot_id,id=task_id,prompt=instruction)
 
 @server.tool()

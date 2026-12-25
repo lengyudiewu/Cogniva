@@ -320,3 +320,22 @@ img.cxMark{display:block;background:transparent;object-fit:contain;border-radius
  .chatTabs .providerMark.grok{display:none}
 }
 
+
+img.providerMark.grok,img.providerMark.dot{background:white;object-fit:contain;padding:5px;border-radius:10px}
+.agentMenu{position:relative;flex:none;width:100%;margin:8px 0 12px;z-index:6}
+.agentMenu>summary,.agentMenu>div>button{display:flex;list-style:none;align-items:center;justify-content:flex-start;width:100%;gap:10px;padding:9px 12px;border-radius:10px;cursor:pointer;font-size:15px;font-weight:500;color:inherit}
+.agentMenu>summary{background:white;border:1px solid #d7e2f6}
+.agentMenu>summary::-webkit-details-marker{display:none}
+.agentMenu>div{position:absolute;top:calc(100% + 5px);left:0;width:100%;padding:5px;border-radius:14px;background:white;border:1px solid #dfe7f5;box-shadow:0 12px 28px #2035551a}
+.agentMenu>div>button[aria-pressed=true]{color:#274bcb;background:#e8efff}
+.agentMenu>div>button:hover,.agentMenu>summary:hover{background:#f4f7fc}
+.agentMenu span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.agentMenu svg{margin-left:auto}
+.agentMenu img,.agentMenu img.providerMark{width:25px;height:25px;flex:none;padding:0;object-fit:contain}
+.talk .welcome>.agentMenu{display:none}
+@media(max-width:850px){.talk .welcome>.agentMenu{display:block;max-width:240px}}
+
+#cloudGuide small{display:block;margin:10px 0;line-height:1.5}
+#cloudGuide .codeRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.codeRow code{word-break:break-all;user-select:all;font-size:14px}
+#cloudGuide [hidden]{display:none}

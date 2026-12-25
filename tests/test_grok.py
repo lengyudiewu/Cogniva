@@ -135,6 +135,17 @@ class Grok(unittest.TestCase):
         self.assertFalse(self.pc.issues)
         self.assertNotIn("fixture-key","".join(self.db.iterdump()))
 
+    def test_shared_and_explicit_routing(self):
+        self.configure(self.a)
+        b=self.web("invite",add="1",name="Dispatch",route="shared")["agent"]
+        self.configure(b)
+        auto=self.assist("grok_send",prompt="To dispatch")
+        self.assertTrue(self.web("state",bot=b)["shared"])
+        self.assertEqual(self.web("list",bot=b)["items"][0]["id"],auto["id"])
+        direct=self.assist("grok_send",bot=self.a,prompt="North only")
+        self.assertEqual(self.web("list",bot=self.a)["items"][0]["id"],direct["id"])
+        with self.assertRaises(cloud.Problem):self.assist("grok_send",id=auto["id"],prompt="Continue")
+
     def test_multiple(self):
         self.configure(self.a)
         b=self.web("invite",add="1",name="South")["agent"]

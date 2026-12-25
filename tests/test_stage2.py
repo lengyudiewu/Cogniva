@@ -75,6 +75,16 @@ class StudioTests(unittest.TestCase):
             self.call("forget",ref=ref)
         self.assertEqual(self.http.call_count,1)
 
+    def test_channel_must_be_connected(self):
+        cfg={"active":True,"channels":{"weixin":"WeChat"},"model":{"id":"demo"}}
+        with patch.object(studio,"config",return_value=cfg),patch.object(studio,"report") as report:
+            report.return_value={"online":True,"live":{"weixin":"connecting"}}
+            with self.assertRaisesRegex(studio.Issue,"api.channel_offline"):self.call("go",step="check")
+            report.return_value["live"]["weixin"]="connected"
+            self.call("go",step="check")
+            cfg["channels"].clear()
+            self.call("go",step="check")
+
     def test_feishu_binding_and_unlink(self):
         self.http.return_value={"tenant_access_token":"fixture"}
         self.call("bind",platform="feishu",app="demo",user="ou_user",token="only-a-fixture")

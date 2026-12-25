@@ -1,6 +1,6 @@
 'use strict'
 const remoteChats=new Map()
-const memberMark=k=>`<i class="providerMark ${k}">${providers[k].glyph}</i>`
+const memberMark=k=>`<img alt="" class="providerMark ${k}" src="/${k==='grok'?'grok':'openai'}.svg">`
 function remotePage(k){
  const dotMark=memberMark(k),name=providers[k].name
  const searchLabel=msg(k==='grok'?'ui.grok_search':'ui.dot_search')
@@ -16,7 +16,7 @@ function remotePage(k){
  <div><h2 id="dotTitle">${name}</h2><small id="dotStatus"></small></div>
  <button class="toggle" id="dotRefresh" aria-label="${msg('ui.refresh_chat')}">${refreshMark}</button></div>
  <div id="dotWarning" role="alert" hidden></div><div id="dotLog" role="log" aria-live="polite">${cxLoading(msg('ui.loading_chat'))}</div>
- <form class="cxFoot" id="dotForm" hidden><div class="cxInput"><textarea rows="2" id="dotText" maxlength="16000" aria-label="${prompt}" placeholder="${prompt}"></textarea>
+ <form autocomplete="off" class="cxFoot" id="dotForm" hidden><div class="cxInput"><textarea rows="2" id="dotText" maxlength="16000" aria-label="${prompt}" placeholder="${prompt}"></textarea>
  <div class="row"><small>${name} · Paperclip</small><button id="dotSend" aria-label="${msg('ui.send')}" disabled>↑</button></div></div></form>
  </div></div></div>`
 }

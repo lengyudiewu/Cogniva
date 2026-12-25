@@ -232,3 +232,5 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .team .pages button{width:25px}
  .team>.row{gap:5px}
 }
+
+.reply button.pageAction{display:flex;margin-top:10px;white-space:normal;color:#284dbb}

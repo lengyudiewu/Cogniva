@@ -11,7 +11,7 @@ function languageFor(preferences){
  }
  return 'zh-CN'
 }
-const locale=languageFor([localStorage.getItem('cogniva.language'),...(navigator.languages||[navigator.language])])
+let locale=languageFor([localStorage.getItem('cogniva.language'),...(navigator.languages||[navigator.language])])
 document.documentElement.lang=locale
 function msg(key,params={}){
  const template=languagePacks[locale].messages[key]??languagePacks.en.messages[key]??languagePacks['zh-CN'].messages[key]??key
@@ -27,7 +27,18 @@ function languagePicker(compact=false){
 document.addEventListener('change',async e=>{
  if(e.target.id!=='language'||!availableLanguages.includes(e.target.value))return
  localStorage.setItem('cogniva.language',e.target.value)
- if(document.getElementById('zone'))await zoneQueue
- if(document.getElementById('pwdForm'))sessionStorage.setItem('cogniva.openSettings','1')
- location.reload()
+ locale=e.target.value
+ document.documentElement.lang=locale
+ for(const refresh of translations)refresh()
+ clockZone=null
+ const values=[...root.querySelectorAll('input[id],select#zone')].map(f=>[f.id,f.value])
+ const opened=$('#pwdForm')?.closest('details')?.open
+ if($('#auth'))login()
+ else if($('#initialPassword'))firstPassword()
+ else if($('#siteSetup'))siteSetup()
+ else if($('#pwdForm'))workspace()
+ for(const [id,value] of values){const f=document.getElementById(id);if(f)f.value=value}
+ if(opened)$('#pwdForm').closest('details').open=true
+ clock()
 })
+const translations=[]
