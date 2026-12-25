@@ -4,7 +4,11 @@ FROM ${NODE_IMAGE} AS installed
 WORKDIR /home/node
 COPY --chown=node:node package.json package-lock.json ./
 USER node
-RUN npm ci --omit=dev --no-audit --no-fund
+# Use the remote runner and embedded DB. Local vendor CLIs are not needed.
+# Only the PostgreSQL package needs its symlinks hydrated for this server.
+RUN --mount=type=cache,target=/home/node/.npm,uid=1000,gid=1000,id=cogniva-npm \
+    npm ci --omit=dev --omit=optional --ignore-scripts --no-audit --no-fund --loglevel=http \
+    && npm rebuild @embedded-postgres/linux-x64 --no-audit --no-fund
 
 FROM ${DEPS} AS packages
 FROM ${NODE_IMAGE} AS runtime

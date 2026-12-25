@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
 version=v0.3.0-preview.1
-checksum=fcd03f609416d5c63cd2a3bb4875aee8148193f28bc865c4dc3618cdd708f7aa
+checksum=f82ee795058e22d33facf5e3220e5019fbf73e9eb1748968702d2831acca5cd6
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 
@@ -34,7 +34,7 @@ main() {
     flock -n 9 || die "Another Cogniva installation is running."
     umask 022
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l
-    if ! command -v python3 >/dev/null || ! docker compose version >/dev/null 2>&1; then
+    if ! command -v python3 >/dev/null || ! docker compose version >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1; then
         apt-get -o Acquire::Retries=3 update
         local packages=(ca-certificates curl python3)
         if ! command -v docker >/dev/null; then packages+=(docker.io); fi
@@ -42,12 +42,18 @@ main() {
             if dpkg-query -W docker-ce-cli >/dev/null 2>&1; then packages+=(docker-compose-plugin)
             else packages+=(docker-compose-v2); fi
         fi
+        if ! docker buildx version >/dev/null 2>&1; then
+            if dpkg-query -W docker-ce-cli >/dev/null 2>&1; then packages+=(docker-buildx-plugin)
+            else packages+=(docker-buildx); fi
+        fi
         apt-get -o Acquire::Retries=3 --no-remove install -y "${packages[@]}"
     fi
     unset DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PROJECT_NAME
     export COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_IGNORE_ORPHANS=1
     docker info >/dev/null 2>&1 || systemctl enable --now docker
     docker compose version
+    docker buildx version
+    export DOCKER_BUILDKIT=1
     if [[ ! -e $dir ]]; then
         [[ -z $(docker volume ls -q --filter name='^cogniva_') ]] || die "Found Cogniva data volumes. Restore the matching installation first."
         work=$(mktemp -d /opt/.cogniva.XXXXXXXX)
