@@ -1,0 +1,153 @@
+"""Desktop handshake, directory filtering and delivery, without a live Codex login."""
+import secrets
+import sqlite3
+import sys
+import unittest
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
+import desktop
+
+
+class DesktopTests(unittest.TestCase):
+    def setUp(self):
+        self.db = sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        self.db.row_factory = sqlite3.Row
+        desktop.init(self.db)
+        self.token = secrets.token_hex(32)
+        self.info = {"machine": "desktop", "roots": ["project"]}
+        self.request = self.poll(join=True)
+
+    def poll(self, **fields):
+        with self.db:
+            return desktop.poll(self.db, self.info | fields, self.token)
+
+    def action(self, name, **fields):
+        with self.db:
+            return desktop.handle(self.db, name, fields)
+
+    def test_model_choice_is_validated_and_sent(self):
+        from unittest.mock import patch
+        self.action("approve", **self.request)
+        self.poll(models=["model-a","model-b"])
+        with self.assertRaises(desktop.Problem):
+            self.action("send",root="project",prompt="test",model="unknown")
+        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-1"}):
+            self.action("send",root="project",prompt="test",model="model-b")
+            self.db.execute("UPDATE jobs SET state='queued' WHERE state='assigning'")
+            self.db.commit()
+            self.assertEqual(self.poll()["job"]["model"], "model-b")
+        self.assertEqual(self.action("status")["tasks"][0]["model"],"model-b")
+
+    def test_native_options_and_pins(self):
+        from unittest.mock import patch
+        self.action("approve", **self.request)
+        self.poll(models=[dict(name="alpha",efforts=["low","medium"],tiers=["priority"],default=True)],
+                  threads=[dict(id="t",root="project",name="A",updated=1,status="idle",pinned=True,model="alpha",effort="medium")])
+        d=self.action("status")["device"]
+        self.assertTrue(d["threads"][0]["pinned"])
+        self.assertEqual(d["choices"][0]["efforts"],["low","medium"])
+        for invalid in ({"effort":"high"},{"speed":"ultrafast"}):
+            with self.assertRaises(desktop.Problem):
+                self.action("send",root="project",thread="t",prompt="test",**invalid)
+        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-2"}):
+            self.action("send",root="project",thread="t",prompt="test",speed="default",effort="low")
+            self.db.execute("UPDATE jobs SET state='queued' WHERE state='assigning'")
+            self.db.commit()
+            job=self.poll()["job"]
+            self.assertEqual((job["thread"],job["speed"],job["effort"]),("t","default","low"))
+
+    def test_private_pairing_and_revoke(self):
+        self.assertNotIn("request", desktop.snapshot(self.db, False))
+        with self.assertRaises(desktop.Problem), self.db:
+            desktop.handle(self.db, "approve", self.request, "hermes")
+        with self.assertRaises(desktop.Problem):
+            self.action("approve", code="wrong")
+        self.assertIsNone(desktop.device(self.db))
+        self.action("approve", **self.request)
+        self.assertTrue(self.poll()["online"])
+        self.action("forget")
+        self.assertTrue(self.poll()["unbound"])
+
+    def test_only_bound_roots(self):
+        self.action("approve", **self.request)
+        with self.assertRaises(desktop.Problem):
+            self.poll(roots=["other"])
+        self.poll(threads=[{"id":"foreign", "root":"other"}])
+        self.assertEqual(self.action("status")["device"]["threads"], [])
+        with self.assertRaises(desktop.Problem):
+            self.action("send", root="other", prompt="test")
+        with self.assertRaises(desktop.Problem):
+            self.action("read", root="project", thread="foreign")
+
+    def test_read_retry_and_duplicate_result(self):
+        self.action("approve", **self.request)
+        self.poll(threads=[dict(id="a", root="project", name="A", updated=0, status="idle")])
+        job = self.action("read", root="project", thread="a")["id"]
+        self.assertEqual(self.poll()["job"]["id"], job)
+        self.assertEqual(self.poll()["job"]["id"], job)
+        self.assertEqual(self.poll(accepted=job)["busy"], job)
+        with self.assertRaises(desktop.Problem):
+            self.action("forget")
+        result = dict(id=job, state="done", text="original")
+        self.assertEqual(self.poll(result=result)["ack"], job)
+        self.assertEqual(self.poll(result=result | {"text":"second"})["ack"], job)
+        self.assertEqual(self.action("status")["tasks"][0]["answer"], "original")
+        self.assertNotIn("job", self.poll())
+
+
+    def test_all_projects_are_derived_from_latest_catalog(self):
+        self.info["roots"] = ["*"]
+        changed = self.poll(join=True)
+        self.assertNotEqual(changed["code"], self.request["code"])
+        self.assertTrue(self.action("status")["request"]["allProjects"])
+        self.action("approve", **changed)
+        rows = [dict(id=str(i), root=f"D:\\Workspace\\project{i}", updated=i,
+                     status="idle", name=f"thread-{i}", archived=i==0) for i in range(105)]
+        self.poll(threads=rows[:2])
+        self.assertEqual(len(self.action("status")["device"]["projects"]), 1)
+        self.poll(threads=rows)
+        self.assertEqual(len(self.action("status")["device"]["projects"]), 104)
+        with self.assertRaises(desktop.Problem):
+            self.action("send", root=rows[1]["root"], thread="2", prompt="wrong project")
+        with self.assertRaises(desktop.Problem):
+            self.action("send", root=rows[0]["root"], thread="0", prompt="archived")
+        self.action("read", root=rows[0]["root"], thread="0")
+        self.assertEqual(self.poll()["job"]["thread"], "0")
+
+    def test_machine_new_project_and_path_validation(self):
+        from unittest.mock import patch
+        self.info["roots"] = ["*"]
+        self.action("approve", **self.poll(join=True))
+        for root in ("..", "*", "D:relative", r"\\host\share", r"C:\file:stream"):
+            with self.assertRaises(desktop.Problem):
+                self.action("send", root=root, prompt="reject")
+        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), \
+             patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-1"}):
+            task=self.action("send", root=r"D:\新项目", prompt="test")
+        self.assertEqual(task["number"],"T-1")
+
+
+
+    def test_failure_never_becomes_an_active_turn_on_paperclip_conflict(self):
+        from unittest.mock import patch
+        self.action("approve", **self.request)
+        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), \
+             patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-1"}) as pc:
+            job=self.action("send",root="project",prompt="test")["id"]
+            self.db.execute("update jobs set state='working',run='r' where id=?",(job,))
+            self.db.commit()
+            pc.side_effect=RuntimeError("409")
+            self.assertEqual(self.poll(result=dict(id=job,state="failed",text="failure"))["ack"],job)
+            self.assertEqual(pc.call_args.args[2]["status"],"cancelled")
+            self.assertEqual(self.action("status")["tasks"][0]["state"],"failed")
+            self.assertNotIn("job",self.poll())
+
+    def test_history_is_not_a_task_or_a_hermes_result(self):
+        self.action("approve", **self.request)
+        self.poll(threads=[dict(id="a", root="project", name="A", updated=0, status="idle")])
+        job=self.action("history",root="project",thread="a")["id"]
+        self.poll(result=dict(id=job,state="done",text="[]"))
+        self.assertFalse(desktop.snapshot(self.db,False)["tasks"])
+        self.assertEqual(self.action("history-result",id=job)["answer"],"[]")

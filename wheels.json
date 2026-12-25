@@ -1,0 +1,22 @@
+[
+  [
+    "ops/waitress-3.0.2-py3-none-any.whl",
+    "https://files.pythonhosted.org/packages/8d/57/a27182528c90ef38d82b636a11f606b0cbb0e17588ed205435f8affe3368/waitress-3.0.2-py3-none-any.whl",
+    "c56d67fd6e87c2ee598b76abdd4e96cfad1f24cacdea5078d382b1f9d7b5ed2e"
+  ],
+  [
+    "ops/wheels/pypng-0.20220715.0-py3-none-any.whl",
+    "https://files.pythonhosted.org/packages/3e/b9/3766cc361d93edb2ce81e2e1f87dd98f314d7d513877a342d31b30741680/pypng-0.20220715.0-py3-none-any.whl",
+    "4a43e969b8f5aaafb2a415536c1a8ec7e341cd6a3f957fd5b5f32a4cfeed902c"
+  ],
+  [
+    "ops/wheels/qrcode-7.4.2-py3-none-any.whl",
+    "https://files.pythonhosted.org/packages/24/79/aaf0c1c7214f2632badb2771d770b1500d3d7cbdf2590ae62e721ec50584/qrcode-7.4.2-py3-none-any.whl",
+    "581dca7a029bcb2deef5d01068e39093e80ef00b4a61098a2182eac59d01643a"
+  ],
+  [
+    "ops/wheels/typing_extensions-4.15.0-py3-none-any.whl",
+    "https://files.pythonhosted.org/packages/18/67/36e9267722cc04a6b9f15c7f3441c2363321a3ea07da7ae0c0707beb2a9c/typing_extensions-4.15.0-py3-none-any.whl",
+    "f0fa19c6845758ab08074a0cfa8b7aecb71c999ca73d62883bc25cc018c4e548"
+  ]
+]

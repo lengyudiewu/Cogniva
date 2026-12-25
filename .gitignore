@@ -1,0 +1,16 @@
+.local/
+.env*
+offline/
+.cogniva-local/
+__pycache__/
+*.pyc
+*.whl
+*.exe
+*.pem
+*.key
+*.db
+*.sqlite*
+*.log
+*.tar*
+*.zip
+target/

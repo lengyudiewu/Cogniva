@@ -1,0 +1,14 @@
+services:
+  web:
+    environment:
+      TEST_MODEL: http://lab:8111/v1
+      TEST_TELEGRAM: http://lab:8111
+      TEST_WEIXIN: http://lab:8111
+  assistant:
+    environment:
+      TEST_TELEGRAM: http://lab:8111
+  lab:
+    image: python:3.13-slim-bookworm
+    volumes: ["./tests/lab.py:/lab.py:ro"]
+    networks: [private]
+    command: ["python","-u","/lab.py"]

@@ -1,0 +1,33 @@
+'use strict'
+const availableLanguages=Object.keys(languagePacks).sort((a,b)=>Number(b==='zh-CN')-Number(a==='zh-CN'))
+function languageFor(preferences){
+ for(const tag of preferences){
+  if(!tag)continue
+  const full=availableLanguages.find(k=>k.toLowerCase()===tag.toLowerCase())
+  if(full)return full
+  const base=tag.split('-')[0].toLowerCase()
+  const match=availableLanguages.find(k=>k.split('-')[0]===base)
+  if(match)return match
+ }
+ return 'zh-CN'
+}
+const locale=languageFor([localStorage.getItem('cogniva.language'),...(navigator.languages||[navigator.language])])
+document.documentElement.lang=locale
+function msg(key,params={}){
+ const template=languagePacks[locale].messages[key]??languagePacks.en.messages[key]??languagePacks['zh-CN'].messages[key]??key
+ return template.replace(/\{(\w+)\}/g,(whole,name)=>Object.hasOwn(params,name)?String(params[name]):whole)
+}
+function languagePicker(compact=false){
+ const globe='<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><ellipse cx="12" cy="12" rx="4" ry="9.5"/><path d="M3 9h18M3 15h18"/></svg>'
+ const label=msg('ui.language')
+ const choices=availableLanguages.map(k=>`<option lang="${k}" value="${k}" ${locale===k?'selected':''}>${esc(languagePacks[k].name)}</option>`).join('')
+ const select=`<select id="language" aria-label="${esc(label)}" autocomplete="off">${choices}</select>`
+ return compact?`<div class="languageSwitch">${globe}${select}${icon('expand',14)}</div>`:`<label for="language">${esc(label)}</label>${select}`
+}
+document.addEventListener('change',async e=>{
+ if(e.target.id!=='language'||!availableLanguages.includes(e.target.value))return
+ localStorage.setItem('cogniva.language',e.target.value)
+ if(document.getElementById('zone'))await zoneQueue
+ if(document.getElementById('pwdForm'))sessionStorage.setItem('cogniva.openSettings','1')
+ location.reload()
+})

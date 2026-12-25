@@ -1,0 +1,318 @@
+"""Single-owner Cogniva web service. Business integrations run separately."""
+import studio
+import desktop, cloud, i18n
+import hashlib
+import hmac
+import json
+import os
+import secrets
+import sqlite3
+import sys
+import time
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager
+from functools import lru_cache
+from http import HTTPStatus
+from http.cookies import SimpleCookie, CookieError
+from pathlib import Path
+from zoneinfo import ZoneInfo, available_timezones
+
+BASE = Path(__file__).resolve().parent
+STATE = Path(os.environ.get("COGNIVA_DATA", "/state"))
+COOKIE = "cogniva_" + os.environ.get("INSTANCE", "local")
+ORIGIN = os.environ.get("PUBLIC_ORIGIN", "").rstrip("/")
+ZONES = sorted(available_timezones() - {"localtime","Factory"})
+TTL = 12 * 3600
+ASSETS = {"/dots.js":("dots.js","text/javascript; charset=utf-8"),"/locale.js":("locale.js","text/javascript; charset=utf-8"),"/zones.js":("zones.js","text/javascript; charset=utf-8"),"/picker.js":("picker.js","text/javascript; charset=utf-8"),"/codex.svg":("codex.svg","image/svg+xml"),"/desktop.js":("desktop.js","text/javascript; charset=utf-8"),"/desktop.css":("desktop.css","text/css; charset=utf-8"),"/hermes.svg": ("hermes.svg","image/svg+xml"),"/": ("index.html","text/html; charset=utf-8"),
+          "/app.js": ("app.js","text/javascript; charset=utf-8"),
+          "/studio.js":("studio.js","text/javascript; charset=utf-8"),
+          "/studio.css":("studio.css","text/css; charset=utf-8"),
+          "/app.css": ("app.css","text/css; charset=utf-8"),
+          "/mountains.svg": ("mountains.svg","image/svg+xml")}
+PROBES = {"indexer":"http://indexer:8080/health",
+          "paperclip":"http://paperclip:3100/api/health",
+          "openviking":"http://openviking:1933/ready",
+          "openbao":"http://openbao:8200/v1/sys/health"}
+
+@contextmanager
+def connect():
+    with_db = sqlite3.connect(STATE/"space.db",timeout=6)
+    with_db.row_factory = sqlite3.Row
+    try:
+        with with_db:
+            yield with_db
+    finally:
+        with_db.close()
+
+def encode(password, salt):
+    return hashlib.scrypt(password.encode(),salt=salt,n=32768,r=8,p=3,maxmem=64*1024**2)
+
+def initialize(secret):
+    STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with connect() as db:
+        db.executescript("""
+        CREATE TABLE IF NOT EXISTS owner(
+          id INTEGER PRIMARY KEY CHECK(id=1), salt BLOB, digest BLOB,
+          zone TEXT, step TEXT NOT NULL DEFAULT 'choose',
+          failures INTEGER DEFAULT 0, until INTEGER DEFAULT 0,
+          collapsed INTEGER DEFAULT 0, started INTEGER DEFAULT 0);
+        CREATE TABLE IF NOT EXISTS sessions(
+          key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
+        """)
+        studio.dbinit(db)
+        desktop.init(db)
+        db.execute("CREATE TABLE IF NOT EXISTS external_members(kind TEXT PRIMARY KEY,agent TEXT,name TEXT)")
+        if not db.execute("SELECT 1 FROM owner").fetchone():
+            if len(secret)<12:
+                raise SystemExit(i18n.text("zh-CN","api.setup_missing"))
+            salt=secrets.token_bytes(24)
+            db.execute("INSERT OR IGNORE INTO owner(id,salt,digest) VALUES (1,?,?)",
+                       (salt,encode(secret,salt)))
+
+def rotate(db,password):
+    salt=secrets.token_bytes(24)
+    db.execute("UPDATE owner SET salt=?,digest=?,failures=0,until=0,started=1",
+               (salt,encode(password,salt)))
+    db.execute("DELETE FROM sessions")
+
+def probe(service):
+    try:
+        req=urllib.request.Request(PROBES[service],headers={"Accept":"application/json"})
+        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=2) as resp:
+            obj=json.load(resp)
+            if service=="openbao":
+                return obj.get("initialized") is True and obj.get("sealed") is False
+            return obj.get("status")==("ready" if service=="openviking" else "ok")
+    except Exception:
+        return False
+
+def checks():
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        result=dict(zip(PROBES,pool.map(probe,PROBES)))
+    result["openviking"]=result.pop("indexer") and result["openviking"]
+    with connect() as db:
+        result["database"]=bool(db.execute("SELECT 1 FROM owner").fetchone())
+    return {"web":all((BASE/"web"/f).is_file() for f,_ in ASSETS.values()),**result}
+
+def digest(token):
+    return hashlib.sha256(token.encode()).hexdigest()
+
+def read_session(env):
+    jar=SimpleCookie()
+    try:
+        jar.load(env.get("HTTP_COOKIE",""))
+    except CookieError:
+        return ""
+    return digest(jar[COOKIE].value) if COOKIE in jar else ""
+
+def cookie(key):
+    secure="; Secure" if ORIGIN.startswith("https://") else ""
+    return ("Set-Cookie",f"{COOKIE}={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL if key else 0}{secure}")
+
+class Failure(Exception):
+    def __init__(self,status,message,params=None):
+        self.params=params
+        self.status,self.message=status,message
+
+def login(db,form,now):
+    db.execute("BEGIN IMMEDIATE")
+    owner=db.execute("SELECT * FROM owner").fetchone()
+    if owner["until"]>now:
+        raise Failure(429,"api.too_many_attempts")
+    match=hmac.compare_digest(owner["digest"],encode(form.get("password",""),owner["salt"]))
+    if not match or form.get("username")!="admin":
+        fails=owner["failures"]+1
+        db.execute("UPDATE owner SET failures=?,until=?",(fails%6,now+60 if fails>=6 else 0))
+        db.commit()
+        raise Failure(401,"api.login_invalid")
+    sid=secrets.token_urlsafe(32)
+    db.execute("DELETE FROM sessions WHERE expires<=?",(now,))
+    db.execute("INSERT INTO sessions VALUES (?,?)",(digest(sid),now+TTL))
+    db.execute("UPDATE owner SET failures=0,until=0")
+    return {"ok":True},[cookie(sid)]
+
+def current(db,sid):
+    row=db.execute("SELECT zone,step,collapsed,started FROM owner WHERE EXISTS "
+                   "(SELECT 1 FROM sessions WHERE key=? AND expires>?)",(sid,time.time())).fetchone()
+    if not row:
+        raise Failure(401,"api.login_required")
+    return dict(row)
+
+@lru_cache(maxsize=1)
+def desktop_hash():
+    exe=BASE/"desktop/cogniva-codex.exe"
+    return hashlib.sha256(exe.read_bytes()).hexdigest() if exe.is_file() else ""
+
+def api(env,path):
+    method=env["REQUEST_METHOD"]
+    change=method=="POST"
+    if method not in ("GET","POST"):
+        raise Failure(405,"api.method")
+    form={}
+    if change:
+        if env.get("HTTP_X_COGNIVA")!="1" or env.get("CONTENT_TYPE","").split(";")[0]!="application/json":
+            raise Failure(403,"api.submit")
+        n=int(env.get("CONTENT_LENGTH") or 0)
+        if path=="/api/desktop/poll":
+            if not 0<n<=4000000:raise Failure(413,"api.too_long")
+            with connect() as db:
+                return desktop.poll(db,json.loads(env["wsgi.input"].read(n)),env.get("HTTP_X_DEVICE","")),[]
+        if not 0<n<=300000:
+            raise Failure(400,"api.length")
+        form=json.loads(env["wsgi.input"].read(n))
+        if not isinstance(form,dict) or not all(type(v) is str for v in form.values()):
+            raise Failure(400,"api.format")
+    if not change and path=="/api/health":
+        return {"status":"ok"},[]
+    sid=read_session(env)
+    with connect() as db:
+        if change and path=="/api/login":
+            return login(db,form,int(time.time()))
+        if change and path=="/api/logout":
+            db.execute("DELETE FROM sessions WHERE key=?",(sid,))
+            return {},[cookie("")]
+        row=current(db,sid)
+        if change and path.startswith("/api/members/"):
+            try:return cloud.handle(db,path.split("/")[-1],form),[]
+            except cloud.Problem as e:raise Failure(400,str(e))
+            except Exception:raise Failure(503,"api.paperclip_read")
+        if change and path.startswith("/api/codex/"):
+            return desktop.handle(db,path.split("/")[-1],form),[]
+        if change and path.startswith("/api/studio/"):
+            try:
+                return studio.handle(db,row,path[12:],form),[]
+            except studio.Issue as e:
+                raise Failure(400,*e.args)
+            except Exception as e:
+                raise Failure(503,"api.channel_failed")
+        if not change and path=="/api/state":
+            return {**row,"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":studio.config(db),"chatModels":studio.chat_models(studio.config(db)),"chatOptions":studio.chat_options(studio.config(db))},[]
+        if not change and path=="/api/checks":
+            result=checks()
+            cfg=studio.config(db)
+            if cfg.get("active"):result["assistant"]=studio.passed(cfg)
+            return result,[]
+        if change and path=="/api/finish":
+            if desktop.device(db) and not desktop.recent(desktop.device(db)):
+                raise Failure(409,"api.reconnect")
+            if row["step"]!="check" or not row["zone"]:
+                raise Failure(409,"api.choose")
+            if not all(checks().values()) or not studio.passed(studio.config(db)):
+                raise Failure(409,"api.not_ready")
+        if change:
+            db.execute("BEGIN IMMEDIATE")
+            row=current(db,sid)
+            if path=="/api/password":
+                new=form.get("new","")
+                if not 12<=len(new)<=256 or new!=form.get("confirm"):
+                    raise Failure(400,"api.password_length")
+                owner=db.execute("SELECT * FROM owner").fetchone()
+                if not hmac.compare_digest(encode(form.get("old",""),owner["salt"]),owner["digest"]):
+                    raise Failure(400,"api.password_wrong")
+                rotate(db,new)
+                return {},[cookie("")]
+            if path=="/api/zone":
+                zone=form.get("zone","")
+                if zone not in ZONES:
+                    raise Failure(400,"api.zone")
+                ZoneInfo(zone)
+                db.execute("UPDATE owner SET zone=?",(zone,))
+                cfg=studio.config(db)
+                if cfg.get("active") and zone!=row["zone"]:studio.activate(db,cfg)
+            elif path=="/api/defer" and row["step"]=="choose" and row["zone"]:
+                db.execute("UPDATE owner SET step='check'")
+            elif path=="/api/back" and row["step"]=="check":
+                db.execute("UPDATE owner SET step='choose'")
+            elif path=="/api/finish" and row["step"]=="check":
+                db.execute("UPDATE owner SET step='home'")
+            elif path=="/api/sidebar":
+                db.execute("UPDATE owner SET collapsed=?",(int(form.get('collapsed')=='1'),))
+            else:
+                raise Failure(409,"api.setup_changed")
+            return current(db,sid),[]
+    raise Failure(404,"api.page_missing")
+
+@lru_cache(maxsize=12)
+def asset(name):
+    return (BASE/"web"/name).read_bytes()
+
+def app(env,start):
+    path=env["PATH_INFO"]
+    headers=[("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
+             ("Referrer-Policy","same-origin"),("Content-Security-Policy",
+              "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")]
+    status=200
+    lang=i18n.language(env)
+    headers.extend([("Content-Language",lang),("Vary","Accept-Language")])
+    kind="application/json; charset=utf-8"
+    try:
+        host=env.get("HTTP_HOST","")
+        if host=="web:8080" and path=="/api/desktop/hermes" and env["REQUEST_METHOD"]=="POST":
+            from locker import desktop_key
+            if not hmac.compare_digest(env.get("HTTP_X_ASSISTANT",""),desktop_key()):
+                raise Failure(403,"api.unauthorized")
+            size=int(env.get("CONTENT_LENGTH") or 0)
+            if not 0<size<100000:raise Failure(400,"api.invalid")
+            args=json.loads(env["wsgi.input"].read(size))
+            with connect() as db:
+                action=args.pop("action","")
+                if action in ("dots_list","dots_send","dots_read","grok_list","grok_send","grok_read"):
+                    try:data=cloud.for_assistant(db,action,args)
+                    except cloud.Problem as exc:raise Failure(400,str(exc))
+                else:data=desktop.handle(db,action,args,"hermes")
+            start("200 OK",headers)
+            return [json.dumps(data,ensure_ascii=False).encode()]
+        if host=="web:8080" and path=="/api/desktop/wake" and env["REQUEST_METHOD"] in ("HEAD","POST"):
+            if env["REQUEST_METHOD"]=="POST":
+                with connect() as db:desktop.wake(db,env.get("HTTP_X_PAPERCLIP_RUN_ID",""))
+            start("200 OK",headers)
+            return [b""]
+        if (ORIGIN and host!=ORIGIN.split("//",1)[1]) or (not ORIGIN and host.split(":")[0] not in ("127.0.0.1","localhost")):
+            raise Failure(403,"api.host")
+        if env.get("HTTP_ORIGIN",ORIGIN or "http://"+host)!=(ORIGIN or "http://"+host):
+            raise Failure(403,"api.origin")
+        if path=="/locales.js" and env["REQUEST_METHOD"]=="GET":
+            payload=i18n.bundle()
+            kind="text/javascript; charset=utf-8"
+        elif path=="/cogniva-codex.exe" and env["REQUEST_METHOD"]=="GET" and (BASE/"desktop/cogniva-codex.exe").is_file():
+            payload=(BASE/"desktop/cogniva-codex.exe").read_bytes()
+            kind="application/octet-stream"
+        elif path in ASSETS and env["REQUEST_METHOD"]=="GET":
+            file,kind=ASSETS[path]
+            payload=asset(file)
+        else:
+            result,extra=api(env,path)
+            headers.extend(extra)
+            payload=json.dumps(i18n.present(lang,path,result),ensure_ascii=False).encode()
+    except desktop.Problem as e:
+        status,payload=409,i18n.failure(lang,str(e))
+    except Failure as e:
+        status=e.status
+        payload=i18n.failure(lang,e.message,e.params)
+    except (ValueError,UnicodeError):
+        status,payload=400,i18n.failure(lang,"api.invalid")
+    except Exception:
+        status,payload=503,i18n.failure(lang,"api.service")
+    start(f"{status} {HTTPStatus(status).phrase}",headers+[("Content-Type",kind)])
+    return [payload]
+
+if __name__=="__main__":
+    os.umask(0o077)
+    action=sys.argv[1]
+    if action=="init":
+        initialize(sys.stdin.readline().strip())
+    elif action=="reset":
+        password=sys.stdin.readline().rstrip("\r\n")
+        if not 12<=len(password)<=256:
+            raise SystemExit(2)
+        with connect() as db:
+            rotate(db,password)
+    elif action=="check":
+        print(json.dumps(checks()))
+    elif action=="serve":
+        from waitress import serve
+        if cloud.allowed():cloud.watch_results(connect)
+        serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=4000000,
+              max_request_header_size=16384,expose_tracebacks=False)
+

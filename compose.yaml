@@ -1,0 +1,144 @@
+x-python: &python
+  image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+  working_dir: /app
+  environment:
+    PYTHONDONTWRITEBYTECODE: '1'
+    PYTHONPATH: /app/ops/waitress-3.0.2-py3-none-any.whl
+    INSTANCE: ${COMPOSE_PROJECT_NAME}
+    COGNIVA_PAPERCLIP_ORIGIN: ${COGNIVA_PAPERCLIP_ORIGIN:-}
+    PUBLIC_ORIGIN: ${COGNIVA_ORIGIN:-}
+  networks: [private]
+services:
+  prepare:
+    <<: *python
+    profiles: ["setup"]
+    volumes:
+      - ./studio.py:/app/studio.py:ro
+      - ./ops:/app/ops:ro
+      - ./app.py:/app/app.py:ro
+      - accounts:/state
+      - seal:/seal
+      - link:/link
+      - recovery:/recovery
+      - archive:/archive
+    command: ["python", "ops/prepare.py"]
+  web:
+    <<: *python
+    user: "10001:10001"
+    init: true
+    read_only: true
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    networks: [edge, private]
+    restart: unless-stopped
+    volumes:
+      - ./web:/app/web:ro
+      - ./desktop:/app/desktop:ro
+      - link:/link
+      - ./studio.py:/app/studio.py:ro
+      - ./app.py:/app/app.py:ro
+      - ./ops:/app/ops:ro
+      - accounts:/state
+    command: ["python", "app.py", "serve"]
+    ports:
+      - "127.0.0.1:${COGNIVA_PORT:-18231}:8080"
+  assistant:
+    image: nousresearch/hermes-agent:v1.1.0@sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e
+    entrypoint: ["/opt/hermes/.venv/bin/python","-B","/bundle/engine.py"]
+    working_dir: /opt/hermes
+    environment:
+      PYTHONPATH: /opt/hermes
+    init: true
+    restart: unless-stopped
+    stop_grace_period: 22s
+    volumes:
+      - ./ops:/bundle:ro
+      - link:/link
+      - hermes:/opt/data
+    networks: [edge, private]
+  openbao:
+    image: ghcr.io/openbao/openbao:2.7.4@sha256:6e7c059d654591ae0bc342e9d86d7f8e8c63ecc3353d1b7ea9087da302969908
+    networks: [private]
+    restart: unless-stopped
+    entrypoint: ["/usr/bin/bao"]
+    command: ["server", "-config=/etc/bao.hcl"]
+    volumes:
+      - ./ops/bao.hcl:/etc/bao.hcl:ro
+      - seal:/seal:ro
+      - bao:/openbao/file
+  paperclip:
+    image: cogniva/paperclip:2026.1221.0-r1
+    pull_policy: never
+    init: true
+    networks: [private, edge]
+    restart: unless-stopped
+    command:
+      - sh
+      - -ec
+      - |
+        file=/paperclip/.cogniva-auth
+        if [ ! -s "$$file" ]; then
+          (umask 077; node -e 'process.stdout.write(require("node:crypto").randomBytes(48).toString("hex"))' > "$$file.tmp")
+          mv "$$file.tmp" "$$file"
+        fi
+        BETTER_AUTH_SECRET=$$(cat "$$file")
+        export BETTER_AUTH_SECRET
+        exec node --max-old-space-size=768 node_modules/@paperclipai/server/dist/index.js
+    environment:
+      HOST: 0.0.0.0
+      PORT: "3100"
+      NODE_ENV: production
+      SERVE_UI: "true"
+      DATABASE_IDLE_TIMEOUT_SECONDS: "10"
+      PAPERCLIP_PUBLIC_URL: ${COGNIVA_PAPERCLIP_ORIGIN:-}
+      PAPERCLIP_HOME: /paperclip
+      PAPERCLIP_DEPLOYMENT_MODE: authenticated
+      PAPERCLIP_DEPLOYMENT_EXPOSURE: private
+      PAPERCLIP_HTTP_ADAPTER_PRIVATE_ENDPOINT_ALLOWLIST: http://web:8080
+      PAPERCLIP_ALLOWED_HOSTNAMES: paperclip,localhost
+      PAPERCLIP_MIGRATION_AUTO_APPLY: "true"
+      PAPERCLIP_TELEMETRY_DISABLED: "true"
+    volumes:
+      - paper:/paperclip
+  indexer:
+    image: ghcr.io/ggml-org/llama.cpp:server@sha256:51eedc876589a6ac3f0d99b62aa37a538250801c3045e9fdf344cd3c3bdd63fe
+    networks: [private]
+    restart: unless-stopped
+    healthcheck:
+      test: ["CMD","curl","-sf","http://localhost:8080/health"]
+      interval: 10s
+      timeout: 3s
+      start_period: 10s
+    command: ["--embedding","--pooling","cls","--threads","2","--parallel","1","--ctx-size","512","--alias","bge-small-zh-v1.5","--model","/models/bge-small-zh-v1.5-f16.gguf"]
+    volumes:
+      - ./.local/models:/models:ro
+  openviking:
+    depends_on:
+      indexer:
+        condition: service_healthy
+    image: ghcr.io/volcengine/openviking:v0.5.10@sha256:d445cd6d5216f3a06b193128464cc326575dc456568ccb2ef97bdf8476c46285
+    networks: [private]
+    restart: unless-stopped
+    environment:
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+      OPENVIKING_WITH_BOT: "0"
+      OPENVIKING_SERVER_PORT: "1933"
+      OPENVIKING_CONFIG_FILE: /app/.openviking/ov.conf
+    volumes:
+      - archive:/app/.openviking
+
+networks:
+  edge: {}
+  private:
+    internal: true
+volumes:
+  link: {}
+  hermes: {}
+  seal: {}
+  recovery: {}
+  accounts: {}
+  bao: {}
+  paper: {}
+  archive: {}
+

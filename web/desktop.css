@@ -1,0 +1,322 @@
+.cxTop,.cxReply,.cxMine,.cxSearch{display:flex;align-items:center}
+.cxMark{display:inline-grid;place-items:center;color:#4165d6;background:#e8eeff;width:39px;height:39px;border-radius:12px;flex:none}
+.flow .localBox{margin-top:18px;padding:18px;border:1px solid var(--line);border-radius:14px}
+.localBox p,.localBox pre{font:inherit;font-size:14px;overflow-wrap:anywhere;white-space:pre-wrap;margin:10px 0;color:var(--secondary)}
+main:has(.cxPage){height:100dvh;display:flex;flex-direction:column;position:relative;max-width:none;padding:0}
+.cxPage{display:flex;flex-direction:column;flex:1;min-height:0}
+#cxThreads button:hover,#cxLogBody button:hover{background:#edf2fb}
+.cxWorkspace{display:grid;grid-template-columns:280px minmax(0,1fr);grid-template-rows:minmax(0,1fr);flex:1;min-height:0;background:white;overflow:hidden}
+.cxRail{padding:20px 15px 10px;gap:12px;background:#fafbfd;min-width:0;border-right:1px solid var(--line);display:flex;flex-direction:column;min-height:0}
+#cxPicker,#cxChat{display:flex;flex-direction:column;flex:1;min-height:0}
+#cxPicker>label:not(.cxSearch){margin:16px 0 6px;font-size:13px;color:#526888;font-weight:500}
+#cxPicker select,#cxPath{width:100%;min-height:38px;height:38px;font-size:14px;white-space:nowrap;text-overflow:ellipsis}
+#cxPath{margin-top:6px}
+.cxNew{gap:4px;min-height:39px;margin:14px 0 11px;background:#eaf0ff;color:#244fd3;border-radius:9px;font-weight:600;font-size:14px}
+.cxNew span{font-size:18px}
+.cxNew:hover{background:#dee8ff}
+.cxSearch{gap:8px;margin:0 0 10px;padding:0 10px;background:#fff;border-radius:9px;border:1px solid var(--line);color:#7285a0}
+.cxSearch input{padding:0;min-height:35px;border:0;box-shadow:none;font-weight:400;font-size:14px}
+.cxSearch:focus-within{border-color:var(--blue)}
+#cxThreads{overflow:auto;scrollbar-width:thin}
+#cxThreads button,#cxLogBody button{width:100%;display:block;text-align:left;padding:12px 13px;border-radius:10px;margin:2px 0}
+#cxThreads button[aria-pressed=true]{background:#e3ebff;color:#204ed1}
+#cxThreads span,#cxTitle,#cxSubtitle,#cxLogBody b{display:block;overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#cxThreads span,#cxLogBody b{font-size:14px;font-weight:500}
+#cxThreads small,#cxLogBody small{font-size:12px;margin-top:5px}
+#cxThreads>small{text-align:center;padding-top:30px}
+.cxTop{gap:12px;min-height:74px;padding:14px 26px;border-bottom:1px solid #e9eef8}
+.cxTop>div{min-width:0;flex:1}
+#cxSubtitle{margin-top:3px;font-size:12px}
+#cxStream{flex:1;overflow:auto;padding:24px max(28px,calc((100% - 840px)/2));scrollbar-width:thin}
+.cxMine,.cxReply{margin:0 0 23px;gap:12px;align-items:flex-start}
+.cxMine{justify-content:flex-end}
+.cxMine p,.cxReply p,#cxDialog p{white-space:pre-wrap;overflow-wrap:anywhere;line-height:1.78}
+.cxMine p{max-width:82%;padding:10px 16px;border-radius:17px 17px 4px 17px;background:#eaf0ff}
+.cxReply p{min-width:0;padding:3px 0}
+.cxReply .cxMark{width:33px;height:33px;border-radius:11px}
+.cxReply.pending{color:var(--secondary)}
+#cxOpening{flex:1;min-height:0}
+.cxLoading,.cxReadError{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;text-align:center;font-size:14px;color:var(--secondary)}
+.cxLoading,.cxReadError:only-child{height:100%}
+.cxLoading .runningMark{width:28px;height:28px;margin:0;border-width:3px}
+.cxReadError{padding:18px;overflow-wrap:anywhere}
+.cxWelcome,#cxBlank{height:100%;display:flex;align-items:center;justify-content:center;flex-direction:column;text-align:center;gap:9px}
+.cxWelcome .cxMark,#cxBlank .cxMark{width:54px;height:54px;border-radius:17px;margin-bottom:6px}
+.cxWelcome h2,#cxBlank h2{font-size:21px}
+#cxBlank p{font-size:14px;color:var(--secondary);margin:12px auto 24px}
+.cxFoot{padding:8px 26px 24px;width:min(100%,906px);margin:auto}
+.cxInput{border:1px solid #ccd9f2;border-radius:17px;padding:13px 15px 11px;box-shadow:0 4px 15px #22488108}
+.cxInput:focus-within{border-color:#87a6ed;box-shadow:0 3px 18px #22488112}
+#cxPrompt{border:0;width:100%;resize:none;font:inherit;color:inherit;outline:none;max-height:18vh}
+#cxSend{width:35px;height:35px;font-size:24px;min-height:35px;background:var(--blue);border-radius:50%;color:white}
+#cxSend:disabled{background:#e6ebf4;color:#8799b8}
+#cxSend.stop{background:#192b49}
+#cxSend i{width:12px;height:12px;background:#fff;border-radius:2px}
+#cxDialog{color:inherit;border:none;box-shadow:0 20px 85px #1f335638;padding:24px 26px;border-radius:19px;width:min(540px,93vw);max-height:86dvh}
+#cxDialog::backdrop{background:#17294d47;backdrop-filter:blur(3px)}
+#cxDialog .toggle{font-size:23px}
+#cxDialog h2{font-size:19px}
+#cxDialog p{font-size:14px;margin:14px 0}
+#cxDialog>.row:last-child,#cxGuide .row{margin-top:22px}
+#cxGuide textarea{display:block;margin-bottom:10px;scrollbar-width:thin;padding:14px;border-radius:12px;border:1px solid var(--line);font-size:14px;font-family:inherit;line-height:1.7;width:100%;resize:vertical;color:inherit;background:#f7f9fc}
+#cxDialog.cxRecords{width:min(660px,94vw)}
+#cxScope{width:auto;font-size:14px;min-height:35px;margin:12px 0}
+#cxLogBody button{display:flex;justify-content:space-between;align-items:center;gap:15px}
+#cxLogBody button div{min-width:0}
+#cxLogBody button span{flex:none;font-size:13px}
+#cxLogBody>small{padding:28px;text-align:center}
+.cxSwitch{display:none}
+.cxContext{font-size:12px;color:#5772a1;text-align:center;display:block;margin:8px auto 0}
+@media(max-width:960px){
+ .cxRail{padding:0 12px 10px}
+ .cxFoot,.cxTop,#cxStream{padding:14px}
+}
+@media(max-width:790px){
+ .cxWorkspace{display:flex;flex-direction:column}
+ .cxWorkspace:not(.choose):not(.unpaired) .cxRail,.cxWorkspace.choose #cxChat{display:none}
+ .cxWorkspace.unpaired #cxBlank{padding:20px}
+ .cxRail{flex:1;border:none}
+ .cxSwitch{display:flex}
+ .cxWorkspace.choose .cxRail{position:relative}
+ .cxTop{min-height:60px}
+ .cxInput{padding:9px 12px}
+ .cxMine p{max-width:91%}
+ .cxWorkspace.unpaired .cxRail{flex:none}
+}
+
+.softBtn{border:1px solid #d2ddef;background:white;color:#31486b;padding:0 14px;min-height:37px;font-size:14px;font-weight:500;border-radius:10px;box-shadow:0 1px 2px #17294605}
+.softBtn:hover{background:#f4f8ff;border-color:#b6c8ed}
+.softBtn.accent{color:#2554ce;border-color:#d5e1ff;background:#edf3ff}
+.softBtn.accent:hover{background:#e2ebff}
+.softBtn.bad{color:#a0312c}
+.connPill{display:inline-flex;align-items:center;gap:7px;padding:4px 10px;font-size:13px;border-radius:14px;white-space:nowrap;background:#f0f3f8;color:#62738e}
+.connPill:before{content:'';width:7px;height:7px;border-radius:50%;background:currentColor}
+.connPill.good{background:#eaf8f2;color:#087652}
+.connPill.bad{background:#fff0ee;color:#b64537}
+.connPill.pending{background:#fff5de;color:#9c6605}
+@media(prefers-reduced-motion:no-preference){.connPill.pending:before{animation:connecting 1s alternate infinite}}
+@keyframes connecting{to{opacity:.35}}
+.roster{max-width:1160px;margin:0 auto 60px}
+.rosterCards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.memberBox,.recentWork{background:white;border:1px solid var(--line);padding:23px 24px;border-radius:18px}
+.memberBox,.memberBox .localBox{display:flex;flex-direction:column;min-width:0;flex:1}
+.memberHead,.memberActions{display:flex;gap:12px;align-items:center}
+.memberHead>div:first-of-type{min-width:0;flex:1}
+.memberHead h2,.memberState b{overflow-wrap:anywhere}
+.memberHead .cxMark,.memberHead .portrait{width:44px;height:44px}
+.memberHead small{margin-top:2px}
+.memberState{margin:20px 0;display:grid;grid-template-columns:auto minmax(0,1fr);gap:9px 20px;align-items:center}
+.memberState b{text-align:right;font-size:14px;font-weight:500}
+.memberActions{margin-top:auto;border-top:1px solid #eaf0fc;padding-top:16px;justify-content:flex-end;flex-wrap:wrap;gap:10px}
+.flow .memberActions,#cxDialog .memberActions{margin-top:20px;padding:0;border:none}
+.recentWork{margin-top:22px;padding:12px 24px}
+.recentWork>.row{border-bottom:1px solid #ebeff7}
+#cxScope{padding:5px 8px}
+#cxLogBody button{padding:14px 6px}
+#cxLogBody button+button{border-top:1px solid #f0f3f9}
+#cxLogBody small{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#cxDialog small{overflow-wrap:anywhere}
+main:has(.cxPage)>#error{position:absolute;top:65px;right:20px;z-index:3}
+.chatTabs{display:flex;gap:3px;border-radius:11px;background:#ecf0f7;padding:4px}
+.chatTabs button{flex:1;min-height:34px;font-size:14px;color:var(--secondary);gap:7px;padding:0 10px}
+.chatTabs button:hover{background:#ffffff8f}
+.chatTabs button[aria-pressed=true]{background:white;box-shadow:0 1px 4px #10285321;font-weight:600;color:#16315c}
+.chatTabs .portrait,.chatTabs .cxMark{width:21px;height:21px}
+.chatTabs .cxMark{border-radius:6px}
+.chatTabs svg{width:16px;height:16px}
+.talk .welcome>.chatTabs{display:none}
+.cxNew{margin:0 0 12px;justify-content:flex-start;padding:0 16px;min-height:43px;font-size:15px}
+.cxSearch{margin-bottom:13px}
+.cxSearch input{min-height:39px}
+.cxSort{margin:0 0 5px;padding:0 4px}
+#cxPicker #cxSort,.chatModel{width:auto;min-height:30px;height:30px;font-size:13px;font-weight:500;max-width:80%;padding:3px 5px;color:#4c6184;border-color:transparent;background-color:transparent}
+.chatModel{max-width:calc(100% - 54px)}
+.chatModel:enabled,#cxSort{cursor:pointer}
+.chatModel:enabled:hover,#cxPicker #cxSort:hover{background-color:#f2f5fb;color:#173c85}
+.chatModel:disabled{opacity:1;appearance:none}
+#cxThreads .projectLine,#cxThreads button{display:flex;align-items:center;gap:7px}
+#cxThreads button{min-width:0;padding:7px 8px;min-height:35px}
+#cxThreads button svg,#cxThreads button small{flex:none}
+#cxThreads button span{flex:1}
+#cxThreads button small{margin:0;color:#7888a2;font-size:12px}
+#cxThreads [data-desk=folder]{padding-left:2px;color:#344b70}
+#cxThreads [data-desk=folder] span{font-weight:600}
+#cxThreads [aria-expanded=false] svg:first-child{transform:rotate(-90deg)}
+#cxThreads [data-desk=project]{width:26px;min-height:27px;flex:none;padding:0;font-size:18px;color:#526483;justify-content:center}
+#cxThreads [data-desk=thread]{padding-left:25px}
+#cxThreads .noThreads{padding:5px 0 10px 26px}
+.cxTop{min-width:0}
+#cxChat,#cxBlank{min-width:0}
+@media(max-width:980px){
+ .rosterCards{grid-template-columns:minmax(0,1fr)}
+ .talk .welcome>.chatTabs{display:flex}
+ .cxWorkspace{grid-template-columns:244px minmax(0,1fr)}
+}
+@media(max-width:790px){
+ .cxRail>.row:first-child,.cxTop{padding-left:56px}
+ .cxWorkspace.unpaired #cxBlank{flex:1}
+ .cxWorkspace.unpaired .cxRail{border-bottom:1px solid var(--line)}
+ .memberBox,.recentWork{padding:16px}
+ .memberHead{gap:8px}
+ .memberState{gap:8px}
+ .rosterCards{gap:13px}
+ .cxTop .cxMark{display:none}
+ #cxGuide .row{flex-wrap:wrap}
+}
+
+
+/* Actions share the same outline and hit area across setup and settings. */
+button.link,summary,.inline button,.health button,.danger{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:#fff;color:#36527f;border:1px solid #d5dff0;border-radius:9px;min-height:35px;padding:5px 13px;font-size:14px;font-weight:500;text-decoration:none}
+button.link:hover,summary:hover,.inline button:hover,.health button:hover{background:#f1f5ff;border-color:#b7c9ee;text-decoration:none}
+button.link:disabled{opacity:.65}
+button.danger{color:#ac4135}
+.profileActions,.followControls{display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.profileActions{margin-left:auto}
+.panel .option:has(.profileActions){flex-wrap:wrap}
+.profileActions .softBtn.bad{border-color:#eed5d2}
+.profileActions .softBtn.bad:hover{background:#fff1ef}
+.enrollGrid{display:flex;flex-direction:column;gap:10px;max-height:47dvh;overflow:auto;scrollbar-width:thin;padding:1px}
+.flow .enrollGrid .localBox{margin:0;padding:14px 16px}
+.enrollGrid .memberHead h2{font-size:16px}
+.flow .enrollGrid .memberActions{margin-top:9px}
+.enrollGrid .memberActions button{min-height:33px;font-size:13px}
+.providerMark{width:44px;height:44px;display:grid;place-items:center;flex:none;background:#1d273a;color:white;font:bold 22px/1 "Segoe UI",sans-serif;border-radius:13px}
+.providerMark.dot{background:#E5E7FF;color:#5949B6}
+img.cxMark{display:block;background:transparent;object-fit:contain;border-radius:0}
+#cloudGuide textarea{display:block;width:100%;background:#f7f9fc;border:1px solid var(--line);border-radius:12px;padding:14px;font:inherit;font-size:14px;line-height:1.65;resize:vertical;color:inherit}
+#cloudError:not(:empty){margin:12px 0}
+.activity{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:14px 4px}
+.activity span{flex:none;font-size:13px;color:var(--secondary)}
+.activity b{font-weight:500;overflow-wrap:anywhere}
+.activity+.activity{border-top:1px solid var(--line)}
+#cxFollow{width:auto;min-height:34px;height:34px;padding:3px 7px;font-size:14px}
+.followControls .softBtn{min-height:34px;color:#244fc5;background:#edf2ff}
+.followControls{flex-wrap:nowrap}
+.cxInput:has(#cxFollow:not([hidden])) .row{flex-wrap:wrap}
+.cxInput:has(#cxFollow:not([hidden])) .followControls{margin-left:auto}
+.recentGroup{border-top:1px solid var(--line);padding-top:10px;margin-top:12px}
+.unreadMark,.runningMark{flex:none;width:8px;height:8px;display:block;border-radius:50%;background:#3669ee;margin-right:4px}
+.runningMark{width:14px;height:14px;border:2px solid #d7e3ff;border-top-color:#315dd7;border-right-color:#315dd7;background:none;animation:jobSpin .8s linear infinite}
+@keyframes jobSpin{to{transform:rotate(360deg)}}
+@media(prefers-reduced-motion:reduce){.runningMark{animation:none}}
+@media(min-width:981px){
+ .rail{width:clamp(300px,24vw,396px)}
+ .cxWorkspace{grid-template-columns:clamp(300px,24vw,396px) minmax(0,1fr)}
+}
+@media(min-width:791px) and (max-width:980px){.cxWorkspace{grid-template-columns:274px minmax(0,1fr)}}
+@media(max-width:620px){
+ .profileActions{margin:0;justify-content:flex-start}
+ .profileActions .softBtn{padding:0 8px;font-size:13px}
+ .flow .enrollGrid .localBox{padding:12px}
+ .enrollGrid .memberActions button{padding:0 10px}
+ .enrollGrid .memberHead>*:first-child{width:36px;height:36px}
+ .memberHead small{overflow-wrap:anywhere}
+}
+
+
+
+#services .cxMark{width:25px;height:25px}
+#checkText:empty{display:none}
+
+.memberLine .cxMark{width:36px;height:36px}
+#desk main:has(.roster){padding-bottom:85px}
+
+#cxThreads [data-desk=project]{opacity:0;transition:opacity .12s}
+#cxThreads .projectLine:is(:hover,:focus-within) [data-desk=project]{opacity:1}
+@media (hover:none){#cxThreads [data-desk=project]{opacity:1}}
+#threads summary{box-sizing:border-box;display:flex;width:100%;justify-content:flex-start;gap:7px;border:0;background:none;padding:7px 8px 7px 2px;min-height:35px;margin:2px 0;font-size:14px;border-radius:10px;color:#344b70}
+#threads summary::-webkit-details-marker{display:none}
+#threads summary:hover{background:#edf2fb}
+#threads summary span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#threads summary svg{flex:none}
+#threads details:not([open]) summary svg:first-child{transform:rotate(-90deg)}
+#threads .thread,#threads details>small{padding-left:25px}
+.rail .new,.cxNew{display:flex;align-items:center;gap:8px;font-size:15px;min-height:43px}
+#services .service span small{display:inline;margin-left:10px;font-size:13px}
+#checkText:empty+#services{margin-top:20px}
+.row.retry{justify-content:flex-end}
+
+.cxToolbar,.cxOptions{display:flex;flex-wrap:wrap;align-items:center;gap:6px;min-width:0}
+.cxToolbar .followControls{margin-left:auto}
+.cxOptions{max-width:100%;gap:3px}
+.cxOptions select{background:transparent;border:1px solid transparent;color:#43577c;cursor:pointer;height:34px;min-height:34px;min-width:0;width:auto;max-width:100%;padding:3px 5px;font:inherit;font-size:13px;border-radius:8px;text-overflow:ellipsis}
+.cxOptions select:hover:enabled{background:#f0f4fc;color:#224db7}
+.cxOptions select:disabled{cursor:default;color:#637392;opacity:1}
+@media(max-width:640px){.cxOptions{flex:1;gap:0}.cxOptions #cxModel{width:100%}.cxOptions select{padding-inline:2px}}
+
+#cxThreads .cxSection{padding-top:10px}
+#cxThreads .sectionHeader{min-height:32px;color:#687895;padding:4px 7px;justify-content:flex-start;gap:6px}
+#cxThreads .sectionHeader b{font-size:13px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#cxThreads .sectionHeader[aria-expanded=false] svg{transform:rotate(-90deg)}
+.autoTurn{width:100%;padding:10px 15px;background:#f7f9fd;border:1px solid #e5ebf6;border-radius:13px;color:#445575;font-size:14px;overflow-wrap:anywhere}
+.autoTurn summary{margin:0;justify-content:start;background:transparent;border:none;padding:2px;color:#596d8c;font-size:12px;min-height:22px}
+.autoTurn summary::-webkit-details-marker{display:none}
+.autoTurn details[open] svg:last-child{transform:rotate(180deg)}
+.autoTurn p{white-space:pre-wrap;margin:6px 0;line-height:1.7}
+.autoTurn details p{padding:8px 0;border-bottom:1px solid var(--line);font-size:13px}
+.cxOptions select,.hermesDials select{display:none!important}
+.hermesDials,.cxOptions{display:flex;align-items:center;gap:2px;min-width:0;max-width:100%;flex-wrap:wrap}
+.composer .row{gap:6px}
+.composer .row>button[type=submit]{flex-shrink:0}
+.dialButton,.composer .dialButton,.composer .dialButton:disabled{width:auto;min-width:0;min-height:32px;height:32px;padding:0 7px;max-width:100%;font-size:13px;font-weight:500;background:transparent;color:#53617c;border-radius:8px;display:inline-flex;align-items:center;gap:5px;line-height:1.2;opacity:1}
+.dialButton svg{flex:none}
+.dialButton span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.dialButton:not(:disabled):is(:hover,[aria-expanded=true]){background:#eff3fa;color:#162f57}
+.dialButton[hidden]{display:none}
+.dialMenu{position:fixed;z-index:1500;padding:6px;width:max-content;min-width:218px;max-width:min(370px,calc(100vw - 20px));overflow:auto;overscroll-behavior:contain;border-radius:15px;background:white;border:1px solid #dfe5f0;box-shadow:0 5px 12px #14284b0a,0 15px 42px #14284b18;scrollbar-width:thin}
+.dialMenu strong{display:block;color:#687792;font-size:12px;font-weight:500;padding:8px 11px}
+.dialMenu button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:22px;border-radius:9px;padding:8px 11px;min-height:36px;font-size:14px;text-align:left;word-break:break-word;color:#233755}
+.dialMenu button[aria-checked=true]{color:#2251d4;font-weight:600}
+.dialMenu button:hover,.dialMenu button:focus-visible{background:#eef3fc;outline:none}
+.dialMenu button svg{flex:none}
+.dialButton[data-dial$=Model]{max-width:min(34vw,310px)}
+.bubble .dialButton{font-size:12px;padding:0 4px}
+.bubble .dialButton[data-dial$=Model]{max-width:100%}
+#language{width:100%}
+#clock{font-variant-numeric:tabular-nums;white-space:normal}
+@media(max-width:680px){.dialButton,.composer .dialButton{font-size:12px;padding:0 4px}.dialButton[data-dial$=Model]{max-width:100%}.cxToolbar{flex-wrap:nowrap}.cxToolbar:has(#cxFollow:not([hidden])){flex-wrap:wrap}}
+:lang(en) .steps span{font-size:12px}
+:lang(en) .cxSection b{letter-spacing:0}
+
+
+
+.chatTabs button{min-width:0;padding:0 5px;gap:4px;font-size:13px}
+.chatTabs .providerMark.dot{width:20px;height:20px;border-radius:6px;font-size:13px}
+.dotTalk{display:flex;flex:1;min-width:0;min-height:0;flex-direction:column}
+#dotTitle,#dotList span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#dotTitle{font-size:17px}
+#dotList,#dotLog{flex:1;overflow:auto;scrollbar-width:thin}
+#dotList button[data-task]{width:100%;display:grid;gap:4px;grid-template-columns:minmax(0,1fr);justify-items:stretch;text-align:left;padding:11px 13px;border-radius:10px;margin-bottom:4px;font-size:14px}
+#dotList button:hover{background:#edf2fb}
+#dotList button[aria-pressed=true]{background:#e3ebff;color:#204ed1}
+#dotList>small{display:block;text-align:center;margin-top:16px}
+#dotList small{font-size:12px}
+#dotLog{padding:24px max(28px,calc((100% - 840px)/2))}
+#dotLog .cxReply i{width:33px;height:33px;font-size:17px;border-radius:10px}
+#dotLog .cxWelcome h2{font-size:20px;margin:8px auto}
+#dotWarning{margin:10px 24px;padding:10px 14px;border-radius:10px;background:#fff6e6;color:#935216;font-size:14px}
+#dotWarning button{margin-left:12px}
+#dotText{width:100%;padding:0;border:0;box-shadow:none;resize:none;outline:none;font:inherit;color:inherit}
+#dotSend{width:35px;height:35px;font-size:24px;min-height:35px;background:var(--blue);border-radius:50%;color:white}
+#dotSend:disabled{background:#e6ebf4;color:#8799b8}
+#dotForm small{font-size:12px}
+@media(max-width:790px){
+ #dotBoard.choose .dotTalk{display:none}
+ #dotLog{padding:14px}
+ .dotTalk .cxTop>.providerMark{display:none}
+}
+@media(min-width:791px) and (max-width:980px){
+ .chatTabs .portrait,.chatTabs .cxMark,.chatTabs .providerMark.dot{display:none}
+}
+
+.chatTabs:has([data-desk="to-grok"]){display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:4px}
+.chatTabs .providerMark.grok{width:20px;height:20px;border-radius:6px;font-size:13px}
+.botPicker{width:100%;max-width:100%;min-width:0;height:38px;font-size:14px;background-color:white;border-radius:9px}
+#botMenu{min-width:0}
+#cloudGuide .memberActions{gap:8px}
+#cloudGuide label{display:block;margin-top:14px}
+#cloudGuide input{width:100%;min-width:0;margin-top:6px}
+@media(min-width:791px) and (max-width:980px){
+ .chatTabs .providerMark.grok{display:none}
+}
+
