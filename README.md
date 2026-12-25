@@ -22,6 +22,16 @@ The terminal shows progress, then the HTTPS address and random temporary passwor
 
 Use the IP or enter a domain during setup or later in Settings → Server. Point the domain directly to the same public IPv4. Switching addresses requires signing in again and restarts Paperclip. Some integrations may require reauthorization.
 
+## Hermes
+
+初始化或在 Agent → Hermes 中设置主模型。展开「备用与辅助模型」可为备用、视觉、会话标题等任务单独指定模型。按服务商要求使用 API 密钥或账号授权。填写新模型并验证时会发出测试请求。选择备用或辅助提供商前，请确认它可以处理相应内容。
+
+新绑定的微信、飞书和 Telegram 默认使用本人私聊作为该平台的 Hermes 主会话，接收定时结果和跨平台消息。已有绑定升级后可在「管理通道」中核对开关。「知衍主动通知」另行选择。微信试发前请先从手机向助手发一条消息。
+
+Use setup or Agent → Hermes to choose a primary model. Expand Fallback and auxiliary models to assign providers to individual tasks. Verification sends a test request. Choose providers you trust with the corresponding data.
+
+New Weixin, Feishu and Telegram connections use your private chat on each platform as the Hermes home for scheduled results and cross-platform messages. Review existing connections under Manage channels after an upgrade. Cogniva notifications have a separate destination. Message the assistant from Weixin before testing delivery.
+
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.

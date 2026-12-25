@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
 version=v0.3.0-preview.4
-checksum=d64c9ef0843ee8b2c41cb3919cc18a0ba1a80ec000c5e954ce22b97273c9c0f9
+checksum=26d3cc5d98caa79f2f76fd21e4e7ceed948a788b60d0a25b06fb47f231fe3a9e
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1

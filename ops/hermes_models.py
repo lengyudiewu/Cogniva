@@ -59,6 +59,22 @@ def verify(p,model,key):
     if not result.choices[0].message.content:raise ValueError()
     return {"ok":True}
 
+def reconcile_homes(request):
+    # /sethome mirrors targets to .env. Preserve an existing owner's DM on upgrade.
+    from dotenv import dotenv_values
+    from hermes_cli.config import get_env_path,remove_env_value
+    saved=dotenv_values(get_env_path(),interpolate=False)
+    inherited=[]
+    for k in ("weixin","telegram","feishu"):
+        name=k.upper()+"_HOME_CHANNEL"
+        owner=os.environ.get(k.upper()+"_ALLOWED_USERS")
+        if owner and saved.get(name)==owner and request.get(k,True):
+            inherited.append(k)
+        elif name in saved:
+            remove_env_value(name,only_if_stored=True)
+        if name+"_THREAD_ID" in saved:remove_env_value(name+"_THREAD_ID",only_if_stored=True)
+    return inherited
+
 def device(p,send):
     from hermes_cli.web_routers import oauth
     info=asyncio.run(oauth._start_device_code_flow(p))
@@ -89,5 +105,6 @@ if __name__=="__main__":
                 if req.get("key"):
                     os.environ.update(HERMES_HOME=temp,HOME=temp)
                 send(verify(req["provider"],req["model"],req.get("key")))
+        elif action=="homes":send(reconcile_homes(req["homes"]))
         elif action=="device":send(device(req["provider"],send))
 

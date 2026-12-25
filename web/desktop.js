@@ -31,7 +31,7 @@ function teamPage(){
  <div class="rosterCards">
  <section class="memberBox"><div class="memberHead">${portrait()}<div><h2>${esc(cfg().profile?.name||'Hermes')}</h2><small>Hermes · ${msg('ui.server_assistant')}</small></div><div id="hrHealth">${active()?livePill(msg('ui.checking'),'pending'):livePill(msg('ui.disabled'))}</div></div>
  <div class="memberState"><small>${msg('ui.default_model')}</small><b>${esc(cfg().model?.id||msg('ui.not_configured_2'))}</b><small>${msg('ui.channels_2')}</small><b>${Object.keys(cfg().channels||{}).map(k=>esc(platforms[k]||k)).join('、')||msg('ui.not_connected')}</b></div>
- <div class="memberActions">${act('manage',icon('settings',16)+msg('ui.settings'),'softBtn')}${active()?deskButton('to-hermes',icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div></section>
+ <div class="memberActions">${active()?act('edit',msg('ui.model_credentials'),'softBtn','model')+act('edit',msg('ui.manage_channels'),'softBtn','channels'):act('manage',icon('settings',16)+msg('ui.settings'),'softBtn')}${active()?deskButton('to-hermes',icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div></section>
  <section class="memberBox">${connectPane()}</section>${memberGrid(true)}
  </div>
  <section class="recentWork"><div class="row"><h2>${msg('ui.activity_2')}</h2><select id="cxScope" aria-label="${msg('ui.filter_activity')}"><option value="all">${msg('ui.all_activity')}</option><option value="self">${msg('ui.autonomous_tasks')}</option><option value="team">${msg('ui.collaboration')}</option></select></div><div id="cxLogBody"><small>${msg('ui.syncing')}</small></div></section>

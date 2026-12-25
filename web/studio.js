@@ -143,22 +143,24 @@ async function mounted(){
 }
 async function latest(){state=await api('state');if(!state)throw Error(msg('ui.please_sign_in_again'))
  if(cfg().active)names.assistant=msg('ui.assistant_channels');else delete names.assistant}
-async function setupView(which){
+async function setupView(which,role='main',expanded=false){
  const seq=generation
  if(which==='profile')modelInfo=studio('info').catch(()=>null)
  if(which==='model'){
-  const ready=await modelInfo
+  const ready=(role!=='main'||expanded)?meta:await modelInfo
   modelInfo=null
   meta=ready?.catalog&&Object.keys(ready.catalog).length?ready:await studio('info')
  }
  if(generation!==seq)return
  pendingStep=which
+ modelRole=role
  const wizard=state.step!=='home'
  const titles={profile:msg('ui.meet_your_assistant'),model:msg('ui.choose_a_model'),channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
  const tip={profile:msg('ui.you_can_change_names_and_preferences_at'),model:msg('ui.choose_a_provider_and_model_verification_sends'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
+ if(role!=='main')titles.model=roleLabel(role)
  const body={profile:profileForm,model:modelForm,channels:channelForm,install:progressForm}[which]()
  page(`<div id="start"><div class="wrap"><div class="art">${brand}</div><div class="flow setup">
- <div class="row subtle">${wizard?msg('ui.setup'):msg('ui.set_up_assistant_2')}${wizard?logout:act('manage',msg('ui.back_to_settings'))}</div>
+ <div class="row subtle">${wizard?msg('ui.setup'):msg('ui.set_up_assistant_2')}${wizard?logout:act('manage',msg(view==='team'?'ui.back_to_agent':'ui.back_to_settings'))}</div>
  <div class="main">${wizard?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((n,i)=>`<span class="${i<=['install','profile','model','channels'].indexOf(which)?'active':''}">${n}</span>`).join('')}</div>`:''}
  <h1>${titles[which]}</h1><p class="lead">${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
  </div></div></div>`,titles[which])
@@ -166,7 +168,17 @@ async function setupView(which){
  if(actions)actions.before($('#error'))
  if(which==='install')return progress()
  if(which==='profile')$('[data-x=defaultPhoto]').hidden=!avatar
- if(which==='model')initModel()
+ if(which==='model'){
+  initModel()
+  const form=$('form[data-form=model]')
+  form.addEventListener('input',updateModelButton)
+  form.addEventListener('change',()=>queueMicrotask(updateModelButton))
+  updateModelButton()
+  if(expanded&&$('#roles')){
+   $('#roles').open=true
+   $('#roles').scrollIntoView({block:'nearest'})
+  }
+ }
  if(which==='channels')return pollChannels()
 }
 function progressForm(){return `<div id="installStatus"></div><div class="row actions">${act('disable',msg('ui.skip_for_now'))}</div>`}
@@ -196,8 +208,43 @@ function profileForm(){
 }
 let loginNonce=''
 function providerEntry(p){return meta.catalog?.[p]}
+let modelRole='main'
+const roleLabel=k=>msg(`ui.role_${k}`)
+const roleModel=()=>modelRole==='main'?cfg().model:cfg().routes?.[modelRole]
+function rolePicker(){
+ const roles=meta.roles||[]
+ if(!roles.length)return ''
+ const selected=roles.filter(k=>cfg().routes?.[k])
+ const item=k=>{
+  const m=cfg().routes?.[k]
+  const status=m?m.provider+' · '+m.id:msg(k==='fallback'?'ui.no_backup_model':'ui.native_auto')
+  return `<div class="roleItem"><div><b>${roleLabel(k)}</b><small>${esc(status)}</small></div>${act('role',msg(m?'ui.role_change':'ui.role_set'),'softBtn',k)}</div>`
+ }
+ const top=Array.from(new Set([...roles.slice(0,3),...selected]))
+ const rest=roles.filter(k=>!top.includes(k))
+ return `<details id="roles"><summary>${msg('ui.model_roles')}<span>${selected.length||''}</span></summary>
+ <small>${msg('ui.roles_tip')}</small>${top.map(item).join('')}
+ ${rest.length?`<details><summary>${msg('ui.more_roles')}<span>${rest.length}</span></summary>${rest.map(item).join('')}</details>`:''}</details>`
+}
+function modelData(f){
+ const data=Object.fromEntries(new FormData(f))
+ if(data.ref)data.key=''
+ if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
+ return {...data,role:modelRole}
+}
+function savedModel(data){
+ const m=roleModel()
+ return m&&(m.native||m.provider)===data.provider&&m.id===data.model&&(m.ref||'')===(data.ref||'')&&
+  (data.provider!=='自定义'||data.url.trim().replace(/\/$/,'')===m.url)
+}
+function updateModelButton(){
+ const form=$('form[data-form=model]')
+ if(!form)return
+ const same=savedModel(modelData(form))&&!$('#loginStep')?.textContent
+ form.querySelector('[type=submit]').textContent=same?msg(state.step==='home'||modelRole!=='main'?'ui.done':'ui.next_step'):msg(state.step==='home'||modelRole!=='main'?'ui.verify_and_save':'ui.verify_and_continue')
+}
 function modelForm(){
- const m=cfg().model||{},native=Object.entries(meta.catalog||{})
+ const m=roleModel()||cfg().model||{},native=Object.entries(meta.catalog||{})
  const current=m.native||m.provider||(native.length?'deepseek':'DeepSeek')
  const groups=[[msg('ui.sign_in_2'),'device'],[msg('ui.api_key'),'key'],[msg('ui.external_setup_required'),'external']]
  const list=groups.map(([title,mode])=>{
@@ -213,10 +260,11 @@ function modelForm(){
  <div id="accountAccess"></div>
  <div id="refPicker"></div><div id="addKey">${field(msg('ui.credential_name_optional'),'label','',msg('ui.personal_account'),'text',false)}
  ${field(msg('ui.api_key'),'key','',msg('ui.only_for_this_provider'),'password',false)}</div>
- <div id="removeRef"></div>${formEnd('profile',state.step==='home'?msg('ui.verify_and_save'):msg('ui.verify_and_continue'))}</form>`
+ <div id="removeRef"></div>${modelRole==='main'?rolePicker()+formEnd('profile',state.step==='home'?msg('ui.verify_and_save'):msg('ui.verify_and_continue')):
+ `${roleModel()?act('resetRole',msg(modelRole==='fallback'?'ui.clear_backup':'ui.auto_restore'),'softBtn resetRole'):''}<div class="row actions">${act('roleBack',msg('ui.back'),'softBtn')}<button type="submit" class="primary">${msg('ui.verify_and_save')}</button></div>`}</form>`
 }
 function initModel(changed=false){
- const f=$('form[data-form=model]'),m=cfg().model||{}
+ const f=$('form[data-form=model]'),m=roleModel()||cfg().model||{}
  if(!f)return
  if(!changed)f.provider.value=m.native||m.provider||(meta.catalog?.deepseek?'deepseek':'DeepSeek')
  if(!f.provider.value)f.provider.value='自定义'
@@ -243,14 +291,14 @@ function updateRefs(){
  f.url.disabled=p!=='自定义';f.url.required=!f.url.disabled
  const entry=providerEntry(p),useKey=!entry||entry.mode==='key'
  const refs=Object.entries(cfg().refs||{}).filter(([,v])=>useKey&&(entry?v.native===p:v.url===(meta.providers[p]||f.url.value.trim().replace(/\/$/,''))))
- $('#refPicker').innerHTML=refs.length?`<label>${msg('ui.select_credential')}<select name="ref">${refs.map(([k,v])=>`<option value="${esc(k)}" ${k===cfg().model?.ref?'selected':''}>${esc(v.label)}</option>`).join('')}<option value="">＋ ${msg('ui.new_credential')}</option></select></label>`:''
+ $('#refPicker').innerHTML=refs.length?`<label>${msg('ui.select_credential')}<select name="ref">${refs.map(([k,v])=>`<option value="${esc(k)}" ${k===(roleModel()||cfg().model)?.ref?'selected':''}>${esc(v.label)}</option>`).join('')}<option value="">＋ ${msg('ui.new_credential')}</option></select></label>`:''
  showKey(f)
 }
 function showKey(f){
  const ref=f.ref?.value||'',entry=providerEntry(f.provider.value)
  const hide=!!ref||!!entry&&entry.mode!=='key'
  $('#addKey').hidden=hide;f.key.required=!hide;f.key.disabled=hide;f.label.disabled=hide
- $('#removeRef').innerHTML=ref&&ref!==cfg().model?.ref?act('forget',msg('ui.remove_credential'),'link',ref):''
+ $('#removeRef').innerHTML=ref&&![cfg().model,...Object.values(cfg().routes||{})].some(m=>m?.ref===ref)?act('forget',msg('ui.remove_credential'),'link',ref):''
 }
 async function cancelLogin(){
  const nonce=loginNonce;loginNonce=''
@@ -293,6 +341,8 @@ function channelForm(){
  return `<div class="channelList">${Object.entries(platforms).map(([k,v])=>`<div class="service"><span><span class="channelTitle">${v}<i id="dot-${k}" role="img" class="dot ${opts.includes(k)?'wait':'off'}" aria-label="${opts.includes(k)?msg('ui.connecting'):msg('ui.not_connected')}" title="${opts.includes(k)?msg('ui.connecting'):msg('ui.not_connected')}"></i></span><small id="ch-${k}">${esc(cfg().channels?.[k]||({weixin:msg('ui.scan_to_sign_in'),feishu:msg('ui.custom_app_persistent_connection'),telegram:'Bot Token'})[k])}</small></span>
  <span>${opts.includes(k)?act('unlink',msg('ui.disconnect'),'link',k):''}${act('bind',opts.includes(k)?msg('ui.reconnect'):msg('ui.connect'),'link',k)}</span></div>`).join('')}</div>
  <p id="channelNotice" role="status" hidden></p><div id="authPanel"></div>
+ ${opts.length?`<section class="homeTargets"><b>${msg('ui.home_channels')}</b><small>${msg('ui.home_help')}</small>
+ ${opts.map(k=>`<label>${platforms[k]}<input type="checkbox" role="switch" data-home="${k}" ${cfg().homes?.[k]?'checked':''}></label>`).join('')}</section>`:''}
  <label>${msg('ui.send_notifications_to')}<select id="notify"><option value="">${msg('ui.web_only')}</option>${opts.map(k=>`<option value="${k}" ${cfg().notify===k?'selected':''}>${platforms[k]}</option>`).join('')}</select></label>
  <div id="testSend" ${cfg().notify?'':'hidden'}><small id="wxTip" ${cfg().notify==='weixin'?'':'hidden'}>${msg('ui.wx_intro')}</small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
  <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',state.step==='home'?msg('ui.done'):msg('ui.check_settings'),'primary')}</div>`
@@ -300,7 +350,7 @@ function channelForm(){
 function gateChannels(){
  const done=$('[data-x=done]'),preview=$('[data-x=preview]')
  if(!done)return
- done.disabled=!!$('#authPanel')?.dataset.platform||!!$('.channelList .dot:not(.off):not(.good)')
+ done.disabled=!!$('.homeTargets input:disabled')||!!$('#authPanel')?.dataset.platform||!!$('.channelList .dot:not(.off):not(.good)')
  if(preview&&!preview.dataset.pending)preview.disabled=done.disabled||!cfg().notify
 }
 async function pollChannels(){
@@ -318,6 +368,8 @@ async function pollChannels(){
  for(const [k,name] of Object.entries(cfg().channels||{})){
   const dot=$('#dot-'+k)
   if(!dot)continue
+  const home=$('[data-home='+k+']')
+  if(home&&!home.disabled&&s.homes?.[k]===true&&cfg().homes?.[k]===undefined)home.checked=true
   const mode=s.live?.[k]
   const status=s.lost?'unknown':s.failed||['failed','disconnected','error','stopped'].includes(mode)?'bad':mode==='connected'?'good':'wait'
   const label={unknown:msg('ui.unknown_2'),bad:msg('ui.connection_failed'),good:msg('ui.connected'),wait:msg('ui.connecting')}[status]
@@ -600,7 +652,7 @@ async function chatAction(k,id,b){
  }
  await openChat()
 }
-async function manage(){if(floating)await closeFloat();await latest();view='settings';floating=false;return workspace()}
+async function manage(){if(floating)await closeFloat();await latest();if(view!=='team'||!$('.setup'))view='settings';floating=false;return workspace()}
 async function runX(b){
  const k=b.dataset.x,id=b.dataset.v
  if(k==='refresh')return refresh()
@@ -624,6 +676,21 @@ async function runX(b){
  if(k==='restart'){await studio('restart');return manage()}
  if(k==='upload')return photoDialog()
  if(k==='defaultPhoto'){avatar='';$('#photo').innerHTML=portrait({});b.hidden=true;return}
+ if(k==='roleBack'||k==='resetRole'){
+  if(k==='resetRole'&&!await askConfirm(msg('ui.reset_role',{role:roleLabel(modelRole)})))return
+  await cancelLogin()
+  if(k==='resetRole')Object.assign(state,await studio('model',{role:modelRole,reset:'1'}))
+  return setupView('model','main',true)
+ }
+ if(k==='role'){
+  const f=b.form
+  if(loginNonce||f.querySelector('[type=submit]').disabled)return
+  if(savedModel(modelData(f)))return setupView('model',id)
+  if(!f.reportValidity())return
+  if(!await askConfirm(msg('ui.verify_main_first'),msg('ui.verify_then_role',{role:roleLabel(id)}),msg('ui.verify_and_continue')))return
+  f.dataset.nextRole=id;f.requestSubmit()
+  return
+ }
  if(k==='signin')return signIn()
  if(k==='cancelLogin')return cancelLogin()
  if(k==='bind')return bind(id)
@@ -737,6 +804,16 @@ root.addEventListener('change',async e=>{
  if(f.name==='ref')showKey(f.form)
  if(f.id==='modelList')selectModel()
  if(['hermesModel','hermesEffort','hermesSpeed'].includes(f.id))changeHermes(f.id)
+ if(f.dataset.home){
+  const section=f.closest('section'),key=f.dataset.home
+  const switches=section.querySelectorAll('input')
+  switches.forEach(i=>i.disabled=true);gateChannels()
+  try{
+   await studio('home',{platform:key,enabled:f.checked?'1':'0'})
+   await showChannels()
+  }catch(ex){f.checked=!f.checked;section.append($('#error'));throw ex}
+  finally{switches.forEach(i=>i.disabled=false);gateChannels()}
+ }
  if(f.id==='notify'){
   f.disabled=true
   try{
@@ -764,17 +841,29 @@ root.addEventListener('submit',e=>{
   if(k==='profile'||k==='model'){
    if(k==='profile')data.avatar=avatar
    const label=b.textContent
+   const nextRole=f.dataset.nextRole
+   delete f.dataset.nextRole
    if(k==='model'){
+    Object.assign(data,modelData(f))
+    if(nextRole)data.stay='1'
+    else if(savedModel(data)&&!$('#loginStep')?.textContent){
+     if(modelRole!=='main')return setupView('model','main',true)
+     return state.step==='home'?manage():go('channels')
+    }
     b.textContent=msg('ui.verifying')
-    if(data.ref)data.key=''
-    if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
    }
    const pageId=generation
    let updated
-   try{updated=await studio(k,data)}finally{b.textContent=label}
+   try{updated=await studio(k,data)}
+   catch(ex){
+    if(k==='model'&&f.isConnected&&$('#roles'))$('#roles').before($('#error'))
+    throw ex
+   }finally{b.textContent=label}
    if(pageId!==generation)return
    if(!updated.assistant)return load()
    Object.assign(state,updated)
+   if(nextRole)return setupView('model',nextRole)
+   if(k==='model'&&modelRole!=='main')return setupView('model','main',true)
    if(state.step==='home'&&k==='profile'&&cfg().model)return manage()
    const next=k==='model'?'channels':'model'
    if(state.step!=='home')state.step=next

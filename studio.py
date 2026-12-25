@@ -39,7 +39,13 @@ def dbinit(db):
 def uid(): return secrets.token_hex(12)
 def now(): return int(time.time())
 def config(db):
-    return json.loads(db.execute("SELECT config FROM studio").fetchone()[0])
+    cfg=json.loads(db.execute("SELECT config FROM studio").fetchone()[0])
+    if cfg.get("channels") and any(k not in cfg.get("homes",{}) for k in cfg["channels"]):
+        status=read("status.json",{}) or {}
+        if status.get("rev")==cfg.get("rev"):
+            for k in cfg["channels"]:
+                if status.get("homes",{}).get(k) is True:cfg.setdefault("homes",{}).setdefault(k,True)
+    return cfg
 
 def save(db,cfg):
     db.execute("UPDATE studio SET config=? WHERE id=1",(json.dumps(cfg),))
@@ -47,7 +53,7 @@ def save(db,cfg):
 def activate(db,cfg):
     cfg["rev"]=uid()
     save(db,cfg)
-    job={k:cfg[k] for k in ("active","profile","model","rev","channels") if k in cfg}
+    job={k:cfg[k] for k in ("active","profile","model","rev","channels","homes","routes") if k in cfg}
     job["zone"]=db.execute("SELECT zone FROM owner").fetchone()[0]
     write("job.json",job)
 
@@ -131,8 +137,7 @@ def native_model(db,cfg,data,entry):
         if new:vault(ref,erase=True)
         raise
     if new:refs[ref]={"label":data.get("label","").strip()[:45] or entry["label"]+" · "+ref[:4],"native":slug}
-    cfg["model"]=dict(native=slug,provider=entry["label"],id=name,ref=ref)
-    activate(db,cfg)
+    return dict(native=slug,provider=entry["label"],id=name,ref=ref)
 
 def model(db,cfg,data):
     provider=data.get("provider","")
@@ -164,8 +169,34 @@ def model(db,cfg,data):
         ref=uid()
         vault(ref,key)
         refs[ref]={"label":data.get("label","").strip()[:45] or provider+" · "+ref[:4],"url":endpoint}
-    cfg["model"]=dict(provider=provider,id=name,url=endpoint,ref=ref)
+    return dict(provider=provider,id=name,url=endpoint,ref=ref)
+
+# Hermes v1.1 task names. Keep fallback separate from the native auxiliary map.
+roles=("fallback","vision","title_generation","compression","memory_query_rewrite","background_review",
+       "approval","review","mcp","tts_audio_tags","voice_chat","triage_specifier","kanban_decomposer",
+       "profile_describer","goal_judge","group_router","curator","monitor","moa_reference","moa_aggregator")
+
+def configure_model(db,cfg,d):
+    role=d.get("role","main")
+    ensure(role=="main" or role in roles and cfg.get("model"),"api.model_role")
+    routes=cfg.setdefault("routes",{})
+    if role!="main" and d.get("reset")=="1":
+        routes.pop(role,None)
+    else:
+        entry=read("catalog.json",{}).get(d.get("provider"))
+        other=routes.get("fallback") if role=="main" else cfg.get("model") if role=="fallback" else None
+        if other and other.get("id")==d.get("model","").strip():
+            same=(other.get("native")==d.get("provider") if entry else
+                  other.get("url")==providers.get(d.get("provider"),d.get("url","").strip().rstrip("/")))
+            ensure(not same,"api.same_fallback")
+        if entry:
+            ensure(cfg.get("active"),"api.enable")
+            selected=native_model(db,cfg,d,entry)
+        else:selected=model(db,cfg,d)
+        if role=="main":cfg["model"]=selected
+        else:routes[role]=selected
     activate(db,cfg)
+
 
 def qr():
     import qrcode
@@ -214,12 +245,14 @@ def bind(db,cfg,data):
         else:
             secret["app"]=data.get("app","").strip()
             ensure(secret["app"],"api.app_id")
+            ensure(secret["user"].startswith("ou_"),"api.feishu_open_id")
             d=http("https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal",
                   {"app_id":secret["app"],"app_secret":secret["token"]})
             ensure(d.get("tenant_access_token"),"api.feishu_auth")
             title="飞书自建应用"
     vault(k,secret)
     channels[k]=title
+    cfg.setdefault("homes",{}).setdefault(k,True)
     activate(db,cfg)
     return {"ok":True}
 
@@ -319,10 +352,18 @@ def chats(db,action,d):
             answer=response["choices"][0]["message"]["content"]
             ensure(answer,"api.assistant_empty")
             session=h.get("X-Hermes-Session-Id","")
+            title=value[:32]
+            if not chat["title"] and session and re.fullmatch(r"[A-Za-z0-9_.:-]+",session):
+                try:
+                    native=gateway("/api/sessions/"+session,timeout=1)["session"].get("title")
+                    if isinstance(native,str) and native.strip() and not native.startswith("【"):
+                        title=native.strip()[:100]
+                except (OSError,ValueError,KeyError,TypeError,AttributeError):
+                    pass  # A delayed title must never discard an already received reply.
             db.execute("INSERT INTO turns(chat,question,answer,ts) VALUES(?,?,?,?)",(cid,value,answer,now()))
             db.execute("""UPDATE chats SET session=?,title=CASE WHEN title IN ('','新对话') THEN ? ELSE title END,
                  updated=?,draft=CASE WHEN draft=? THEN '' ELSE draft END WHERE id=?""",
-                 (session or chat["session"],value[:32],now(),d.get("value"),cid))
+                 (session or chat["session"],title,now(),d.get("value"),cid))
             return {"answer":answer}
         finally:busy.discard(cid)
     else:raise Issue("api.chat_action")
@@ -333,7 +374,7 @@ def handle(db,row,action,d):
     if action.startswith("chat-"):
         return chats(db,action[5:],d)
     if action=="info":
-        return {"providers":providers,"catalog":read("catalog.json",{})}
+        return {"providers":providers,"catalog":read("catalog.json",{}),"roles":roles}
     if action=="device":
         slug=d.get("provider")
         ensure(cfg.get("active") and read("catalog.json",{}).get(slug,{}).get("mode")=="device","api.device_auth")
@@ -367,16 +408,12 @@ def handle(db,row,action,d):
         wizard(db,row,"model")
     elif action=="model":
         ensure(cfg.get("profile"),"api.assistant_setup")
-        entry=read("catalog.json",{}).get(d.get("provider"))
-        if entry:
-            ensure(cfg.get("active"),"api.enable")
-            native_model(db,cfg,d,entry)
-        else:model(db,cfg,d)
-        wizard(db,row,"channels")
+        configure_model(db,cfg,d)
+        if d.get("role","main")=="main" and not d.get("stay"):wizard(db,row,"channels")
     elif action=="forget":
         ref=d["ref"]
         ensure(ref in cfg.get("refs",{}),"api.credential_missing")
-        ensure(ref!=cfg.get("model",{}).get("ref"),"api.switch_credential")
+        ensure(all(ref!=m.get("ref") for m in [cfg.get("model",{}),*cfg.get("routes",{}).values()]),"api.switch_credential")
         vault(ref,erase=True)
         del cfg["refs"][ref]
         save(db,cfg)
@@ -389,10 +426,16 @@ def handle(db,row,action,d):
         wizard(db,row,dest)
     elif action=="qr":return qr()
     elif action=="bind":return bind(db,cfg,d)
+    elif action=="home":
+        key=d.get("platform")
+        ensure(key in cfg.get("channels",{}) and d.get("enabled") in ("0","1"),"api.bind")
+        cfg.setdefault("homes",{})[key]=d["enabled"]=="1"
+        activate(db,cfg)
     elif action=="unlink":
         key=d["platform"]
         ensure(key in cfg.get("channels",{}),"api.disconnected")
         del cfg["channels"][key]
+        cfg.get("homes",{}).pop(key,None)
         if cfg.get("notify")==key:cfg["notify"]=""
         vault(key,erase=True)
         activate(db,cfg)

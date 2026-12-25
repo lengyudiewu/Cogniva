@@ -75,6 +75,17 @@ class StudioTests(unittest.TestCase):
             self.call("forget",ref=ref)
         self.assertEqual(self.http.call_count,1)
 
+    def test_native_title_never_replaces_a_rename_or_loses_a_reply(self):
+        result=({"choices":[{"message":{"content":"ok"}}]},{"X-Hermes-Session-Id":"test-1"})
+        for response,title in [({"session":{"title":"Native title"}},"Native title"),(TimeoutError(),"question")]:
+            self.gateway.side_effect=[result,response,result]
+            cid=self.call("chat-new")["id"]
+            self.call("chat-say",id=cid,value="question")
+            self.assertEqual(self.call("chat-read",id=cid)["chat"]["title"],title)
+            self.call("chat-rename",id=cid,value="Custom")
+            self.call("chat-say",id=cid,value="second")
+            self.assertEqual(self.call("chat-read",id=cid)["chat"]["title"],"Custom")
+
     def test_channel_must_be_connected(self):
         cfg={"active":True,"channels":{"weixin":"WeChat"},"model":{"id":"demo"}}
         with patch.object(studio,"config",return_value=cfg),patch.object(studio,"report") as report:

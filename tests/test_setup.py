@@ -58,3 +58,63 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(studio.Issue):
             self.call("model",provider="自定义",model="demo",ref=current["model"]["ref"],url="https://example.org")
 
+
+    def test_assigned_models(self):
+        self.request_model.return_value={"ok":True}
+        self.call("model",provider="p",model="primary",key="fixture",stay="1")
+        main=studio.config(self.db)["model"]
+        for role in ("vision","title_generation","fallback"):
+            self.call("model",provider="q",model="other",role=role)
+        self.assertEqual(self.db.execute("SELECT step FROM owner").fetchone()[0],"model")
+        cfg=studio.config(self.db)
+        self.assertEqual(cfg["model"],main)
+        self.assertEqual(cfg["routes"],self.write.call_args.args[1]["routes"])
+        with self.assertRaises(studio.Issue):self.call("model",role="fallback",provider="p",model="primary",ref=main["ref"])
+        with self.assertRaises(studio.Issue):self.call("model",role="unlisted",provider="q",model="x")
+        self.request_model.return_value={"ok":False}
+        with self.assertRaises(studio.Issue):self.call("model",provider="q",model="bad",role="vision")
+        self.assertEqual(studio.config(self.db),cfg)
+        self.call("model",role="vision",reset="1")
+        self.assertNotIn("vision",studio.config(self.db)["routes"])
+
+    def test_credential_in_use_by_auxiliary(self):
+        self.request_model.return_value={"ok":True}
+        self.call("model",role="vision",provider="p",model="image",key="fixture")
+        ref=studio.config(self.db)["routes"]["vision"]["ref"]
+        with self.assertRaises(studio.Issue):self.call("forget",ref=ref)
+        self.call("model",role="vision",reset="1")
+        self.call("forget",ref=ref)
+        self.vault.assert_called_with(ref,erase=True)
+
+    def test_channel_homes(self):
+        self.cfg.update(channels={"weixin":"Weixin","telegram":"Telegram"},notify="weixin")
+        self.read.return_value={"rev":"abc","homes":{"telegram":True}}
+        studio.save(self.db,self.cfg)
+        self.call("home",platform="weixin",enabled="1")
+        self.assertEqual(self.write.call_args.args[1]["homes"],{"telegram":True,"weixin":True})
+        self.call("home",platform="weixin",enabled="0")
+        self.assertEqual(studio.config(self.db)["notify"],"weixin")
+        self.call("unlink",platform="weixin")
+        self.assertEqual(studio.config(self.db)["homes"],{"telegram":True})
+        with self.assertRaises(studio.Issue):self.call("home",platform="weixin",enabled="1")
+
+    def test_native_mapping(self):
+        sys.path.insert(0,str(Path(__file__).resolve().parents[1]/"ops"))
+        self.addCleanup(sys.path.pop,0)
+        import engine
+        options={"platforms":{"telegram":{"extra":{"test":True}}}}
+        env={"TELEGRAM_ALLOWED_USERS":"12","FEISHU_ALLOWED_USERS":"ou_fixture","WEIXIN_HOME_CHANNEL":"old"}
+        self.cfg.update(channels={"telegram":"Telegram","feishu":"Feishu"},homes={"telegram":True,"feishu":True},
+                        routes={"vision":{"id":"v","native":"p","ref":"r"},"fallback":{"id":"b","native":"q"}})
+        engine.home_channels(options,self.cfg,env)
+        engine.model_routes(options,self.cfg,env,lambda ref:"fixture")
+        self.assertEqual(env["WEIXIN_HOME_CHANNEL"],"")
+        self.assertEqual(env["FEISHU_HOME_CHANNEL"],"ou_fixture")
+        self.assertTrue(options["platforms"]["telegram"]["extra"]["test"])
+        self.assertEqual(options["platforms"]["telegram"]["home_channel"]["chat_id"],"12")
+        self.assertEqual(options["fallback_providers"],[{"provider":"q","model":"b"}])
+        self.assertEqual(env[options["auxiliary"]["vision"]["key_env"]],"fixture")
+        self.assertNotIn('"fixture"',json.dumps(options))
+        for lang in ("zh-CN","en"):
+            strings=json.loads((Path(__file__).resolve().parents[1]/"web"/"locales"/(lang+".json")).read_text("utf8"))["messages"]
+            self.assertTrue(all("ui.role_"+key in strings for key in studio.roles))

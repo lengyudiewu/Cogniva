@@ -128,6 +128,30 @@ def desktop_tools():
     store(".desktop-access",desktop_key())
     return {"cogniva":{"command":sys.executable,"args":["-B","/bundle/codex_tools.py"]}}
 
+def model_routes(options,cfg,env,secret):
+    # Hermes resolves each key_env separately. Never redirect the primary provider's credentials.
+    for role,m in cfg.get("routes",{}).items():
+        entry={"provider":m.get("native") or "custom","model":m["id"]}
+        if m.get("url"):entry.update(base_url=m["url"],api_mode="chat_completions")
+        if m.get("ref"):
+            name="COGNIVA_MODEL_"+role.upper()+"_KEY"
+            env[name]=secret(m["ref"])
+            entry["key_env"]=name
+        if role=="fallback":options["fallback_providers"]=[entry]
+        else:options.setdefault("auxiliary",{})[role]=entry
+
+def home_channels(options,cfg,env):
+    for k in ("weixin","telegram","feishu"):
+        name=k.upper()+"_HOME_CHANNEL"
+        # Explicitly clear a previously set home and topic, even after disconnect.
+        env[name]=env[name+"_THREAD_ID"]=""
+        if k not in cfg.get("channels",{}) or not cfg.get("homes",{}).get(k):continue
+        owner=env[k.upper()+"_ALLOWED_USERS"]
+        if k=="feishu" and not owner.startswith("ou_"):raise ValueError("Feishu open ID required")
+        env[name]=owner
+        target=dict(platform=k,chat_id=owner,user_id=owner,name=cfg["channels"][k])
+        options.setdefault("platforms",{}).setdefault(k,{})["home_channel"]=target
+
 def apply(cfg):
     global proc,runtime_env,catalog,model_env
     env={**os.environ,"HOME":str(home),"HERMES_HOME":str(home),"PYTHONUNBUFFERED":"1",
@@ -185,14 +209,18 @@ def apply(cfg):
           ("称呼用户为"+persona["call"]+"。\n" if persona["call"] else "")+persona["style"]+"\n")
     options={"_config_version":61,"mcp_servers":desktop_tools(),"model":model_cfg,
              "agent":{"max_turns":12},"timezone":env["TZ"],"display":{"show_reasoning":False},
-             "plugins":{"enabled":["weixin","feishu","telegram"]},
-             "auxiliary":{"title":{"enabled":False}}}
+             "plugins":{"enabled":["weixin","feishu","telegram"]}}
+    model_routes(options,cfg,env,secret)
     if os.getenv("TEST_TELEGRAM"):
         options["platforms"]={"telegram":{"extra":{"base_url":os.environ["TEST_TELEGRAM"]}}}
+    if (home/".env").is_file():
+        inherited=hermes_helper(dict(action="homes",homes=cfg.get("homes",{})),env)
+        for k in inherited:cfg.setdefault("homes",{}).setdefault(k,True)
+    home_channels(options,cfg,env)
     store("config.yaml",json.dumps(options,ensure_ascii=False))
     runtime_env=env
     proc=child([cli,"gateway","run","--replace"],env)
-    status("等待网关就绪",96,installed=True)
+    status("等待网关就绪",96,installed=True,homes=cfg.get("homes",{}))
 
 def send_original(cfg):
     # Claim each explicit request once. Never retry an ambiguous delivery.
