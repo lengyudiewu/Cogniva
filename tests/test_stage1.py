@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import app
+import install
 
 
 class AccountTests(unittest.TestCase):
@@ -22,8 +23,53 @@ class AccountTests(unittest.TestCase):
         env.start()
         self.addCleanup(env.stop)
         self.password=secrets.token_urlsafe(24)
-        app.initialize(self.password)
+        app.initialize(secrets.token_urlsafe(24))
         self.cookie=""
+        with app.connect() as db:
+            app.rotate(db,self.password)
+
+    def test_install_credentials(self):
+        with tempfile.TemporaryDirectory() as tmp,patch.multiple(
+                install,ROOT=Path(tmp),project="first",origin="https://host.test",create=True
+        ),patch.object(install,"run",return_value=""),patch.object(install,"private_dir",side_effect=lambda p:p.mkdir(exist_ok=True)):
+            secret,_=install.credentials()
+            self.assertGreaterEqual(len(secret),26)
+            self.assertEqual(install.credentials()[0],secret)
+            with patch.object(install,"project","other"):
+                self.assertNotEqual(install.credentials()[0],secret)
+            for tty,mode in [(True,"initial"),(False,"initial"),(True,"configured")]:
+                out=io.StringIO()
+                with patch.object(sys,"stdout",out),patch.object(out,"isatty",return_value=tty),patch.object(install,"dc",return_value=mode):
+                    install.login_info()
+                self.assertEqual(secret in out.getvalue(),tty and mode=="initial")
+
+    def test_first_sign_in(self):
+        # Exercise a genuine blank database independently of the configured user.
+        with tempfile.TemporaryDirectory() as tmp,patch.object(app,"STATE",Path(tmp)):
+            app.initialize(self.password)
+            self.login()
+            other=self.cookie
+            self.login()
+            limited=self.cookie
+            self.assertEqual(self.call("state"),{"mustChangePassword":True})
+            for path in ("zone","finish","members/invite","studio/model","codex/send"):
+                self.call(path,{},403)
+            self.call("checks",status=403)
+            new=secrets.token_urlsafe(24)
+            for a,b in (("short","short"),(new,new+"x"),(self.password,self.password)):
+                self.call("password",{"new":a,"confirm":b},400)
+            self.assertEqual(self.call("state"),{"mustChangePassword":True})
+            self.call("password",{"new":new,"confirm":new})
+            self.assertNotIn(self.cookie,(limited,other))
+            self.assertEqual(self.call("state")["step"],"choose")
+            for sid in (limited,other):
+                self.cookie=sid
+                self.call("state",status=401)
+            app.initialize(self.password)
+            self.login(self.password,401)
+            self.login(new)
+            self.assertEqual(self.call("state")["step"],"choose")
+            self.call("password",{"new":self.password,"confirm":self.password},400)
 
     def call(self,path,data=None,status=200,**extra):
         body=json.dumps(data).encode() if data is not None else b""

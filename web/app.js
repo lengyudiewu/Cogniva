@@ -77,6 +77,17 @@ function login(){
 
 }
 const logout='<button data-act="out" class="link">'+icon('exit',16)+(msg('ui.sign_out')+"</button>")
+function firstPassword(){
+ frame(`<p class="lead">${msg('ui.initial_hint')}</p>
+ <form id="initialPassword" method="post">
+ <input type="hidden" name="username" value="admin" autocomplete="username">
+ ${pwd(msg('ui.new_password_at_least_12_characters'),'new','new-password')}
+ ${pwd(msg('ui.confirm_password'),'confirm','new-password')}
+ <div class="row actions"><button class="exitInitial" type="button" data-act="out">${msg('ui.sign_out')}</button>
+ <button class="primary" type="submit">${msg('ui.save_continue')} ${icon('arrow',16)}</button></div>
+ </form>`,msg('ui.initial_title'))
+ $('#new').focus({preventScroll:true})
+}
 function zonePicker(){
  const list=[...new Set([local,...Object.keys(favorites),...state.zones])].filter(k=>state.zones.includes(k))
  const current=state.zone||local
@@ -194,6 +205,7 @@ function workspace(){
 async function load(){
  state=await api('state')
  if(!state)return
+ if(state.mustChangePassword)return firstPassword()
  if(state.assistant.active)names.assistant=msg('ui.assistant_channels');else delete names.assistant
  if(['install','profile','model','channels'].includes(state.step))return setupView(state.step)
  if(state.step==='choose')return choose()
@@ -214,6 +226,10 @@ root.onsubmit=e=>{
   if(e.target.id==='auth'){await api('login',data);await load()}
   else{
    if(data.new!==data.confirm)throw Error(msg('ui.passwords_do_not_match'))
+   if(e.target.id==='initialPassword'){
+    await api('password',data)
+    return load()
+   }
    await api('password',data);login();error(Error(msg('ui.password_updated_sign_in_again')));$('#error').classList.add('success')
   }
  })

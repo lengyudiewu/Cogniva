@@ -12,6 +12,8 @@ button:focus-visible,summary:focus-visible{outline:3px solid #92b2ff;outline-off
 input,select{display:block;width:100%;max-width:100%;border-radius:9px;border:1px solid #cfdaee;background:white;min-height:45px;padding:9px 13px;outline:0}
 input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .pwd{position:relative}.pwd input{padding-right:48px}.pwd button{position:absolute;right:5px;top:5px;width:36px;color:var(--secondary)}
+.exitInitial{border:1px solid var(--line);padding:0 18px;min-height:44px;color:var(--secondary)}
+.exitInitial:hover{background:#f2f5fc}
 .primary{background:var(--blue);color:white;font-weight:600;padding:0 22px;min-height:44px}
 .primary:hover{background:#224acb}.primary:disabled{background:#e6ecf7;color:#6d7e99}
 .link,summary{color:#335fcb;font-size:14px;cursor:pointer}

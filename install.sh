@@ -2,21 +2,22 @@
 # Cogniva single-user preview. The shell never reads or prints an account password.
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
-version=v0.3.0-preview.1
-checksum=f82ee795058e22d33facf5e3220e5019fbf73e9eb1748968702d2831acca5cd6
+version=v0.3.0-preview.2
+checksum=6be3de06769a3e4cfb5817ecd05e2af15999fb99ccd51c89b5942e1ddad0c574
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 
 die() { printf '%s\n' "$*" >&2; exit 1; }
 main() {
-    local domain=${1:-} archive found
-    [[ $EUID == 0 ]] || die "Run with sudo bash -s -- your.domain"
-    [[ $# -le 1 ]] || die "Provide one DNS name, without https:// or a path."
-    if [[ -z "$domain" ]]; then
-        read -r -p "域名 / Domain (example.org): " domain </dev/tty || die "Pass your domain as an argument."
-    fi
-    domain=${domain,,}
-    [[ ${#domain} -le 253 && "$domain" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] || die "Invalid domain. Example: cogniva.example.org"
+    local domain archive found
+    [[ $EUID == 0 ]] || die "Run with sudo bash"
+    [[ $# -eq 0 ]] || die "Enter your domain when prompted."
+    while true; do
+        read -r -p "请输入域名 / Domain (cogniva.example.org)  " domain </dev/tty || die "需要交互终端 / Use an interactive terminal."
+        domain=${domain,,}
+        [[ ${#domain} -le 253 && "$domain" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]] && break
+        printf '只需输入域名，无需 https:// 或路径。 / Enter the domain only.\n' >/dev/tty
+    done
     [[ $(uname -m) == x86_64 && -r /etc/os-release ]] || die "Requires Ubuntu x86-64."
     . /etc/os-release
     [[ $ID == ubuntu && ${VERSION_ID%%.*} -ge 22 ]] || die "Requires Ubuntu 22.04 or newer."
@@ -76,8 +77,8 @@ main() {
     for i in {1..48}; do
         if curl -fsS --max-time 5 --resolve "$domain:443:127.0.0.1" "$COGNIVA_ORIGIN/api/health" 2>/dev/null | grep -q '"ok"' &&
            curl -fsS --max-time 5 --resolve "$domain:443:127.0.0.1" "$COGNIVA_ORIGIN/" 2>/dev/null | grep -Fq 'Cogniva'; then
-            printf '知衍已就绪 / Ready   %s\n' "$COGNIVA_ORIGIN"
-            printf '查看首次登录信息 / Initial login   sudo cat %s/.local/cogniva/首次登录.txt\n' "$dir"
+            printf '\n知衍已就绪 / Ready\n' >/dev/tty
+            python3 -I -B install.py login-info >/dev/tty
             return
         fi
         sleep 5

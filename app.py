@@ -126,10 +126,13 @@ def login(db,form,now):
         db.execute("UPDATE owner SET failures=?,until=?",(fails%6,now+60 if fails>=6 else 0))
         db.commit()
         raise Failure(401,"api.login_invalid")
+    db.execute("UPDATE owner SET failures=0,until=0")
+    return new_session(db,now)
+
+def new_session(db,now):
     sid=secrets.token_urlsafe(32)
     db.execute("DELETE FROM sessions WHERE expires<=?",(now,))
     db.execute("INSERT INTO sessions VALUES (?,?)",(digest(sid),now+TTL))
-    db.execute("UPDATE owner SET failures=0,until=0")
     return {"ok":True},[cookie(sid)]
 
 def current(db,sid):
@@ -173,6 +176,11 @@ def api(env,path):
             db.execute("DELETE FROM sessions WHERE key=?",(sid,))
             return {},[cookie("")]
         row=current(db,sid)
+        if not row["started"]:
+            if not change and path=="/api/state":
+                return {"mustChangePassword":True},[]
+            if not (change and path=="/api/password"):
+                raise Failure(403,"api.first_password")
         if change and path.startswith("/api/members/"):
             try:return cloud.handle(db,path.split("/")[-1],form),[]
             except cloud.Problem as e:raise Failure(400,str(e))
@@ -205,9 +213,15 @@ def api(env,path):
             row=current(db,sid)
             if path=="/api/password":
                 new=form.get("new","")
-                if not 12<=len(new)<=256 or new!=form.get("confirm"):
+                if not 12<=len(new)<=256 or new.strip()!=new or new!=form.get("confirm"):
                     raise Failure(400,"api.password_length")
                 owner=db.execute("SELECT * FROM owner").fetchone()
+                # Initial sessions are restricted to replacing the temporary password.
+                if not owner["started"]:
+                    if hmac.compare_digest(encode(new,owner["salt"]),owner["digest"]):
+                        raise Failure(400,"api.password_reused")
+                    rotate(db,new)
+                    return new_session(db,int(time.time()))
                 if not hmac.compare_digest(encode(form.get("old",""),owner["salt"]),owner["digest"]):
                     raise Failure(400,"api.password_wrong")
                 rotate(db,new)
@@ -302,11 +316,20 @@ if __name__=="__main__":
     action=sys.argv[1]
     if action=="init":
         initialize(sys.stdin.readline().strip())
+    elif action=="verify-initial":
+        candidate=sys.stdin.readline().rstrip("\r\n")
+        with connect() as db:
+            owner=db.execute("SELECT * FROM owner").fetchone()
+            valid=not owner["started"] and hmac.compare_digest(encode(candidate,owner["salt"]),owner["digest"])
+            print("initial" if valid else "configured")
     elif action=="reset":
         password=sys.stdin.readline().rstrip("\r\n")
         if not 12<=len(password)<=256:
             raise SystemExit(2)
         with connect() as db:
+            owner=db.execute("SELECT * FROM owner").fetchone()
+            if not owner["started"] and hmac.compare_digest(encode(password,owner["salt"]),owner["digest"]):
+                raise SystemExit(i18n.text("zh-CN","api.password_reused"))
             rotate(db,password)
     elif action=="check":
         print(json.dumps(checks()))

@@ -162,6 +162,21 @@ def paperclip_image(image):
     if not current or current.strip()!=release:
         raise RuntimeError("Paperclip 本地镜像与发行版本不符，请核对镜像标签。")
 
+def login_info():
+    print(f"登录地址 / URL       {origin or address}\n登录账号 / Account   admin",flush=True)
+    path=ROOT/".local"/project/"首次登录.txt"
+    if path.is_file() and not path.is_symlink():
+        if not sys.stdout.isatty():
+            print("请在本人终端查看首次登录信息 / Initial login file",path)
+            return
+        password=path.read_text(encoding="utf-8-sig").splitlines()[-1]
+        if dc("exec","-T","web","python","app.py","verify-initial",
+              stdin=password+"\n",capture=True).strip()=="initial":
+            print("临时密码 / Password ",password)
+            print("首次登录后请设置新密码。 / Set a new password on first sign-in.")
+            return
+    print("请使用已设置的密码。 / Use your existing password.")
+
 def install():
     marker=ROOT/".local"/project/"installed"
     if marker.is_file():
@@ -194,7 +209,7 @@ def install():
                 run("docker","pull",image)
     model()
     log("3/6　准备私人空间、数据库和首次登录文件")
-    password,location=credentials()
+    password,_=credentials()
     dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
     log("4/6　启动凭证服务并检查解封状态")
     dc("up","-d","openbao")
@@ -210,27 +225,28 @@ def install():
     if not instance.exists():
         with instance.open("x",encoding="utf8") as f:
             json.dump(dict(project=project,port=port,origin=origin),f)
-    log("登录地址　"+(origin or address))
-    if location:
-        log("首次登录文件　"+str(location))
-    log("已有账号保留当前密码。")
+    if not origin:
+        login_info()
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument("command",nargs="?",default="install",choices=["install","status","stop","reset-password"])
+    parser.add_argument("command",nargs="?",default="install",choices=["install","status","stop","reset-password","login-info"])
     action=parser.parse_args().command
     if not re.fullmatch("[a-z][a-z0-9_-]{0,39}",project) or not port.isdigit() or not 1024<=int(port)<=65535:
         raise RuntimeError("实例名或端口无效。")
     if origin and (not origin.startswith("https://") or not urlsplit(origin).hostname or
                    urlsplit(origin).path or "@" in origin or "?" in origin or "#" in origin):
         raise RuntimeError("对外网址仅支持 HTTPS 域名和可选端口。")
-    log("1/6　检查本机 Docker、Compose 和 Linux 容器环境" if action=="install" else "检查环境")
+    if action!="login-info":
+        log("1/6　检查本机 Docker、Compose 和 Linux 容器环境" if action=="install" else "检查环境")
     if os.environ.get("DOCKER_CONTEXT"):
         raise RuntimeError("请在目标服务器本机运行，取消 DOCKER_CONTEXT 后重试。")
     endpoint=os.environ.get("DOCKER_HOST") or run("docker","context","inspect","--format",
         '{{(index .Endpoints "docker").Host}}',capture=True).strip()
     if not endpoint.startswith(("unix:///","npipe:////./pipe/")):
         raise RuntimeError("本安装器仅操作本机 Docker。")
+    if action=="login-info":
+        return login_info()
     if run("docker","info","--format","{{.OSType}}",capture=True).strip()!="linux":
         raise RuntimeError("需要 Docker Linux 容器。")
     run("docker","compose","version")
