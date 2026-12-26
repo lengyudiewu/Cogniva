@@ -93,7 +93,7 @@ function renderBinding(s){
  }
  if(d||p)waitingForPC=false
  const stamp=d?(d.online?livePill(msg('ui.connected'),'good'):livePill(msg('ui.offline_2'),'bad')):p?livePill(msg('ui.pending'),'pending'):waitingForPC?livePill(msg('ui.waiting_for_computer_2'),'pending'):livePill(msg('ui.not_connected'))
- const control=d?(team?deskButton('manage',msg('ui.manage'),'softBtn'):d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')):p?deskButton('approve',msg('ui.confirm'),'primary'):deskButton('guide',msg('ui.copy_instructions'),'softBtn accent')
+ const control=d?(team?deskButton('manage',msg('ui.manage'),'softBtn'):d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')):p?deskButton('approve',msg('ui.confirm'),'primary'):deskButton('guide',msg('ui.instructions'),'softBtn accent')
  const busy=cxCurrent()
  const info=team?`<div class="memberState"><small>${msg('ui.computer_2')}</small><b>${esc(d?.machine||p?.machine||msg('ui.disconnected'))}</b><small>${msg('ui.activity')}</small><b>${!d?msg('ui.pending_2'):!d.online?msg('ui.offline'):busy?msg('ui.in_progress'):d.threads.some(t=>t.status==='active')?msg('ui.working'):msg('ui.idle')}${d?' · '+d.projects.length+msg('ui.projects_2')+d.threads.length+msg('ui.chats_2'):''}</b></div>`:''
  const html=`<div class="memberHead">${cxMark}<div><h2>${msg('ui.local_codex')}</h2><small>${team?'Codex · Windows':esc(d?.machine||msg('ui.windows_computer'))}</small></div>${stamp}</div>
@@ -201,7 +201,7 @@ function modelChoices(d,t){
  const model=list('#cxModel',[['',mode],...(desktop?[]:(d.models||[]).filter(m=>!selectedThread||m!==fallback).map(m=>[m,m]))],desktop?'':cxModels.get(key),desktop||!d.models?.length)
  $('#cxModel').dataset.default=fallback||''
  $('#cxModel').title=desktop?msg('ui.desktop_controls_this_chat_messages_use_local'):msg('ui.select_codex_model')
- const caps=rows.find(m=>m.name===(model||fallback)),efforts=caps?.efforts||[],tiers=caps?.tiers||[]
+ const caps=rows.find(m=>m.name===(model||fallback)),efforts=(caps?.efforts||[]).filter(v=>v!=='none'),tiers=caps?.tiers||[]
  const base=(!model&&t?.effort)||caps?.reasoning
  $('#cxEffort').title=msg('ui.reasoning_effort')+(base?' · '+(effortLabel[base]||base):'')
  const effortOptions=efforts.map(v=>[v,effortLabel[v]||v])
@@ -504,21 +504,15 @@ async function selectConversation(tid='',request=true){
  }catch(e){if(n===historySeq)cxHistoryState=e.message}
  finally{if(n===historySeq)showConversation()}
 }
-function localCommand(base,hash){
- if(!/^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:127\.0\.0\.1|localhost))(?::\d+)?$/i.test(base)||!/^[a-f0-9]{64}$/i.test(hash))throw Error(msg('api.host'))
- return `& { $ErrorActionPreference='Stop'; if (!(Get-Command codex.exe -ErrorAction SilentlyContinue)) {throw 'Codex not found'}; $p=Join-Path $env:LOCALAPPDATA 'Cogniva\\${new URL(base).host.replace(':','_')}\\${hash.slice(0,12)}'; New-Item -ItemType Directory -Force -Path $p | Out-Null; $f=Join-Path $p cogniva-codex.exe; if (!(Test-Path -LiteralPath $f)) {Write-Host 'Downloading Cogniva...'; $tmp=Join-Path $p ([guid]::NewGuid().ToString()+'.tmp'); Invoke-WebRequest -UseBasicParsing -Uri '${base}/cogniva-codex.exe' -OutFile $tmp; if ((Get-FileHash -LiteralPath $tmp).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; Move-Item -LiteralPath $tmp -Destination $f}; if ((Get-FileHash -LiteralPath $f).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; $child=Start-Process -FilePath $f -WorkingDirectory $p -ArgumentList @('--connect','${base}','--all-projects') -WindowStyle Minimized -PassThru; Start-Sleep -Seconds 2; if ($child.HasExited) {throw 'Check Codex sign-in or existing connection'}; Write-Host '${msg('guide.confirm_pc')}' }`
-}
 async function guide(){
  if(!state.desktopHash)throw Error(msg('ui.codex_connector_missing_check_installation'))
  const base=location.origin
+ if(!/^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:127\.0\.0\.1|localhost))(?::\d+)?$/i.test(base)||!/^[a-f0-9]{64}$/i.test(state.desktopHash))throw Error(msg('api.host'))
  const command=msg('guide.windows',{base,hash:state.desktopHash})
  cxModal(msg('ui.connect_local_codex'),`<div id="cxGuide"><div id="guideState">${waitingForPC?livePill(msg('ui.waiting_for_computer_2'),"pending"):livePill(msg('ui.not_connected'))}</div><p>${msg('ui.send_these_instructions_in_any_desktop_codex')}</p>
  <textarea id="cxPromptText" aria-label="${msg('ui.instructions')}" readonly rows="4">${esc(command)}</textarea>
  <div class="row">${refreshControl()}${deskButton('copy',msg('ui.copy_instructions'),'primary')}</div>
- <details><summary>${msg('guide.ps_fallback')}</summary>
- <small>${msg('guide.ps')}</small>
- <textarea id="cxCommand" readonly rows="3" aria-label="PowerShell">${esc(localCommand(base,state.desktopHash))}</textarea>
- ${deskButton('copy-ps',msg('guide.copy_start'),'softBtn')}</details></div>`)
+</div>`)
  const copy=$('#cxGuide [data-desk=copy]')
  try{await copyGuide(copy,command)}catch{$('#cxPromptText')?.select()}
 }
@@ -601,7 +595,7 @@ root.addEventListener('click',async e=>{
  if(k==='verify')return await verify()
  if(k==='members')return await enrollment()
  if(k==='switch')return $('#cxBoard').classList.toggle('choose')
- if(k==='copy'||k==='copy-ps')return copyGuide(b,$(k==='copy'?'#cxPromptText':'#cxCommand').value)
+ if(k==='copy')return copyGuide(b,$('#cxPromptText').value)
  if(['to-hermes','to-workbench','to-codex','to-dot','to-grok'].includes(k)){
   if(floating)await closeFloat()
   await choiceQueue

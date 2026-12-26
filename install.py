@@ -403,8 +403,8 @@ def main():
     else:
         if not sys.stdin.isatty():
             raise RuntimeError("请在本机交互终端设置新密码。")
-        password=getpass.getpass("新密码（12 至 256 个字符）　")
-        if password.strip()!=password or not 12<=len(password)<=256 or password!=getpass.getpass("再输入一次　"):
+        password=getpass.getpass("新密码（8 至 256 个字符）　")
+        if password.strip()!=password or not 8<=len(password)<=256 or password!=getpass.getpass("再输入一次　"):
             raise RuntimeError("请检查长度、首尾空格以及两次输入是否一致。")
         dc("exec","-T","web","python","app.py","reset",stdin=password+"\n")
         log("密码已更换，原会话已退出。")

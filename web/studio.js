@@ -164,7 +164,7 @@ async function setupView(which,role='main',reuseMeta=false){
  const tip={profile:msg('ui.you_can_change_names_and_preferences_at'),model:msg('ui.choose_a_provider_and_model_verification_sends'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
  titles.roles=msg('ui.model_roles');tip.roles=msg('ui.roles_tip')
  const body={profile:profileForm,model:modelForm,roles:rolePicker,channels:channelForm,install:progressForm}[which]()
- page(`<div id="start"><div class="wrap"><div class="art">${brand}</div><div class="flow setup">
+ page(`<div id="start" class="scenic">${morningSky}<div class="wrap"><div class="art">${brand}${lakeLight}</div><div class="flow setup">
  <div class="row subtle">${wizard?msg('ui.setup'):msg('ui.set_up_assistant_2')}${wizard?logout:act('manage',msg(view==='team'?'ui.back_to_agent':'ui.back_to_settings'))}</div>
  <div class="main">${wizard?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.aux_short'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((n,i)=>`<span class="${i<=['install','profile','model','roles','channels'].indexOf(which)?'active':''}">${n}</span>`).join('')}</div>`:''}
  <h1>${titles[which]}</h1><p class="lead">${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
@@ -518,7 +518,7 @@ function assistantModelOptions(){
  const select=(id,label,rows,value)=>`<select id="hermes${id}" aria-label="${esc(label)}" ${sending||rows.length<2?'disabled':''}>${rows.map(([v,k])=>`<option value="${esc(v)}" ${value===v?'selected':''}>${esc(k)}</option>`).join('')}</select>`
  return `
  ${select('Model',msg('ui.hermes_model'),models,selected)}
- ${caps.efforts?.length?select('Effort',msg('ui.reasoning_effort'),[['',msg('ui.default_effort')],...caps.efforts.map(e=>[e,effortLabel[e]||e])],choice.effort):''}
+ ${caps.efforts?.length?select('Effort',msg('ui.reasoning_effort'),[['',msg('ui.default_effort')],...caps.efforts.filter(e=>e!=='none').map(e=>[e,effortLabel[e]||e])],choice.effort):''}
  ${caps.tiers?.length?select('Speed',msg('ui.speed'),[['',msg('ui.default_speed')],['default',tierLabel.default],...caps.tiers.map(e=>[e,tierLabel[e]||e])],choice.speed):''}`
 }
 function changeHermes(id){

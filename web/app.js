@@ -78,7 +78,7 @@ const lakeLight=`<svg class="reflection" aria-hidden="true" xmlns="http://www.w3
  </g>
  <g fill="url(#sparkle)"><circle class="spark" cx="632" cy="1098" r="34"/><circle class="spark s2" cx="556" cy="1154" r="19"/><circle class="spark s3" cx="319" cy="1228" r="13"/></g>
 </svg>`
-function frame(content,title,step,scenic=false){
+function frame(content,title,step,scenic=true){
  page(`<div id="start" class="${scenic?'scenic':''}">${scenic?morningSky:''}<div class="wrap"><div class="art">${brand}${scenic?lakeLight:''}</div>
  <div class="flow ${step?'':'login'}">${step?`<div class="row subtle">${msg('ui.setup')}${logout}</div>`:''}
  ${step?'':languagePicker(true)}<div class="main">${step?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.aux_short'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((name,i)=>`<span class="${i<(step>=4?step+1:step)?'active':''}">${name}</span>`).join('')}</div>`:''}
@@ -109,7 +109,7 @@ function firstPassword(){
  frame(`<p class="lead">${msg('ui.initial_hint')}</p>
  <form id="initialPassword" method="post">
  <input type="hidden" name="username" value="admin" autocomplete="username">
- ${pwd(msg('ui.new_password_at_least_12_characters'),'new','new-password')}
+ ${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}
  ${pwd(msg('ui.confirm_password'),'confirm','new-password')}
  <div class="row actions"><button class="exitInitial" type="button" data-act="out">${msg('ui.sign_out')}</button>
  <button class="primary" type="submit">${msg('ui.save_continue')} ${icon('arrow',16)}</button></div>
@@ -288,7 +288,7 @@ function overview(){
 function settings(){
  return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs"><button data-act="settings" aria-pressed="${view==='settings'}">${msg('ui.profile_assistant')}</button><button data-act="server" aria-pressed="${view==='server'}">${msg('ui.server')}</button></div>`+
  (view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
- `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_12_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
+ `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
  ${studioSettings()}`)
 }
 function workspace(){

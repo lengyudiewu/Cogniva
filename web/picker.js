@@ -39,7 +39,7 @@ function dialContent(focus=''){
  <strong aria-live="polite">${esc(dialLabel(effort)||msg('ui.model'))}</strong>
  <button type="button" data-part="reset" title="${msg('ui.reset')}" aria-label="${msg('ui.reset')}">${refreshMark}</button></div>
  ${row('model',model,dialLabel(model))}
- ${adjust?`<div class="effortTrack"><div class="effortDots">${Array.from(effort.options,()=>'<i></i>').join('')}</div><input aria-label="${msg('ui.reasoning_effort')}" step="1" type="range" min="0" max="${effort.options.length-1}" value="${effort.selectedIndex}"></div>`:''}
+ <small class="peakHint">${msg("ui.peak_usage")}</small>${adjust?`<div class="effortTrack"><div class="effortDots">${Array.from(effort.options,()=>'<i></i>').join('')}</div><input aria-label="${msg('ui.reasoning_effort')}" step="1" type="range" min="0" max="${effort.options.length-1}" value="${effort.selectedIndex}"></div>`:''}
  ${speed?`<small class="speedNote">${esc(dialLabel(speed))}${fast?' · '+msg('ui.fast_mode_increases_usage'):''}</small>`:''}`
  const range=panel.querySelector('input')
  if(range){
@@ -47,6 +47,9 @@ function dialContent(focus=''){
    const label=effort.options[Number(range.value)].text
    panel.querySelector('strong').textContent=label
    range.setAttribute('aria-valuetext',label)
+   const mode=effort.options[Number(range.value)].value
+   panel.classList.toggle('peak',mode==='ultra'||mode==='max'&&Number(range.value)===Number(range.max))
+   range.parentElement.classList.toggle('base',Number(range.value)===0)
    range.parentElement.style.setProperty('--portion',range.value/range.max)
    panel.querySelectorAll('.effortDots i').forEach((el,i)=>el.classList.toggle('lit',i<Number(range.value)))
   }

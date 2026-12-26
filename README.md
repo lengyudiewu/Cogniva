@@ -26,11 +26,11 @@ Use the IP or enter a domain during setup or later in Settings → Server. Point
 
 ## 成员连接 · Member connections
 
-Windows 上点接入后，将已复制的指引粘贴到本机 Codex，核对工作台地址和全部项目的访问范围。连接后回知衍确认电脑编号。客户端未签名，无需配置开机启动。若 Codex 无法启动，可按页面上的 PowerShell 说明手动接入。退出连接程序或电脑休眠会离线。
+Windows 上点接入后，将已复制的指引粘贴到本机 Codex，核对工作台地址和全部项目的访问范围。连接后回知衍确认电脑编号。客户端未签名，无需配置开机启动。退出连接程序或电脑休眠会离线。
 
 Dots 和 Grok Bot 在已登录的同一浏览器打开授权链接时，知衍可以匹配待接入的成员。检查客户端、回调地址、成员和权限后批准。也可以手动配对。Grok 例程另需填写 Webhook，保存后会发起唤醒测试。
 
-On Windows, paste the copied instructions into local Codex, review the workspace URL and access to all projects, then confirm the computer ID in Cogniva. The client is unsigned. A manual PowerShell option is available if Codex cannot launch the connector.
+On Windows, paste the copied instructions into local Codex, review the workspace URL and access to all projects, then confirm the computer ID in Cogniva. The client is unsigned.
 
 For Dots or Grok Bot, open the authorization link in your signed-in browser. Check the client, callback, member and permissions before approving. Manual pairing remains available. Saving a Grok routine also tests its webhook.
 
@@ -51,7 +51,7 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4、R5 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R5 requires confirmation before the installer updates unmodified code and restarts services.
+- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4、R5、R6 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R6 requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`

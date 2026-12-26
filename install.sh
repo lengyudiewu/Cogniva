@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
 version=v0.3.0-preview.7
-checksum=87614b52f7b7829326364d2fbd4b837d961c42e8b7da2575bae9b6c9c7527deb
+checksum=c5e0ba4431791bed5247b25f8fe895608cc3b0142f9ea17153b60c0c10599cf3
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -39,11 +39,11 @@ checkpoint() {
     if [[ -n $work ]]; then printf '%s|%s\n' "$1" "${2:-}" >"$work/progress"; fi
 }
 display() {
-    local current=$1 detail=$2 total i frame limit=16
-    if [[ ${COLUMNS:-} =~ ^[0-9]+$ ]] && (( COLUMNS>80 )); then limit=$((COLUMNS-64)); fi
+    local current=$1 detail=$2 total i frame limit=10
+    if [[ ${COLUMNS:-} =~ ^[0-9]+$ ]] && (( COLUMNS>80 )); then limit=$((COLUMNS-70)); fi
     total=$(((100*completed+current)/6))
     if [[ -t 1 && ${TERM:-xterm} != dumb ]]; then
-        frame=$(printf '\r\033[K总进度 / Total  %s  %d/6' "$(meter "$total")" "$completed"
+        frame=$(printf '\r\033[K总进度 / Total                %s  %d/6' "$(meter "$total")" "$completed"
             for ((i=0;i<completed;i++)); do
                 printf '\n\r\033[K%d. %s  %s ✓' "$((i+1))" "${finished[i]}" "$(meter 100)"
             done
@@ -52,7 +52,7 @@ display() {
             fi)
         printf '\033[%dA%s' "$((completed<6?completed+1:6))" "$frame"
     else
-        printf '总进度 / Total  %s  %d/6\n' "$(meter "$total")" "$completed"
+        printf '总进度 / Total                %s  %d/6\n' "$(meter "$total")" "$completed"
     fi
 }
 begin() {
@@ -112,7 +112,7 @@ main() {
     trap finish EXIT
     trap 'exit 130' INT TERM
     printf '\n  知衍  Cogniva   %s\n\n' "$version"
-    begin '检查系统 / System' '请使用 Ubuntu 22.04+ x86-64 / Ubuntu x86-64 required.'
+    begin '检查系统 / System        ' '请使用 Ubuntu 22.04+ x86-64 / Ubuntu x86-64 required.'
     [[ $(uname -m) == x86_64 && -r /etc/os-release ]] || exit 1
     . /etc/os-release
     [[ $ID == ubuntu && ${VERSION_ID%%.*} -ge 22 ]] || exit 1
@@ -143,7 +143,7 @@ main() {
     umask 022
     unset DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PROJECT_NAME
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_IGNORE_ORPHANS=1 DOCKER_BUILDKIT=1
-    begin '准备运行环境 / Docker' '请检查软件源和 Docker 服务 / Check apt and Docker.'
+    begin '准备运行环境 / Docker    ' '请检查软件源和 Docker 服务 / Check apt and Docker.'
     if ! command -v python3 >/dev/null || ! docker compose version >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1; then
         quiet apt-get -o Acquire::Retries=3 update
         local packages=(ca-certificates curl python3)
@@ -165,7 +165,7 @@ main() {
     checkpoint 90
     quiet docker buildx version
     done_step
-    begin '识别访问地址 / Network' '请检查公网 IPv4 和网络 / Check public IPv4 connectivity.'
+    begin '识别访问地址 / Network   ' '请检查公网 IPv4 和网络 / Check public IPv4 connectivity.'
     if [[ -z $domain ]]; then
         for service in https://api.ipify.org https://checkip.amazonaws.com; do
             if ip=$(curl -4fsS --max-time 8 --noproxy '*' "$service" 2>>"$log" | public_ip); then
@@ -188,13 +188,13 @@ main() {
         die '无效的公网地址 / Invalid address.'
     fi
     done_step
-    begin '下载并校验知衍 / Package' '请检查 GitHub 连接与磁盘空间 / Check GitHub access and disk space.'
+    begin '下载并校验知衍 / Package ' '请检查 GitHub 连接与磁盘空间 / Check GitHub access and disk space.'
     if [[ $package_ready == 0 ]]; then
         if [[ -z $prior ]]; then
             [[ -z $(docker volume ls -q --filter name='^cogniva_') ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r6.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r7.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
@@ -213,7 +213,7 @@ main() {
     done_step
     export SITE_DOMAIN="$domain" COGNIVA_ORIGIN="https://$domain" COGNIVA_PORT=18231
     export COGNIVA_PAPERCLIP_ORIGIN="$COGNIVA_ORIGIN" COGNIVA_PROGRESS="$work/progress"
-    begin '部署基础服务 / Services' '检查网络、磁盘和服务日志 / Check the log, disk space and registry access.'
+    begin '部署基础服务 / Services  ' '检查网络、磁盘和服务日志 / Check the log, disk space and registry access.'
     if ! quiet python3 -I -B install.py; then
         if [[ -s "$work/progress" ]]; then
             IFS='|' read -r _ service <"$work/progress" || :
@@ -227,7 +227,7 @@ main() {
         exit 1
     fi
     done_step
-    begin '配置安全访问 / HTTPS' '检查公网 IP、DNS 及 80/443 入站规则 / Check public IP, DNS and TCP 80/443.'
+    begin '配置安全访问 / HTTPS     ' '检查公网 IP、DNS 及 80/443 入站规则 / Check public IP, DNS and TCP 80/443.'
     quiet docker compose -p cogniva -f compose.yaml -f edge.yaml up -d --no-deps ingress
     checkpoint 50
     for i in {1..48}; do

@@ -233,7 +233,7 @@ def api(env,path):
             row=current(db,sid)
             if path=="/api/password":
                 new=form.get("new","")
-                if not 12<=len(new)<=256 or new.strip()!=new or new!=form.get("confirm"):
+                if not 8<=len(new)<=256 or new.strip()!=new or new!=form.get("confirm"):
                     raise Failure(400,"api.password_length")
                 owner=db.execute("SELECT * FROM owner").fetchone()
                 # Initial sessions are restricted to replacing the temporary password.
@@ -351,7 +351,7 @@ if __name__=="__main__":
             print("initial" if valid else "configured")
     elif action=="reset":
         password=sys.stdin.readline().rstrip("\r\n")
-        if not 12<=len(password)<=256:
+        if not 8<=len(password)<=256:
             raise SystemExit(2)
         with connect() as db:
             owner=db.execute("SELECT * FROM owner").fetchone()
