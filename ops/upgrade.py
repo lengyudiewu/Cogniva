@@ -20,6 +20,7 @@ def apply(source,root):
                 "95525c3b3901b2b5c24ab2a4432bfdd11815013dcad60333795a306dcfe95fa1":"-r5",
                 "87614b52f7b7829326364d2fbd4b837d961c42e8b7da2575bae9b6c9c7527deb":"-r6",
                 "c5e0ba4431791bed5247b25f8fe895608cc3b0142f9ea17153b60c0c10599cf3":"-r7",
+                "b6a8de9300b432d1a1302ab0f73a175c70326dcf12e866ccf612cd9d142b2a30":"-r8",
             }
             if release[1] not in revisions:
                 raise SystemExit("Unsupported build")

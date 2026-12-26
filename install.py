@@ -25,7 +25,9 @@ start = time.monotonic()
 def progress(detail,pct):
     path=os.getenv("COGNIVA_PROGRESS")
     if path:
-        Path(path).write_text(f"{pct}|{detail}\n",encoding="utf8")
+        tmp=Path(path+".next")
+        tmp.write_text(f"{pct}|{detail}\n",encoding="utf8")
+        tmp.replace(path)
 
 def log(msg):
     print(f"[{time.monotonic()-start:5.1f}s] {msg}", flush=True)
@@ -274,9 +276,9 @@ class Downloads:
             if now-self.last<.25 and fraction!=1:return
             self.last=now
             done=sum(v==1 for _,v in self.state.values())
-            active=[k+" "+d for k,(d,v) in self.state.items() if v<1]
+            rows=[f"{k:<18} {d}" for k,(d,v) in self.state.items()]
             self.level=max(self.level,int(sum(v for _,v in self.state.values())*59/self.count))
-            progress(("  ".join(active)+f"  {done}/{self.count}").strip(),self.level)
+            progress("|".join([f"下载组件 {done}/{self.count}",*rows]),self.level)
     def acquire(self,image,workers):
         name=image.split("@")[0].split(":")[0].split("/")[-1] if image else "BGE"
         self.report(name,"…")

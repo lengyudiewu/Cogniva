@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
 version=v0.3.0-preview.7
-checksum=b6a8de9300b432d1a1302ab0f73a175c70326dcf12e866ccf612cd9d142b2a30
+checksum=cad5833b97a07bdb28d3d33ba6932b6914750d022c2151b6f27577eae34254b4
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -14,7 +14,7 @@ stop_spinner() {
         kill "$spin" 2>/dev/null || :
         wait "$spin" 2>/dev/null || :
         spin=
-        printf '\r\033[K'
+        printf '\r\033[J'
     fi
 }
 finish() {
@@ -39,8 +39,9 @@ checkpoint() {
     if [[ -n $work ]]; then printf '%s|%s\n' "$1" "${2:-}" >"$work/progress"; fi
 }
 display() {
-    local current=$1 detail=$2 total i frame limit=10
-    if [[ ${COLUMNS:-} =~ ^[0-9]+$ ]] && (( COLUMNS>80 )); then limit=$((COLUMNS-70)); fi
+    local current=$1 detail=$2 total i frame row
+    local -a lines
+    IFS='|' read -r -a lines <<<"$detail"
     total=$(((100*completed+current)/6))
     if [[ -t 1 && ${TERM:-xterm} != dumb ]]; then
         frame=$(printf '\r\033[K总进度 / Total                %s  %d/6' "$(meter "$total")" "$completed"
@@ -48,7 +49,9 @@ display() {
                 printf '\n\r\033[K%d. %s  %s ✓' "$((i+1))" "${finished[i]}" "$(meter 100)"
             done
             if ((completed<6)); then
-                printf '\n\r\033[K%d. %s  %s  %s  %02d:%02d' "$((completed+1))" "$label" "$(meter "$current")" "${detail:0:limit}" "$((SECONDS/60))" "$((SECONDS%60))"
+                printf '\n\r\033[K%d. %s  %s  %02d:%02d\033[J' "$((completed+1))" "$label" "$(meter "$current")" "$((SECONDS/60))" "$((SECONDS%60))"
+                for row in "${lines[@]}"; do printf '\n\r    %s' "$row"; done
+                if ((${#lines[@]})); then printf '\r\033[%dA' "${#lines[@]}"; fi
             fi)
         printf '\033[%dA%s' "$((completed<6?completed+1:6))" "$frame"
     else
@@ -65,7 +68,7 @@ begin() {
             i=0; frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'; current=0; detail=
             while :; do
                 if [[ -n $work && -s "$work/progress" ]] && IFS='|' read -r pct note <"$work/progress" && [[ $pct =~ ^[0-9]{1,2}$ ]]; then
-                    if ((pct>=current)); then current=$pct; detail=$note; fi
+                    current=$pct; detail=$note
                 fi
                 display "$current" "${frames:i++%10:1} ${detail}"
                 sleep .3
@@ -104,6 +107,27 @@ print(ip)'
 }
 domain_ok() {
     [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
+}
+certificate_limit() {
+    docker compose -p cogniva -f compose.yaml -f edge.yaml logs --no-log-prefix --tail 80 ingress 2>/dev/null |
+        python3 -IB -c '
+import sys,json,re,datetime as dt
+for line in reversed(sys.stdin.readlines()):
+    try: entry=json.loads(line)
+    except ValueError: continue
+    if entry.get("identifier")!=sys.argv[1] or entry.get("logger")!="tls.obtain": continue
+    error=entry.get("error","")
+    if not error:
+        if "obtained" in entry.get("msg",""): break
+        continue
+    if "rateLimited" not in error: break
+    match=re.search(r"retry after (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC",error)
+    if match:
+        when=dt.datetime.fromisoformat(match[1]+"+00:00")
+        if when>dt.datetime.now(dt.timezone.utc):
+            print(match[1]+" UTC / 北京时间 "+(when+dt.timedelta(hours=8)).strftime("%F %T"))
+    break
+' "$domain"
 }
 main() {
     local domain= prior= answer= archive ip service i
@@ -194,7 +218,7 @@ main() {
             [[ -z $(docker volume ls -q --filter name='^cogniva_') ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r8.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r9.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
@@ -217,7 +241,7 @@ main() {
     if ! quiet python3 -I -B install.py; then
         if [[ -s "$work/progress" ]]; then
             IFS='|' read -r _ service <"$work/progress" || :
-            label="$label · $service"
+            label="$label · ${service%%|*}"
         fi
         if grep -qi "no space left on device" "$log"; then
             hint='磁盘空间不足 / Free up disk space.'
@@ -228,11 +252,44 @@ main() {
     fi
     done_step
     begin '配置安全访问 / HTTPS     ' '检查公网 IP、DNS 及 80/443 入站规则 / Check public IP, DNS and TCP 80/443.'
-    quiet docker compose -p cogniva -f compose.yaml -f edge.yaml up -d --no-deps ingress
-    checkpoint 50
-    for i in {1..48}; do
-        if curl --noproxy '*' -fsS --max-time 5 --connect-to "$domain:443:127.0.0.1:443" "$COGNIVA_ORIGIN/api/health" 2>>"$log" | grep -q '"ok"' &&
-           curl --noproxy '*' -fsS --max-time 5 --connect-to "$domain:443:127.0.0.1:443" "$COGNIVA_ORIGIN/" 2>>"$log" | grep -Fq 'Cogniva'; then
+    checkpoint 10 '启动 HTTPS 入口'
+    quiet docker compose -p cogniva -f compose.yaml -f edge.yaml up -d --no-deps ingress ||
+        die '入口启动失败，请检查容器状态和端口占用。'
+    local code rc stage path marker target attempt
+    local -a probe=(curl -q --noproxy '*' -sS --max-time 6 --connect-to "$domain:443:127.0.0.1:443" -o "$work/probe" -w '%{http_code}')
+    local retry deadline=$((SECONDS+300))
+    stage=1
+    checkpoint 25 "等待证书并检查后端"
+    for ((i=1; ;i++)); do
+        attempt="第 $i 次 · 剩余等待 $((deadline-SECONDS>0?deadline-SECONDS:0)) 秒"
+        if ((stage==1)); then
+            path=/api/health; marker='"ok"'; target='后端健康检查'
+        else
+            path=/; marker='Cogniva'; target='首页检查'
+        fi
+        rc=0
+        code=$("${probe[@]}" "$COGNIVA_ORIGIN$path" 2>>"$log") || rc=$?
+        if ((rc)); then
+            case $rc in
+                7) hint='本机 443 未接通，请检查入口容器。' ;;
+                35|60) hint="等待证书或 TLS 校验 (curl $rc)，请检查入口日志。" ;;
+                28) hint="$target 超时 (curl 28)，请检查入口和后端状态。" ;;
+                *) hint="$target 连接失败 (curl $rc)。" ;;
+            esac
+            if retry=$(certificate_limit) && [[ -n $retry ]]; then
+                hint="证书签发限流 / ACME 429. 请保留安装，稍后重试 / Retry after $retry"
+                printf '%s\n' "$hint" >>"$log"
+                exit 1
+            fi
+            checkpoint "$((stage==1?25:85))" "$attempt|$hint"
+        elif [[ $code != 200 ]] || ! grep -Fq "$marker" "$work/probe"; then
+            hint="HTTPS 已通，$target 未通过 (HTTP $code)。"
+            checkpoint "$((stage==1?60:85))" "$attempt · $hint"
+        elif ((stage==1)); then
+            stage=2
+            checkpoint 85 '后端正常，正在检查首页'
+            continue
+        else
             done_step
             label='首次登录 / Sign in'
             hint='查看登录信息 / Run sudo python3 /opt/cogniva/install.py login-info'
@@ -241,6 +298,8 @@ main() {
             failed=0
             return
         fi
+        printf '%s %s\n' "$attempt" "$hint" >>"$log"
+        if ((SECONDS>=deadline)); then break; fi
         sleep 5
     done
     exit 1
