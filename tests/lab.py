@@ -11,7 +11,7 @@ class Lab(BaseHTTPRequestHandler):
         except Exception:data=urllib.parse.parse_qs(raw.decode())
         d={"ok":True,"result":True,"ret":0}
         if p=="completions":
-            print('model',data.get("model"),len(data.get("messages",[])))
+            print('model',data.get("model"),len(data.get("messages",[])),"matched",self.headers.get("Authorization")=="Bearer test-"+data.get("model",""))
             d={"id":"chatcmpl-test","model":data["model"],"object":"chat.completion","created":int(time.time()),"choices":[{"index":0,"message":{"role":"assistant","content":"联调收到 73"},"finish_reason":"stop"}],"usage":{"prompt_tokens":30,"completion_tokens":5,"total_tokens":35}}
             if data.get("stream"):
                 d["choices"][0]["delta"]=d["choices"][0].pop("message")

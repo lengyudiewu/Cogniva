@@ -339,3 +339,8 @@ img.providerMark.grok,img.providerMark.dot{background:white;object-fit:contain;p
 #cloudGuide .codeRow{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
 .codeRow code{word-break:break-all;user-select:all;font-size:14px}
 #cloudGuide [hidden]{display:none}
+
+#cxGuide label.loginReconnect{display:flex;align-items:center;gap:9px;font-weight:500;cursor:pointer}
+#loginReconnect{width:17px;height:17px;margin:0;accent-color:#3458dd}
+#grantPreview{margin:14px 0;overflow-wrap:anywhere}
+#grantPreview p{font-size:14px;line-height:1.65}

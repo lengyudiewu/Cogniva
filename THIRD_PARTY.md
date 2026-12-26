@@ -24,7 +24,7 @@ The following projects are fetched as separate upstream components. The release 
 | Python and Node.js images | [Python](https://hub.docker.com/_/python), [Node](https://hub.docker.com/_/node) |
 | Docker and Compose | Ubuntu packages when missing |
 
-The Paperclip application is MIT licensed. Its dependencies have separate notices, including LGPL and package-specific terms. Review those if you redistribute images or dependencies.
+The optional Paperclip archive contains the same locked dependencies and the Node Debian base specified in `paperclip/Dockerfile`. Keep the image notices and complete any required source distribution before publishing the archive. The Paperclip application is MIT licensed. Its dependencies have separate notices, including LGPL and package-specific terms. Review those if you redistribute images or dependencies.
 
 The Weixin and Feishu plug-ins come from [hermes-official-plugins](https://github.com/NousResearch/hermes-official-plugins), revisions 29d4315d151fed9cd4c8c4e196f3dc5007ad4167 and 7828002508f90f974b9381c6c0dcc5a72e044526 respectively.
 

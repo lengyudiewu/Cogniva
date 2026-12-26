@@ -257,3 +257,12 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 #roles .roleItem:first-child{border-top:0}#sendResult{color:#087850}
 .setup .steps,.steps{gap:6px;flex-wrap:wrap}.steps span{min-width:fit-content;font-size:12px}
 @media(max-width:580px){.steps span{min-width:0;font-size:11px;overflow-wrap:anywhere}.steps{gap:3px}}
+
+.workPortrait{position:relative;display:inline-flex;flex:none;vertical-align:middle}
+.workPortrait .portrait{background:#dbeafe;box-shadow:inset 0 0 0 2px #93bcff;filter:sepia(.5) hue-rotate(183deg) saturate(3)}
+.workPortrait i{position:absolute;right:-3px;bottom:-2px;display:grid;place-items:center;background:#3559da;color:white;border-radius:50%;width:17px;height:17px;border:1.5px solid white}
+.agentMenu .workPortrait i{width:13px;height:13px}
+.agentMenu .workPortrait i svg{width:10px;height:10px}
+.personaFields>div{display:flex;align-items:center;gap:14px}
+.personaFields>div label{flex:1;min-width:0}
+.personaFields>div .portrait{height:36px;width:36px}

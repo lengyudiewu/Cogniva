@@ -1,5 +1,7 @@
 """Run with Python 3.10+ and local Docker Compose v2."""
 import argparse
+import concurrent.futures
+import threading
 import getpass
 import hashlib
 import json
@@ -15,6 +17,9 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 ROOT = Path(__file__).resolve().parent
+sys.path.insert(0, str(ROOT))
+from ops import download
+
 start = time.monotonic()
 
 def progress(detail,pct):
@@ -47,10 +52,10 @@ def private_dir(folder):
     else:
         folder.chmod(0o700)
 
-def model():
+def model(update=lambda *args:None, workers=4):
     # The official OpenViking image loads this model by default on its first index.
     folder=ROOT/".local"/"models"
-    private_dir(folder.parent)
+    if not folder.parent.exists() or folder.parent.is_symlink():private_dir(folder.parent)
     private_dir(folder)
     target=folder/"bge-small-zh-v1.5-f16.gguf"
     expected="ab9b81d9cd329c712eee379cf0068eabe6a5e2a01d0def61535eba9384085e2c"
@@ -60,6 +65,7 @@ def model():
             for part in iter(lambda:f.read(1024*1024),b""):
                 h.update(part)
         return h.hexdigest()==expected
+    if target.is_symlink() or target.with_suffix(".part").is_symlink():raise RuntimeError("模型路径异常")
     if target.exists():
         if matches(target):
             log("本地索引模型已校验")
@@ -77,15 +83,10 @@ def model():
     url=("https://huggingface.co/CompendiumLabs/bge-small-zh-v1.5-gguf/resolve/"
          "5bf683e6a1bd454bbb60ba051088c50731d63fcb/"+target.name+"?download=true")
     log("获取 OpenViking 默认本地索引模型，约 48 MB")
-    with urllib.request.urlopen(url,timeout=60) as resp,partial.open("wb") as out:
-        while chunk:=resp.read(1024*1024):
-            out.write(chunk)
-            progress(f"OpenViking · {min(99,out.tell()*100//47886240)}%",45+min(14,out.tell()*15//47886240))
-            if out.tell()%(10*1024*1024)==0:
-                log(f"本地索引模型 {out.tell()*100//47886240}%")
-    if not matches(partial):
-        raise RuntimeError("索引模型校验失败，未启用。")
-    partial.replace(target)
+    meta=json.loads((ROOT/"ops/index-model.json").read_text("utf8"))
+    if meta["sha256"] != expected:
+        raise RuntimeError("索引模型清单不匹配")
+    download.fetch(url,target,meta,workers,update)
     log("本地索引模型 100%，已校验")
 
 def credentials():
@@ -142,7 +143,7 @@ def ready(wait):
             raise RuntimeError("基础服务尚未就绪。稍后运行 python3 install.py status 再检查。")
         time.sleep(2)
 
-def paperclip_image(image):
+def paperclip_image(image, update=lambda *args:None, workers=4):
     # This tag belongs to the local build. Never resolve it via a public registry.
     release=image.rsplit(":",1)[1]
     def version():
@@ -152,7 +153,27 @@ def paperclip_image(image):
     current=version()
     if current is None:
         archive=ROOT/"offline"/"paperclip.tar"
-        if archive.exists():
+        prebuilt=ROOT/"paperclip/prebuilt.json"
+        if not archive.exists() and prebuilt.is_file():
+            meta=json.loads(prebuilt.read_text("utf8"))
+            if meta["release"]!=release or not re.fullmatch(r"v[0-9]+(?:[.-][0-9a-z]+)+", meta["tag"]) or not re.fullmatch(r"[0-9a-f]{64}", meta["sha256"]):
+                raise RuntimeError("Paperclip 发行清单不匹配")
+            cache=ROOT/".local"/"images"
+            if not cache.parent.exists() or cache.parent.is_symlink():private_dir(cache.parent)
+            private_dir(cache)
+            package=cache/(meta["sha256"]+".tar.gz")
+            if package.is_symlink():
+                raise RuntimeError("镜像缓存路径异常")
+            offline=ROOT/"offline"/"paperclip-linux-amd64.tar.gz"
+            if offline.is_file():
+                package=offline
+            if not package.exists():
+                url="https://github.com/lengyudiewu/Cogniva/releases/download/"+meta["tag"]+"/paperclip-linux-amd64.tar.gz"
+                download.fetch(url,package,meta,workers,update)
+            elif download.digest(package)!=meta["sha256"]:
+                raise RuntimeError("镜像校验失败，请检查缓存或离线包")
+            run("docker","load","-i",str(package))
+        elif archive.exists():
             log("校验并载入内置 Paperclip")
             expected=archive.with_suffix(".sha256").read_text("ascii").strip()
             h=hashlib.sha256()
@@ -184,6 +205,108 @@ def login_info():
             return
     print("请使用已设置的密码。 / Use your existing password.")
 
+def pull_image(image,status):
+    layers=set()
+    done=set()
+    with subprocess.Popen(["docker","pull",image],cwd=ROOT,stdout=subprocess.PIPE,
+                          text=True,encoding="utf8",errors="replace") as child:
+        for line in child.stdout:
+            print(line.rstrip(), flush=True)
+            name,_,stage=line.strip().partition(": ")
+            if not re.fullmatch("[0-9a-f]{8,64}",name):continue
+            layers.add(name)
+            if stage in ("Pull complete","Already exists"):done.add(name)
+            status(f"{len(done)}/{len(layers)} layers")
+        if child.wait():
+            raise RuntimeError("镜像下载未完成 "+image.split("@")[0])
+
+def image_asset(image,update,status,workers):
+    if image.startswith("cogniva/paperclip:"):
+        paperclip_image(image,update,workers)
+        return
+    if run("docker","image","inspect",image,"--format","{{.Id}}",capture=True,optional=True) is None:
+        cache=ROOT/"offline"/"hermes.tar"
+        if "nousresearch/hermes-agent" in image and cache.is_file():
+            log("从离线包载入 Hermes")
+            with cache.open("rb") as f:
+                checksum=hashlib.sha256()
+                for block in iter(lambda:f.read(4194304),b""):
+                    checksum.update(block)
+            if checksum.hexdigest()!="8b4c0055e07095d6ce9c3be93df85678c2fc0acc7a071ef70113321cd1fac147":
+                raise RuntimeError("内置 Hermes 镜像校验失败。")
+            run("docker","load","-i",str(cache))
+            run("docker","image","inspect",image,"--format","{{.Id}}",capture=True)
+        else:
+            pull_image(image, status)
+
+def limits():
+    cores=os.cpu_count() or 1
+    try:
+        ram=os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_PHYS_PAGES")
+    except (ValueError,AttributeError,OSError):
+        ram=8<<30
+    return (2,2) if cores<2 or ram<3<<30 else (3,4)
+
+class Downloads:
+    def __init__(self,count):
+        self.count=count
+        self.lock=threading.Lock()
+        self.state={}
+        self.level=0
+        self.last=0
+    def report(self,name,detail,fraction=0):
+        with self.lock:
+            self.state[name]=(detail,fraction)
+            now=time.monotonic()
+            if now-self.last<.25 and fraction!=1:return
+            self.last=now
+            done=sum(v==1 for _,v in self.state.values())
+            active=[k+" "+d for k,(d,v) in self.state.items() if v<1]
+            self.level=max(self.level,int(sum(v for _,v in self.state.values())*59/self.count))
+            progress(("  ".join(active)+f"  {done}/{self.count}").strip(),self.level)
+    def acquire(self,image,workers):
+        name=image.split("@")[0].split(":")[0].split("/")[-1] if image else "BGE"
+        self.report(name,"…")
+        def update(done,total,speed):
+            self.report(name,f"{done*100//total}% {speed/1048576:.1f}MB/s",.98*done/total)
+        if image:
+            image_asset(image,update,lambda msg:self.report(name,msg),workers)
+        else:
+            model(update,workers)
+        self.report(name,"OK",1)
+        log(f"{name} 就绪")
+
+def prepare_services(images):
+    parallel,workers=limits()
+    downloads=Downloads(len(images)+1)
+    private_dir(ROOT/".local")
+    # Let the longest cold start overlap independent downloads. Only the main
+    # thread touches Compose, volumes and initial credentials.
+    with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool, \
+            concurrent.futures.ThreadPoolExecutor(max_workers=1) as index_pool:
+        index=index_pool.submit(downloads.acquire,None,workers)
+        priority=("python:","cogniva/paperclip:","ghcr.io/openbao/")
+        order=sorted(images,key=lambda s:next((i for i,p in enumerate(priority) if s.startswith(p)),3))
+        jobs={image:pool.submit(downloads.acquire,image,workers) for image in order}
+        def wait_for(prefix):
+            for image,future in jobs.items():
+                if image.startswith(prefix):future.result()
+        if (ROOT/".local"/project/"installed").exists():
+            for future in jobs.values():future.result()
+            index.result()
+        wait_for("python:")
+        log("3/6　准备私人空间、数据库和首次登录文件")
+        password,_=credentials()
+        dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
+        wait_for("cogniva/paperclip:")
+        wait_for("ghcr.io/openbao/")
+        log("4/6　启动协作与凭证服务，检查解封状态")
+        dc("up","-d","openbao","paperclip")
+        dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","vault")
+        dc("run","--rm","--no-deps","-T","prepare","python","ops/locker.py")
+        for future in jobs.values():future.result()
+        index.result()
+
 def install():
     marker=ROOT/".local"/project/"installed"
     if marker.is_file():
@@ -196,41 +319,10 @@ def install():
             raise RuntimeError("已有安装缺少数据卷，请先核对备份　"+", ".join(missing))
     log("2/6　核对基础镜像。已下载的版本会复用")
     images=sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines()))
-    for n,image in enumerate(images,1):
-        component=image.split("@")[0].split(":")[0].split("/")[-1]
-        progress(f"{component}  {n}/{len(images)}",(n-1)*45//len(images))
-        log(image.split("@")[0])
-        if image.startswith("cogniva/paperclip:"):
-            paperclip_image(image)
-            continue
-        if run("docker","image","inspect",image,"--format","{{.Id}}",capture=True,optional=True) is None:
-            cache=ROOT/"offline"/"hermes.tar"
-            if "nousresearch/hermes-agent" in image and cache.is_file():
-                log("从离线包载入 Hermes")
-                with cache.open("rb") as f:
-                    checksum=hashlib.sha256()
-                    for block in iter(lambda:f.read(4194304),b""):
-                        checksum.update(block)
-                if checksum.hexdigest()!="8b4c0055e07095d6ce9c3be93df85678c2fc0acc7a071ef70113321cd1fac147":
-                    raise RuntimeError("内置 Hermes 镜像校验失败。")
-                run("docker","load","-i",str(cache))
-                run("docker","image","inspect",image,"--format","{{.Id}}",capture=True)
-            else:
-                run("docker","pull",image)
-    progress("OpenViking · 48 MB",45)
-    model()
-    progress("工作区 / Workspace",60)
-    log("3/6　准备私人空间、数据库和首次登录文件")
-    password,_=credentials()
-    dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
-    progress("OpenBao",68)
-    log("4/6　启动凭证服务并检查解封状态")
-    dc("up","-d","openbao")
-    dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","vault")
-    dc("run","--rm","--no-deps","-T","prepare","python","ops/locker.py")
+    prepare_services(images)
     progress("启动 / Starting",75)
     log("5/6　启动成员协作、知识库和网页")
-    dc("up","-d","indexer","paperclip","openviking","assistant","web")
+    dc("up","-d","indexer","openviking","assistant","web")
     log("6/6　等待基础服务通过实际检查")
     ready(180)
     progress("Paperclip · 初始化 / Setup",97)

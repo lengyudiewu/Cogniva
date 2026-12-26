@@ -14,7 +14,6 @@ import time
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
-from functools import lru_cache
 from http import HTTPStatus
 from http.cookies import SimpleCookie, CookieError
 from pathlib import Path
@@ -149,7 +148,6 @@ def current(db,sid):
         raise Failure(401,"api.login_required")
     return dict(row)
 
-@lru_cache(maxsize=1)
 def desktop_hash():
     exe=BASE/"desktop/cogniva-codex.exe"
     if not exe.is_file():return ""
@@ -213,7 +211,7 @@ def api(env,path):
                 raise Failure(503,"api.channel_failed")
         if not change and path=="/api/state":
             assistant=studio.config(db)
-            return {**row,"site":public_site.status(),"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,"chatModels":studio.chat_models(assistant),"chatOptions":studio.chat_options(assistant)},[]
+            return {**row,"site":public_site.status(),"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,"profileModels":studio.profile_models(assistant),"chatModels":studio.chat_models(assistant),"chatOptions":studio.chat_options(assistant)},[]
         if not change and path=="/api/checks":
             result=checks()
             cfg=studio.config(db)
@@ -265,7 +263,6 @@ def api(env,path):
             return current(db,sid),[]
     raise Failure(404,"api.page_missing")
 
-@lru_cache(maxsize=12)
 def asset(name):
     return (BASE/"web"/name).read_bytes()
 

@@ -19,7 +19,7 @@ const refreshMark='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
 const refreshControl=()=>deskButton('refresh',refreshMark+msg('ui.check_again'),'softBtn')
 const livePill=(status,kind='')=>`<span class="connPill ${kind}" role="status">${status}</span>`
 function chatTabs(){
- const choices={hermes:[portrait(),cfg().profile?.name||'Hermes'],codex:[cxMark,'Codex'],dot:[memberMark('dot'),'Dots'],grok:[memberMark('grok'),'Grok Bot']}
+ const choices={hermes:[portrait(),cfg().profile?.name||msg('ui.personal')],workbench:[workPortrait(),cfg().workName||msg('ui.role_workbench')],codex:[cxMark,'Codex'],dot:[memberMark('dot'),'Dots'],grok:[memberMark('grok'),'Grok Bot']}
  const item=k=>choices[k][0]+'<span>'+esc(choices[k][1])+'</span>'
  return `<details class="agentMenu"><summary aria-label="${msg('ui.chat_with')}">${item(chatMode||'hermes')}${icon('expand',16)}</summary>
  <div>${Object.keys(choices).map(k=>`<button type="button" data-desk="to-${k}" aria-pressed="${chatMode===k}">${item(k)}${chatMode===k?icon('check',16):''}</button>`).join('')}</div></details>`
@@ -83,7 +83,7 @@ function cxModal(title,body,cls=''){
 }
 function renderBinding(s){
  const d=s.device,p=s.request,team=!!$('.roster')
- if((d||p)&&$('#cxGuide'))$('#cxDialog')?.close()
+ if((d?.online||p)&&$('#cxGuide'))$('#cxDialog')?.close()
  if($('#cxBoard')){
   $('#cxOpening')?.remove()
   $('#cxPicker').hidden=$('#cxChat').hidden=!d
@@ -384,6 +384,8 @@ async function cloudModal(k,action='state'){
  if(action==='routine'&&(!input.url||!input.key))throw Error(msg('ui.enter_a_webhook_url_and_key'))
  if(action==='invite'&&$('#botName')?.required&&!$('#botName').value.trim())throw Error(msg('guide.name'))
  let s=action==='add-bot'?{phase:'new'}:['state','edit-bot'].includes(action)?await detect(k):await cloudApi(action,k,input)
+ if(action==='routine'&&s.phase==='verify')s=await cloudApi('verify',k,{bot:input.bot,binding:input.binding})
+ if(k==='dot'&&action==='state'&&s.phase==='new')s=await cloudApi('invite',k,{})
  if(s.phase==='pairing'&&s.hasGuide)s=await cloudApi('guide',k,{bot:s.agent})
  if(k==='grok'&&s.agent)grokAgent=s.agent
  const button=(op,label)=>deskButton(op,label,'primary',k)
@@ -393,10 +395,10 @@ async function cloudModal(k,action='state'){
  }else if(s.code){
   const prompt=msg('guide.'+k,{url:s.endpoint})
   body=`<p>${msg('ui.send_instructions_to')} ${p.name}</p><textarea aria-label="${msg('ui.instructions')}" readonly rows="4">${esc(prompt)}</textarea>
-  <p>${msg('guide.pair',{host:esc(new URL(s.endpoint).host)})}</p>
+  <p>${msg('guide.same_browser')}</p><details><summary>${msg('guide.manual_pair')}</summary><p>${msg('guide.pair',{host:esc(new URL(s.endpoint).host)})}</p>
   <div class="codeRow"><code>${esc(s.code)}</code>${deskButton('copy-code',msg('guide.code'),'softBtn',k)}</div>
   <small>${msg('ui.expires')} ${esc(new Date(s.expires).toLocaleString(locale,{timeZone:state.zone}))}</small>
-  <small>${msg('guide.reconnect')}</small>`
+  <small>${msg('guide.reconnect')}</small></details>`
   next=button('cloud-copy',msg('ui.copy_instructions'))
  }else if(['new','pairing','disabled'].includes(s.phase)){
   body=`<p>${msg('ui.create_a_one_time_paperclip_invitation_for')}${p.host} ${msg('ui.destination_chat')}</p>`
@@ -501,21 +503,26 @@ async function selectConversation(tid='',request=true){
  }catch(e){if(n===historySeq)cxHistoryState=e.message}
  finally{if(n===historySeq)showConversation()}
 }
-function localCommand(base,hash){
+function localCommand(base,hash,auto=false){
  if(!/^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:127\.0\.0\.1|localhost))(?::\d+)?$/i.test(base)||!/^[a-f0-9]{64}$/i.test(hash))throw Error(msg('api.host'))
- return `& { $ErrorActionPreference='Stop'; if (!(Get-Command codex.exe -ErrorAction SilentlyContinue)) {throw 'Codex not found'}; $p=Join-Path $env:LOCALAPPDATA 'Cogniva\\${new URL(base).host.replace(':','_')}\\${hash.slice(0,12)}'; New-Item -ItemType Directory -Force -Path $p | Out-Null; $f=Join-Path $p cogniva-codex.exe; if (!(Test-Path -LiteralPath $f)) {Write-Host 'Downloading Cogniva...'; $tmp=Join-Path $p ([guid]::NewGuid().ToString()+'.tmp'); Invoke-WebRequest -UseBasicParsing -Uri '${base}/cogniva-codex.exe' -OutFile $tmp; if ((Get-FileHash -LiteralPath $tmp).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; Move-Item -LiteralPath $tmp -Destination $f}; if ((Get-FileHash -LiteralPath $f).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; & $f --connect '${base}' --all-projects }`
+ return `& { $ErrorActionPreference='Stop'; if (!(Get-Command codex.exe -ErrorAction SilentlyContinue)) {throw 'Codex not found'}; $p=Join-Path $env:LOCALAPPDATA 'Cogniva\\${new URL(base).host.replace(':','_')}\\${hash.slice(0,12)}'; New-Item -ItemType Directory -Force -Path $p | Out-Null; $f=Join-Path $p cogniva-codex.exe; if (!(Test-Path -LiteralPath $f)) {Write-Host 'Downloading Cogniva...'; $tmp=Join-Path $p ([guid]::NewGuid().ToString()+'.tmp'); Invoke-WebRequest -UseBasicParsing -Uri '${base}/cogniva-codex.exe' -OutFile $tmp; if ((Get-FileHash -LiteralPath $tmp).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; Move-Item -LiteralPath $tmp -Destination $f}; if ((Get-FileHash -LiteralPath $f).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; $child=Start-Process -FilePath $f -WorkingDirectory $p -ArgumentList @('--connect','${base}','--all-projects') -WindowStyle Minimized -PassThru; Start-Sleep -Seconds 2; if ($child.HasExited) {throw 'Check Codex sign-in or existing connection'}; ${auto?`$shortcut=Join-Path ([Environment]::GetFolderPath('Startup')) 'Cogniva-${new URL(base).host.replace(':','_')}.lnk'; $link=(New-Object -ComObject WScript.Shell).CreateShortcut($shortcut); $link.TargetPath=$f; $link.WorkingDirectory=$p; $link.WindowStyle=7; $link.Description='Cogniva Codex · ${base}'; $link.Save(); `:''}Write-Host '${msg('guide.confirm_pc')}' }`
 }
 function guide(){
  if(!state.desktopHash)throw Error(msg('ui.codex_connector_missing_check_installation'))
  const base=location.origin
  const command=msg('guide.windows',{base,hash:state.desktopHash})
  cxModal(msg('ui.connect_local_codex'),`<div id="cxGuide"><div id="guideState">${waitingForPC?livePill(msg('ui.waiting_for_computer_2'),"pending"):livePill(msg('ui.not_connected'))}</div><p>${msg('guide.ps')}</p>
+ <label class="loginReconnect"><input type="checkbox" id="loginReconnect">${msg('guide.login_start')}</label>
  <textarea id="cxCommand" readonly rows="3" aria-label="PowerShell">${esc(localCommand(base,state.desktopHash))}</textarea>
- <small>${msg('guide.manual')}</small><div class="row">${refreshControl()}${deskButton('copy-ps',msg('ui.copy_ps'),'primary')}</div>
+ <small>${msg('guide.manual')}</small><div class="row">${refreshControl()}${deskButton('copy-ps',msg('guide.copy_start'),'primary')}</div>
  <details><summary>${msg('ui.send_these_instructions_in_any_desktop_codex')}</summary>
  <textarea id="cxPromptText" readonly rows="5">${esc(command)}</textarea>${deskButton('copy',msg('ui.copy_instructions'),'softBtn')}</details></div>`)
 }
 root.addEventListener('input',e=>{
+ if(e.target.id==='loginReconnect'){
+  $('#cxCommand').value=localCommand(location.origin,state.desktopHash,e.target.checked)
+  $('#cxGuide [data-desk=copy-ps]').textContent=msg('guide.copy_start')
+ }
  if(e.target.id==='cxSearch')projectChoices(overviewData.device)
  if(e.target.id==='cxPrompt'){cxDrafts.set(cxKey(),e.target.value);showConversation()}
 })
@@ -595,9 +602,10 @@ root.addEventListener('click',async e=>{
   $('#guideState').innerHTML=livePill(msg('ui.waiting_for_computer_2'),'pending')
   return
  }
- if(['to-hermes','to-codex','to-dot','to-grok'].includes(k)){
+ if(['to-hermes','to-workbench','to-codex','to-dot','to-grok'].includes(k)){
   if(floating)await closeFloat()
   await draft()
+  if(chatMode!==k.slice(3)){current='';thread=null;chatSeq++}
   chatMode=k.slice(3)
   view='chat';archive=false
   return await workspace()
@@ -627,7 +635,7 @@ root.addEventListener('click',async e=>{
  }
  const d=overviewData?.device
  if(k==='manage'){
-  cxModal(msg('ui.local_codex'),`<p>${esc(d.machine)} · ${d.online?msg('ui.connected'):msg('ui.offline_2')}</p><small>${d.online?msg('ui.unarchived_chats_sync_automatically'):msg('ui.restart_the_connector_on_the_original_computer')}</small><div class="row">${deskButton('forget',msg('ui.disconnect_2'),'softBtn bad')}${refreshControl()}</div>`)
+  cxModal(msg('ui.local_codex'),`<p>${esc(d.machine)} · ${d.online?msg('ui.connected'):msg('ui.offline_2')}</p><small>${d.online?msg('ui.unarchived_chats_sync_automatically'):msg('ui.restart_the_connector_on_the_original_computer')}</small><small>${msg('guide.startup_remove')}</small><div class="row">${d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')}${deskButton('forget',msg('ui.disconnect_2'),'softBtn bad')}${refreshControl()}</div>`)
   return
  }
  if(k==='follow'){
@@ -682,3 +690,56 @@ document.addEventListener('click',e=>{
 document.addEventListener('keydown',e=>{
  if(e.key==='Escape')for(const box of document.querySelectorAll('.agentMenu[open]')){box.open=false;box.querySelector('summary').focus()}
 })
+
+// Use the signed-in owner's outstanding invite and Paperclip's native consent.
+async function pairPage(id){
+ const manual=()=>location.replace(location.pathname+'?manual=1')
+ const base='/api/dot-mcp/requests/'+id
+ const native=async(path,code)=>{
+  const response=await fetch(base+path,{credentials:'omit',cache:'no-store',redirect:'error',
+   ...(code?{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({pairingCode:code})}:{})})
+  if(!response.ok)throw Error(msg('guide.invalid'))
+  return response.json()
+ }
+ const label=msg('guide.authorize')
+ frame(`<p>${msg('ui.checking')}</p>`,label)
+ try{
+  const req=await native('')
+  if(!req.agentConnection||req.id!==id||!req.redirectOrigin||!req.redirectOrigin.startsWith('https://'))return manual()
+  const items=(await api('members/pending',{})).items
+  if(!items.length)return manual()
+  const client=`<b>${esc(req.clientName)}</b><p>${esc(req.clientOrigin||req.redirectOrigin)}</p>
+   <small>${msg('guide.callback')} ${esc(req.redirectOrigin)}</small>`
+  frame(`${client}<label>${msg('ui.connect_members')}<select id="pendingAgent">${items.map((item,i)=>`<option value="${i}">${item.kind==='dot'?'Dots':'Grok Bot'} · ${esc(item.name)}</option>`).join('')}</select></label>
+   <div id="grantPreview"></div><div class="row actions"><button class="softBtn" id="manualPair">${msg('guide.manual_pair')}</button><button class="primary" id="grantApprove" disabled>${msg('guide.allow')}</button></div>`,label)
+  const select=$('#pendingAgent'),preview=$('#grantPreview'),approve=$('#grantApprove')
+  $('#manualPair').onclick=manual
+  let grant,seq=0
+  const show=async()=>{
+   const n=++seq
+   grant=null;approve.disabled=true;preview.textContent=msg('ui.checking')
+   try{
+    const row=items[Number(select.value)]
+    const guide=await api('members/guide',{provider:row.kind,bot:row.agent})
+    if(!guide.code||guide.binding!==row.binding||guide.agent!==row.agent)throw Error()
+    const info=await native('/dot-pairing/preview',guide.code)
+    if(n!==seq)return
+    if(info.agent?.id!==row.agent||(info.providerKind==='grok_bot')!==(row.kind==='grok'))throw Error()
+    preview.innerHTML=`<p><b>${esc(info.company.name)} · ${esc(info.agent.name)}</b></p>
+    <p>${esc(info.permissions)}</p><small>${esc(info.accessDuration)}</small>`
+    grant=guide.code;approve.disabled=false
+   }catch{if(n===seq)preview.textContent=msg('guide.invalid')}
+  }
+  select.onchange=show
+  approve.onclick=async()=>{
+   if(!grant||approve.disabled)return
+   approve.disabled=select.disabled=true
+   try{
+    const dest=new URL((await native('/dot-pairing',grant)).redirectUrl)
+    if(dest.protocol!=='https:'||dest.origin!==req.redirectOrigin)throw Error()
+    location.replace(dest.href)
+   }catch{preview.textContent=msg('guide.invalid');select.disabled=false}
+  }
+  await show()
+ }catch{manual()}
+}

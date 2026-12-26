@@ -2,8 +2,8 @@
 # Public bootstrap. Only the terminal receives the initial login details.
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
-version=v0.3.0-preview.5
-checksum=4645149b586468fc6c24d549391582fb2010b7effe922137e983e811671751c1
+version=v0.3.0-preview.6
+checksum=0930f55a11742cf37f1f37ef3a1708d49b49d7b393ffcfbc036773a46d4014ec
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -39,7 +39,8 @@ checkpoint() {
     if [[ -n $work ]]; then printf '%s|%s\n' "$1" "${2:-}" >"$work/progress"; fi
 }
 display() {
-    local current=$1 detail=$2 total i frame
+    local current=$1 detail=$2 total i frame limit=16
+    if [[ ${COLUMNS:-} =~ ^[0-9]+$ ]] && (( COLUMNS>80 )); then limit=$((COLUMNS-64)); fi
     total=$(((100*completed+current)/6))
     if [[ -t 1 && ${TERM:-xterm} != dumb ]]; then
         frame=$(printf '\r\033[K总进度 / Total  %s  %d/6' "$(meter "$total")" "$completed"
@@ -47,7 +48,7 @@ display() {
                 printf '\n\r\033[K%d. %s  %s ✓' "$((i+1))" "${finished[i]}" "$(meter 100)"
             done
             if ((completed<6)); then
-                printf '\n\r\033[K%d. %s  %s  %s  %02d:%02d' "$((completed+1))" "$label" "$(meter "$current")" "${detail:0:12}" "$((SECONDS/60))" "$((SECONDS%60))"
+                printf '\n\r\033[K%d. %s  %s  %s  %02d:%02d' "$((completed+1))" "$label" "$(meter "$current")" "${detail:0:limit}" "$((SECONDS/60))" "$((SECONDS%60))"
             fi)
         printf '\033[%dA%s' "$((completed<6?completed+1:6))" "$frame"
     else
@@ -121,7 +122,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖 / Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.[234] ]] || die '版本不匹配 / Check the installed version.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.[2345] ]] || die '版本不匹配 / Check the installed version.'
     elif command -v ss >/dev/null && [[ -n $(ss -H -ltn '( sport = :80 or sport = :443 )') ]]; then
         die '端口 80 或 443 已占用 / Free TCP ports 80 and 443.'
     fi
@@ -129,7 +130,7 @@ main() {
     log=$(mktemp /var/log/cogniva-install.XXXXXXXX)
     work=$(mktemp -d /opt/.cogniva.XXXXXXXX)
     done_step
-    if [[ $prior == v0.3.0-preview.[234] ]]; then
+    if [[ $prior == v0.3.0-preview.[2345] ]]; then
         printf '\n'
         read -r -p "检测到旧版。保留数据和域名并更新？服务将短暂重启 / Update and restart? [y/N] " answer </dev/tty
         if [[ $answer != [yY] ]]; then failed=0; echo '  已取消 / Cancelled'; return; fi

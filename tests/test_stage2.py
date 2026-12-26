@@ -10,6 +10,28 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import studio
 
 class StudioTests(unittest.TestCase):
+    def test_profile_isolation_and_legacy_chat(self):
+        personal=self.call("chat-new")["id"]
+        self.db.execute("DELETE FROM chat_options WHERE chat=?",(personal,))
+        work=self.call("chat-new",persona="workbench")["id"]
+        self.assertEqual([v["id"] for v in self.call("chat-list")["items"]],[personal])
+        self.assertEqual([v["id"] for v in self.call("chat-list",persona="workbench")["items"]],[work])
+        with self.assertRaises(studio.Issue):
+            self.call("chat-read",id=personal,persona="workbench")
+        cfg={"active":True,"model":{"id":"a","ref":"one"},"routes":{"workbench":{"id":"a","ref":"two"}}}
+        self.gateway.return_value=({"choices":[{"message":{"content":"ok"}}]}, {})
+        with patch.object(studio,"config",return_value=cfg):
+            first,second=studio.chat_routes(cfg)
+            self.assertNotEqual(first,second)
+            for cid,prefix,key in [(personal,"",first),(work,"/p/workbench",second)]:
+                self.call("chat-say",id=cid,value="question")
+                path,body=self.gateway.call_args.args[:2]
+                self.assertEqual((path,body["model"]),(prefix+"/v1/chat/completions",key))
+            self.call("chat-choice",id=work,model=first)
+            self.call("chat-say",id=work,value="follow up")
+            self.assertEqual(self.gateway.call_args.args[1]["model"],first)
+            self.assertEqual(self.call("chat-read",id=personal)["choice"],{})
+
     def test_per_message_options(self):
         cfg={"model":{"id":"a"}}
         with patch.object(studio,"chat_options",return_value={"a":{"efforts":["none","low"]},"b":{"tiers":["priority"]}}):

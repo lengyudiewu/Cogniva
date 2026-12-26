@@ -90,6 +90,14 @@ def member(db,key,bot):
     return db.execute("SELECT agent,name FROM external_members WHERE kind=?",(key,)).fetchone()
 
 def handle(db,op,data):
+    if op=="pending":
+        public="https://"+public_site.active() if public_site.active() else ORIGIN
+        rows=[]
+        for slot,agent,name in db.execute("SELECT kind,agent,name FROM external_members"):
+            until,binding,item=_pending.get(agent,(0,None,{}))
+            if until>time.time() and item.get("endpoint")==public+"/mcp/runner":
+                rows.append(dict(kind=slot.split(":")[0],agent=agent,name=name,binding=binding))
+        return {"items":rows}
     if op=="activity":return {"rows":activity(db)}
     key=data.get("provider")
     if key not in LABELS:raise Problem("api.member_type")

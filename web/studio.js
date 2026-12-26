@@ -8,7 +8,11 @@ translations.push(()=>{platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'
 const act=(x,label,cls='link',value='')=>`<button type="button" class="${cls}" data-x="${x}" data-v="${esc(value)}">${label}</button>`
 const field=(label,k,v='',ph='',type='text',required=true)=>`<label>${label}<input ${type==='password'?secretAttrs:`type="${type}" autocomplete="off"`} name="${k}"  value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''}></label>`
 const portrait=(p=cfg().profile)=>`<img class="portrait" alt="" src="${esc(p?.avatar||'/hermes.png')}">`
-const heading=()=>`<div class="identity">${portrait()}<b>${esc(cfg().profile?.name||msg('ui.assistant'))}</b></div>`
+const workPortrait=()=>`<span class="workPortrait">${portrait({})}<i>${icon('settings',12)}</i></span>`
+const persona=()=>floating||chatMode==='workbench'?'workbench':'personal'
+const chatPortrait=()=>persona()==='workbench'?workPortrait():portrait()
+const chatName=()=>persona()==='workbench'?(cfg().workName||msg('ui.role_workbench')):(cfg().profile?.name||msg('ui.assistant'))
+const heading=()=>`<div class="identity">${chatPortrait()}<b>${esc(chatName())}</b></div>`
 function assistantCard(){
  return `<div class="option">${portrait()}<div><strong>${esc(cfg().profile?.name||'Hermes')}</strong><small>${msg('ui.chat_coordinate_tasks_and_deliver_updates')}</small></div><span class="tag">${cfg().active?msg('ui.selected'):msg('ui.optional')}</span></div>`
 }
@@ -132,7 +136,7 @@ async function mounted(){
   if(active())await openChat()
   return
  }
- if(active())root.insertAdjacentHTML('beforeend',`<div id="float">${act('float',portrait(),'orb')}</div>`)
+ if(active())root.insertAdjacentHTML('beforeend',`<div id="float">${act('float',workPortrait(),'orb')}</div>`)
  if(view==='team')return syncDesk()
  if(view==='server')return check()
  if(view==='home'){memberPage=0;connectionState=null;drawMembers();return refresh()}
@@ -199,7 +203,8 @@ function profileForm(){
  avatar=p.avatar||''
  return `<form autocomplete="off" data-form="profile" class="studioForm"><div class="identity"><div id="photo">${portrait(p)}</div>
  ${act('upload',msg('ui.upload_image'),'photoBtn')}${act('defaultPhoto',msg('ui.reset'),'link')}</div>
- ${field(msg('ui.assistant_name'),'name',p.name,msg('ui.name_your_assistant'))}${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
+ <div class="personaFields">${field(msg('ui.personal'),'name',p.name,msg('ui.name_your_assistant'))}
+ <div>${workPortrait()}${field(msg('ui.role_workbench'),'workName',cfg().workName,msg('ui.role_workbench'),"text",false)}</div></div>${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
  <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="style" rows="3" maxlength="1600" placeholder="${msg('ui.for_example_start_with_the_answer_and')}">${esc(p.style)}</textarea></label>
  ${formEnd('choose',state.step==='home'&&cfg().model?msg('ui.save'):msg('ui.next'))}</form>`
 }
@@ -214,12 +219,12 @@ function rolePicker(){
  const selected=roles.filter(k=>cfg().routes?.[k])
  const item=k=>{
   const m=cfg().routes?.[k]
-  const status=m?m.provider+' · '+m.id:msg(k==='fallback'?'ui.no_backup_model':'ui.native_auto')
+  const status=m?m.provider+' · '+m.id:k==='workbench'?msg('ui.inherit'):msg(k==='fallback'?'ui.no_backup_model':'ui.native_auto')
   return `<div class="roleItem"><div><b>${roleLabel(k)}</b><small>${esc(status)}</small></div>${act('role',msg(m?'ui.role_change':'ui.role_set'),'softBtn',k)}</div>`
  }
- const top=Array.from(new Set([...roles.slice(0,3),...selected]))
+ const top=Array.from(new Set([...roles.slice(0,4),...selected]))
  const rest=roles.filter(k=>!top.includes(k))
- return `<div id="roles">${top.map(item).join('')}
+ return `<div id="roles"><div class="roleItem"><div><b>${msg('ui.personal_default')}</b><small>${esc(cfg().model.provider+' · '+cfg().model.id)}</small></div>${act('edit',msg('ui.role_change'),'softBtn','model')}</div>${top.map(item).join('')}
  ${rest.length?`<details><summary>${msg('ui.more_roles')}<span>${rest.length}</span></summary>${rest.map(item).join('')}</details>`:''}</div>
  <div class="row actions">${act('edit',msg('ui.back'),'softBtn','model')}${state.step==='home'?act('manage',msg('ui.done'),'primary'):act('edit',msg('ui.next'),'primary','channels')}</div>`
 }
@@ -278,9 +283,9 @@ function modelForm(){
   const opts=native.filter(([,v])=>v.mode===mode).sort((a,b)=>a[1].label.localeCompare(b[1].label))
   return opts.length?`<optgroup label="${title}">${opts.map(([key,v])=>`<option value="${esc(key)}">${esc(v.label)}</option>`).join('')}</optgroup>`:''
  }).join('')
- const compatible=Object.keys(meta.providers).filter(k=>!native.length||k==='硅基流动'||k===current||Object.values(cfg().refs||{}).some(r=>r.url===meta.providers[k]))
+ const compatible=Object.keys(meta.providers)
  return `<form autocomplete="off" data-form="model" class="studioForm">
- <label>${msg('ui.provider')}<select name="provider">${list}<optgroup label="${msg('ui.compatible_endpoint')}">${compatible.map(k=>`<option value="${esc(k)}">${k==='硅基流动'?msg('ui.siliconflow'):esc(k)}${native.length&&k!=='硅基流动'?msg('ui.saved_endpoint'):''}</option>`).join('')}<option value="自定义">${msg('ui.custom')}</option></optgroup></select></label>
+ <label>${msg('ui.provider')}<select name="provider">${list}<optgroup label="${msg('ui.compatible_endpoint')}">${compatible.map(k=>`<option value="${esc(k)}">${k==='硅基流动'?msg('ui.siliconflow'):esc(k)}${Object.values(cfg().refs||{}).some(r=>r.url===meta.providers[k])?msg('ui.saved_endpoint'):''}</option>`).join('')}<option value="自定义">${msg('ui.custom')}</option></optgroup></select></label>
  <div id="endpoint">${field(msg('ui.openai_compatible_base_url'),'url',current==='自定义'?m.url:'','https://…/v1','url',false)}</div>
  <label id="listed">${msg('ui.model')}<select id="modelList"></select></label>
  <div id="manual">${field(msg('ui.model_id'),'model','',msg('ui.enter_model_id'))}</div>
@@ -486,23 +491,36 @@ let current='',thread=null,allChats={items:[],folders:[]},draftQueue=Promise.res
 let chatSeq=0
 let chatMode='',mainId='',floatId=''
 const hermesChoices=new Map()
-const hermesKey=()=>current||(floating?'float':'main')
+const hermesKey=()=>current||(floating?'float':persona())
 function assistantModels(){
- const base=cfg().model?.id||msg('ui.default_model')
- const models=[...new Set([base,...(state.chatModels||[])])]
+ const all=Object.entries(state.profileModels||{}),who=persona()
+ const def=all.find(([,m])=>m[who])?.[0]||''
+ const base=state.profileModels?.[def]?.id||cfg().model?.id||msg('ui.default_model')
+ const models=[['',base+' · '+msg('ui.default_model')]]
+ for(const [key,m] of all)if(key!==def){
+  const same=all.some(([other,v])=>key!==other&&m.id===v.id&&m.provider===v.provider)
+  models.push([key,m.id+' · '+m.provider+(same?' · '+(cfg().refs?.[m.ref]?.label||''):'')])
+ }
+ if(cfg().model?.native)for(const m of state.chatModels||[]){
+  if(!all.some(([,v])=>m===v.id))models.push([m,m])
+ }
  const choice=hermesChoices.get(hermesKey())||{}
- const selected=models.includes(choice.model)?choice.model:base
- const caps=state.chatOptions?.[selected]||{}
+ const selected=models.some(([id])=>id===choice.model)?choice.model:''
+ const caps=state.chatOptions?.[selected||def]||{}
  const select=(id,label,rows,value)=>`<select id="hermes${id}" aria-label="${esc(label)}" ${sending||rows.length<2?'disabled':''}>${rows.map(([v,k])=>`<option value="${esc(v)}" ${value===v?'selected':''}>${esc(k)}</option>`).join('')}</select>`
  return `<div class="hermesDials">
- ${select('Model',msg('ui.hermes_model'),models.map(m=>[m===base?'':m,m]),selected===base?'':selected)}
+ ${select('Model',msg('ui.hermes_model'),models,selected)}
  ${caps.efforts?.length?select('Effort',msg('ui.reasoning_effort'),[['',msg('ui.default_effort')],...caps.efforts.map(e=>[e,effortLabel[e]||e])],choice.effort):''}
  ${caps.tiers?.length?select('Speed',msg('ui.speed'),[['',msg('ui.default_speed')],['default',tierLabel.default],...caps.tiers.map(e=>[e,tierLabel[e]||e])],choice.speed):''}</div>`
 }
 function changeHermes(id){
  const choice={model:$('#hermesModel').value}
- if(id!=='hermesModel'){choice.effort=$('#hermesEffort')?.value;choice.speed=$('#hermesSpeed')?.value}
+ if(id!=='hermesModel'){choice.effort=$('#hermesEffort')?.value||'';choice.speed=$('#hermesSpeed')?.value||''}
  hermesChoices.set(hermesKey(),choice)
+ if(current){
+  const chat=current
+  draftQueue=draftQueue.catch(()=>{}).then(()=>studio('chat-choice',{id:chat,...choice})).catch(error)
+ }
  if(id==='hermesModel')$('.hermesDials').outerHTML=assistantModels()
  paintDials($('.hermesDials'))
  $('#'+id)?.nextElementSibling?.focus()
@@ -512,7 +530,7 @@ async function closeFloat(){
  await draft()
  chatSeq++;floatId=current;current=mainId;thread=null;floating=false
  if($('#start'))$('#float')?.remove()
- else if($('#float'))$('#float').innerHTML=act('float',portrait(),'orb')
+ else if($('#float'))$('#float').innerHTML=act('float',workPortrait(),'orb')
 }
 function resetChat(){modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);clearTimeout(typingTimer)}
 function chatPage(){
@@ -564,11 +582,11 @@ function more(b,id){
 function composer(){
  const waiting=!!current&&sending===current
  const turns=thread?.messages||[],text=waiting?'':thread?.chat?.draft||''
- let body=turns.map(t=>`<div class="mine">${esc(t.question)}</div><div class="reply">${portrait()}<div>${assistantReply(t.answer)}</div></div>`).join('')
+ let body=turns.map(t=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer)}</div></div>`).join('')
 
- if(waiting&&thread?.chat?.draft)body+=`<div class="mine">${esc(thread.chat.draft)}</div><div class="reply">${portrait()}<div>${msg('ui.replying')}</div></div>`
- if(!body)body=floating?`<div class="welcome">${portrait()}<h2>${msg('ui.hi_im')}${esc(cfg().profile.name)}</h2>
- ${(assistantPage()?.suggestions||[]).map(q=>act('suggest',q,'suggest',q)).join('')}</div>`:`<div class="welcome">${portrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
+ if(waiting&&thread?.chat?.draft)body+=`<div class="mine">${esc(thread.chat.draft)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
+ if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2>
+ ${(assistantPage()?.suggestions||[]).map(q=>act('suggest',q,'suggest',q)).join('')}</div>`:`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
  return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" class="composer">
  <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}">${esc(text)}</textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
@@ -580,13 +598,14 @@ function drawChat(){
 async function openChat(){
  const seq=++chatSeq,render=generation
  const valid=()=>seq===chatSeq&&render===generation&&$('#conversation')
- const chats=await studio('chat-list')
+ const chats=await studio('chat-list',{persona:persona()})
  if(!valid())return
  allChats=chats
  if(current&&!allChats.items.some(c=>c.id===current&&!!c.archived===archive))current=''
- const data=current?await studio('chat-read',{id:current}):null
+ const data=current?await studio('chat-read',{id:current,persona:persona()}):null
  if(!valid())return
  thread=data
+ if(data?.choice)hermesChoices.set(current,data.choice)
  groupRows();drawChat()
 }
 async function draft(){
@@ -598,21 +617,22 @@ async function draft(){
  draftQueue=draftQueue.catch(()=>{}).then(async()=>{
   if(!current){
    const key=hermesKey()
-   current=(await studio('chat-new')).id
-   if(hermesChoices.has(key)){hermesChoices.set(current,hermesChoices.get(key));hermesChoices.delete(key)}
+   current=(await studio('chat-new',{persona:persona()})).id
+   if(hermesChoices.has(key)){const pref=hermesChoices.get(key);hermesChoices.set(current,pref);hermesChoices.delete(key);await studio('chat-choice',{id:current,...pref})}
   }
   await studio('chat-draft',{id:current,value})
  })
  return draftQueue
 }
 async function jump(fresh=false,promote=false){
+ const target=floating||fresh&&chatMode==='workbench'?'workbench':'hermes'
  if(floating && !promote)await closeFloat()
  else await draft()
  if(floating && promote){
   floatId='';mainId=current;floating=false
  }
- if(fresh){current='';thread=null;hermesChoices.delete('main')}
- chatMode='hermes';archive=false;view='chat'
+ if(fresh||(!promote&&chatMode!==target)){current='';thread=null;hermesChoices.delete(target==='workbench'?'workbench':'personal')}
+ chatMode=target;archive=false;view='chat'
  await workspace()
  $('.composer textarea')?.focus()
 }
@@ -922,7 +942,7 @@ root.addEventListener('submit',e=>{
    thread={chat:{},messages:[...(thread?.messages||[]),{question:data.question,answer:msg('ui.replying')}]}
    drawChat()
    let reply
-   try{reply=await studio('chat-say',{id,model,effort,speed,value:data.question,page:context?msg('ui.page_title_use_as_shown')+context.name+'。'+context.info:''})}
+   try{reply=await studio('chat-say',{id,persona:persona(),model,effort,speed,value:data.question,page:context?msg('ui.page_title_use_as_shown')+context.name+'。'+context.info:''})}
    catch(ex){if(current===id){thread=previous;await openChat();if($('.composer textarea'))$('.composer textarea').value=data.question}throw ex}
    finally{sending='';if($('.composer button'))$('.composer button').disabled=false}
    if(current===id&&$('#conversation')){

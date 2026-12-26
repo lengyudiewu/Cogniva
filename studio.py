@@ -8,7 +8,7 @@ from urllib.parse import urlencode,urlsplit
 OPS=Path(__file__).parent/"ops"
 sys.path.insert(0,str(OPS))
 sys.path.extend(str(p) for p in (OPS/"wheels").glob("*.whl"))
-from locker import read,write,vault
+from locker import read,write,vault,workbench_key,chat_routes
 
 providers={"DeepSeek":"https://api.deepseek.com","OpenAI":"https://api.openai.com/v1",
            "OpenRouter":"https://openrouter.ai/api/v1","硅基流动":"https://api.siliconflow.cn/v1"}
@@ -53,7 +53,7 @@ def save(db,cfg):
 def activate(db,cfg):
     cfg["rev"]=uid()
     save(db,cfg)
-    job={k:cfg[k] for k in ("active","profile","model","rev","channels","homes","routes") if k in cfg}
+    job={k:cfg[k] for k in ("active","profile","workName","model","rev","channels","homes","routes") if k in cfg}
     job["zone"]=db.execute("SELECT zone FROM owner").fetchone()[0]
     write("job.json",job)
 
@@ -70,7 +70,7 @@ def http(url,body=None,headers=None,timeout=12,meta=False,method=None):
 
 def gateway(path,body=None,headers=None,timeout=4,meta=False,method=None):
     return http("http://assistant:8642"+path,body,
-        {"Authorization":"Bearer "+read("internal.json"),**(headers or {})},timeout,meta,method)
+        {"Authorization":"Bearer "+(workbench_key() if path.startswith("/p/workbench/") else read("internal.json")),**(headers or {})},timeout,meta,method)
 
 def report(cfg):
     if not cfg.get("active"):return {"online":False,"stage":"api.disabled","progress":0,"live":{}}
@@ -78,8 +78,11 @@ def report(cfg):
     if status.get("rev")!=cfg.get("rev"):return {"online":False,"stage":"api.preparing","progress":4,"live":{}}
     health=None
     if cfg.get("model") and status.get("installed"):
-        try:health=gateway("/health/detailed")
-        except Exception:pass
+        try:
+            health=gateway("/health/detailed")
+            if cfg.get("profile"):
+                gateway("/p/workbench/v1/models")
+        except Exception:health=None
     live={}
     if health:
         rows=health.get("platforms",{})
@@ -172,7 +175,7 @@ def model(db,cfg,data):
     return dict(provider=provider,id=name,url=endpoint,ref=ref)
 
 # Hermes v1.1 task names. Keep fallback separate from the native auxiliary map.
-roles=("fallback","vision","title_generation","compression","memory_query_rewrite","background_review",
+roles=("workbench","fallback","vision","title_generation","compression","memory_query_rewrite","background_review",
        "approval","review","mcp","tts_audio_tags","voice_chat","triage_specifier","kanban_decomposer",
        "profile_describer","goal_judge","group_router","curator","monitor","moa_reference","moa_aggregator")
 
@@ -262,6 +265,11 @@ def bind(db,cfg,data):
     activate(db,cfg)
     return {"ok":True}
 
+def profile_models(cfg):
+    return {key:{"id":m["id"],"provider":m.get("provider"),"ref":m.get("ref",""),
+                 "personal":m==cfg.get("model"),"workbench":m==(cfg.get("routes",{}).get("workbench") or cfg.get("model"))}
+            for key,m in chat_routes(cfg).items()}
+
 def chat_models(config):
     m=config.get("model") or {}
     catalog=read("catalog.json",{}).get(m.get("native"),{})
@@ -298,8 +306,14 @@ def question_with_page(question,page):
 
 def chats(db,action,d):
     cid=d.get("id","")
+    # Additive side table keeps previous chat schemas readable after a code rollback.
+    db.execute("CREATE TABLE IF NOT EXISTS chat_options(chat TEXT PRIMARY KEY, persona TEXT NOT NULL, choice TEXT NOT NULL)")
+    persona=d.get("persona","personal")
+    ensure(persona in ("personal","workbench"),"api.format")
     if action=="list":
-        return {"items":[dict(r) for r in db.execute("SELECT id,title,folder,pin,archived,created,updated FROM chats ORDER BY pin DESC,updated DESC,rowid DESC")],
+        return {"items":[dict(r) for r in db.execute("""SELECT id,title,folder,pin,archived,created,updated
+             FROM chats LEFT JOIN chat_options ON chats.id=chat_options.chat WHERE COALESCE(persona,'personal')=?
+             ORDER BY pin DESC,updated DESC,chats.rowid DESC""",(persona,))],
                 "folders":[r[0] for r in db.execute("SELECT name FROM folders ORDER BY rowid")]}
     if action=="folder":
         name=d.get("name","").strip()
@@ -309,17 +323,23 @@ def chats(db,action,d):
     if action=="new":
         cid=uid()
         db.execute("INSERT INTO chats VALUES(?,?,?,?,?,?,?,?,?)",(cid,"","",0,0,now(),now(),"",""))
+        db.execute("INSERT INTO chat_options VALUES(?,?,?)",(cid,persona,"{}"))
         return {"id":cid}
     chat=db.execute("SELECT * FROM chats WHERE id=?",(cid,)).fetchone()
     ensure(chat,"api.chat_missing")
+    pref=db.execute("SELECT persona,choice FROM chat_options WHERE chat=?",(cid,)).fetchone()
+    who=pref[0] if pref else "personal"
+    if "persona" in d:ensure(persona==who,"api.chat_missing")
+    prefix="/p/workbench" if who=="workbench" else ""
     if action=="read":
-        return {"chat":dict(chat),"messages":[dict(r) for r in db.execute("SELECT question,answer FROM turns WHERE chat=? ORDER BY id",(cid,))]}
+        return {"chat":dict(chat),"persona":who,"choice":json.loads(pref[1]) if pref else {},"messages":[dict(r) for r in db.execute("SELECT question,answer FROM turns WHERE chat=? ORDER BY id",(cid,))]}
     if action=="delete":
         ensure(cid not in busy,"api.wait_reply")
         if chat["session"]:
-            try:gateway("/api/sessions/"+chat["session"],method="DELETE")
+            try:gateway(prefix+"/api/sessions/"+chat["session"],method="DELETE")
             except HTTPError as e:
                 if e.code!=404:raise
+        db.execute("DELETE FROM chat_options WHERE chat=?",(cid,))
         db.execute("DELETE FROM turns WHERE chat=?",(cid,))
         db.execute("DELETE FROM chats WHERE id=?",(cid,))
         return {}
@@ -338,6 +358,13 @@ def chats(db,action,d):
         db.execute("UPDATE chats SET pin=1-pin WHERE id=?",(cid,))
     elif action=="draft":
         db.execute("UPDATE chats SET draft=? WHERE id=?",(d.get("value","")[:30000],cid))
+    elif action=="choice":
+        settings=config(db)
+        name=d.get("model")
+        if name:ensure(name in chat_routes(settings) or name in chat_models(settings),"api.model_gone")
+        args={k:d.get(k,"") for k in ("model","effort","speed")}
+        if args["effort"] or args["speed"]:apply_options(settings,{},dict(args,model=name or next((k for k,m in profile_models(settings).items() if m[who]),None)))
+        db.execute("INSERT OR REPLACE INTO chat_options VALUES(?,?,?)",(cid,who,json.dumps(args)))
     elif action=="say":
         ensure(value and len(value)<=30000,"api.message_length")
         with lock:
@@ -345,15 +372,24 @@ def chats(db,action,d):
             busy.add(cid)
         try:
             headers={"X-Hermes-Session-Key":"cogniva:"+cid}
-            if chat["session"]:headers["X-Hermes-Session-Id"]=chat["session"]
+            headers["X-Hermes-Session-Id"]=chat["session"] or "cogniva-"+cid
+            if pref and not any(k in d for k in ("model","effort","speed")):
+                d={**d,**json.loads(pref[1])}
+            settings=config(db)
+            catalog=chat_routes(settings)
+            selected=d.get("model")
+            if not selected and (who=="workbench" or settings.get("active")):
+                default=(settings.get("routes",{}).get("workbench") if who=="workbench" else None) or settings.get("model")
+                selected=next((k for k,m in catalog.items() if m==default),None)
             route={"model":"hermes"}
-            if d.get("model"):
-                settings=config(db)
+            if selected in catalog:
+                route={"model":selected}
+            elif selected:
                 native=settings.get("model",{}).get("native")
-                ensure(native and d["model"] in chat_models(settings),"api.model_gone")
-                route={"provider":native,"model":d["model"]}
-            if d.get("speed") or d.get("effort"):apply_options(config(db),route,d)
-            response,h=gateway("/v1/chat/completions",
+                ensure(native and selected in chat_models(settings),"api.model_gone")
+                route={"provider":native,"model":selected}
+            if d.get("speed") or d.get("effort"):apply_options(settings,route,{**d,"model":selected})
+            response,h=gateway(prefix+"/v1/chat/completions",
                 {**route,"stream":False,"messages":[{"role":"user","content":question_with_page(value,d.get("page"))}]},headers,150,True)
             answer=response["choices"][0]["message"]["content"]
             ensure(answer,"api.assistant_empty")
@@ -361,7 +397,7 @@ def chats(db,action,d):
             title=value[:32]
             if not chat["title"] and session and re.fullmatch(r"[A-Za-z0-9_.:-]+",session):
                 try:
-                    native=gateway("/api/sessions/"+session,timeout=1)["session"].get("title")
+                    native=gateway(prefix+"/api/sessions/"+session,timeout=1)["session"].get("title")
                     if isinstance(native,str) and native.strip() and not native.startswith("【"):
                         title=native.strip()[:100]
                 except (OSError,ValueError,KeyError,TypeError,AttributeError):
@@ -409,6 +445,7 @@ def handle(db,row,action,d):
         ensure(0<len(name)<=28,"api.assistant_name")
         avatar=d.get("avatar","")
         ensure(not avatar or (len(avatar)<240000 and re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+",avatar)),"api.avatar_size")
+        cfg["workName"]=d.get("workName",cfg.get("workName","")).strip()[:28]
         cfg["profile"]=dict(name=name,avatar=avatar,call=d.get("call","")[:50],style=d.get("style","")[:1600])
         activate(db,cfg)
         wizard(db,row,"model")
@@ -469,5 +506,5 @@ def handle(db,row,action,d):
     elif action=="restart":activate(db,cfg)
     else:raise Issue("api.action")
     if action in ("profile","model"):
-        return {"ok":True,"assistant":cfg,"chatModels":chat_models(cfg),"chatOptions":chat_options(cfg)}
+        return {"ok":True,"assistant":cfg,"profileModels":profile_models(cfg),"chatModels":chat_models(cfg),"chatOptions":chat_options(cfg)}
     return {"ok":True}

@@ -60,6 +60,22 @@ class PackagingTests(unittest.TestCase):
         install.paperclip_image(IMAGE)
         self.docker.assert_any_call("docker","build","-t",IMAGE,str(self.root/"paperclip"))
 
+    def test_verified_release_archive(self):
+        (self.root/"paperclip").mkdir()
+        (self.root/"offline").mkdir()
+        bundle = self.root/"offline"/"paperclip-linux-amd64.tar.gz"
+        bundle.write_bytes(b"fixture")
+        meta = dict(install.download.manifest(bundle,4), release=RELEASE, tag="v1.0.0")
+        (self.root/"paperclip"/"prebuilt.json").write_text(json.dumps(meta),"utf8")
+        self.docker.side_effect = [None,None,RELEASE,None]
+        with patch.object(install, "private_dir", side_effect=lambda d:d.mkdir(exist_ok=True)):
+            install.paperclip_image(IMAGE)
+            self.docker.assert_any_call("docker","load","-i",str(bundle))
+            bundle.write_bytes(b"bad")
+            with self.assertRaisesRegex(RuntimeError,"校验失败"):
+                install.paperclip_image(IMAGE)
+        self.assertEqual(self.docker.call_count,4)
+
     def test_release_matches_lock(self):
         lock = json.loads((ROOT/"paperclip"/"package-lock.json").read_text("utf8"))
         for name in ("paperclipai","@paperclipai/server"):

@@ -68,3 +68,17 @@ def vault(key,value=None,*,erase=False,role="studio"):
 
 if __name__=="__main__":
     provision()
+
+def workbench_key():
+    import hmac
+    return hmac.digest(read("internal.json").encode(),b"cogniva-workbench","sha256").hex()
+
+def chat_routes(cfg):
+    # Stable aliases distinguish equal model names with different credentials.
+    import hashlib
+    entries={}
+    for m in [cfg.get("model"),*cfg.get("routes",{}).values()]:
+        if not m or not m.get("id"):continue
+        identity=json.dumps([m.get(k) for k in ("id","native","url","ref")])
+        entries["cv-"+hashlib.sha256(identity.encode()).hexdigest()[:20]]=m
+    return entries

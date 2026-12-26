@@ -2,7 +2,7 @@
 import json, os, signal, subprocess, time, threading, sys
 from urllib.error import URLError, HTTPError
 from pathlib import Path
-from locker import read, write, vault, desktop_key
+from locker import read, write, vault, desktop_key, workbench_key, chat_routes
 
 home=Path("/opt/data")
 cli="/opt/hermes/.venv/bin/hermes"
@@ -35,12 +35,13 @@ def owned(path):
     os.chown(path,user,user)
     return path
 
-def store(name,text):
-    tmp=home/(name+"."+os.urandom(8).hex()+".new")
+def store(name,text,folder=None):
+    folder=folder or home
+    tmp=folder/(name+"."+os.urandom(8).hex()+".new")
     with tmp.open("x",encoding="utf8") as f:
         f.write(text)
         os.fchown(f.fileno(),user,user)
-    tmp.replace(home/name)
+    tmp.replace(folder/name)
 
 def child(args,env):
     return subprocess.Popen(args,env=env,cwd="/opt/hermes",user=user,group=user,extra_groups=[],
@@ -131,6 +132,7 @@ def desktop_tools():
 def model_routes(options,cfg,env,secret):
     # Hermes resolves each key_env separately. Never redirect the primary provider's credentials.
     for role,m in cfg.get("routes",{}).items():
+        if role=="workbench":continue
         entry={"provider":m.get("native") or "custom","model":m["id"]}
         if m.get("url"):entry.update(base_url=m["url"],api_mode="chat_completions")
         if m.get("ref"):
@@ -152,6 +154,34 @@ def home_channels(options,cfg,env):
         target=dict(platform=k,chat_id=owner,user_id=owner,name=cfg["channels"][k])
         options.setdefault("platforms",{}).setdefault(k,{})["home_channel"]=target
 
+def configure_profiles(options,cfg,env,secret):
+    # Native Hermes multiplexing uses a separate home and API key per profile.
+    folder=home/"profiles"/"workbench"
+    for path in (folder.parent,folder):
+        if path.is_symlink():raise RuntimeError("profile path")
+        path.mkdir(mode=0o700,exist_ok=True)
+        owned(path)
+    routes={}
+    for alias,m in chat_routes(cfg).items():
+        route={"model":m["id"],"provider":m.get("native") or "custom"}
+        if m.get("url"):route["base_url"]=m["url"]
+        if m.get("ref"):
+            key="COGNIVA_CHAT_"+alias[3:].upper()
+            env[key]=secret(m["ref"])
+            route["api_key"]="${"+key+"}"
+        routes[alias]=route
+    options["gateway"]={"multiplex_profiles":True}
+    options.setdefault("platforms",{})["api_server"]={"enabled":True,"extra":{"model_routes":routes,"direct_model_requests":True}}
+    work=cfg.get("routes",{}).get("workbench") or cfg["model"]
+    model={"default":work["id"],"provider":work.get("native") or "custom"}
+    if work.get("url"):model.update(base_url=work["url"],api_mode="chat_completions")
+    profile={k:options[k] for k in ("_config_version","agent","timezone","display")}
+    profile["model"]=model
+    profile["platforms"]={"api_server":options["platforms"]["api_server"]}
+    store("config.yaml",json.dumps(profile,ensure_ascii=False),folder)
+    store("SOUL.md","Your name is "+(cfg.get("workName") or "Cogniva")+". You are the Cogniva workspace assistant. Help with the current page, configuration and navigation. Use only observed state.\n",folder)
+    store(".env","API_SERVER_KEY="+workbench_key()+"\n",folder)
+
 def apply(cfg):
     global proc,runtime_env,catalog,model_env
     env={**os.environ,"HOME":str(home),"HERMES_HOME":str(home),"PYTHONUNBUFFERED":"1",
@@ -172,15 +202,22 @@ def apply(cfg):
     status("正在启动助手",88,installed=True)
     model=cfg["model"]
     provider=model.get("native") or "custom"
-    names=list(dict.fromkeys([model["id"],*catalog.get(provider,{}).get("models",[])]))
-    signature=(provider,tuple(names))
+    groups={}
+    for alias,m in chat_routes(cfg).items():
+        groups.setdefault(m.get("native") or "custom",[]).append(m["id"])
+    groups[provider].extend(catalog.get(provider,{}).get("models",[]))
+    signature=tuple((k,tuple(dict.fromkeys(v))) for k,v in groups.items())
     if signature not in option_cache:
         option_cache.clear()
         try:
-            option_cache[signature]=hermes_helper(dict(action="options",provider=provider,models=names),model_env,timeout=12)
+            option_cache[signature]=hermes_helper(dict(action="group_options",groups=dict(signature)),model_env,timeout=16)
         except Exception:
             pass
-    write("chat-options.json",dict(provider=provider,choices=option_cache.get(signature,{})))
+    caps=option_cache.get(signature,{})
+    choices=caps.get(provider,{}).copy()
+    for alias,m in chat_routes(cfg).items():
+        choices[alias]=caps.get(m.get("native") or "custom",{}).get(m["id"],{})
+    write("chat-options.json",dict(provider=provider,choices=choices))
     def secret(key):
         return vault(key,role="runner")
     env.update(API_SERVER_KEY=read("internal.json"),API_SERVER_HOST="0.0.0.0",API_SERVER_PORT="8642")
@@ -217,6 +254,7 @@ def apply(cfg):
         inherited=hermes_helper(dict(action="homes",homes=cfg.get("homes",{})),env)
         for k in inherited:cfg.setdefault("homes",{}).setdefault(k,True)
     home_channels(options,cfg,env)
+    configure_profiles(options,cfg,env,secret)
     store("config.yaml",json.dumps(options,ensure_ascii=False))
     runtime_env=env
     proc=child([cli,"gateway","run","--replace"],env)

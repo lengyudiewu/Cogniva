@@ -267,6 +267,8 @@ async function load(){
  state=await api('state')
  if(!state)return
  if(state.mustChangePassword)return firstPassword()
+ const request=location.pathname.match(/^\/dot-connect\/([\w-]{12,128})\/?$/)
+ if(request)return pairPage(request[1])
  if(state.assistant.active)names.assistant=msg('ui.assistant_channels');else delete names.assistant
  if(['install','profile','model','roles','channels'].includes(state.step))return setupView(state.step)
  if(state.step==='choose')return choose()
