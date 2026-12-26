@@ -11,8 +11,10 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
 
 ```bash
-curl -fsSL https://github.com/lengyudiewu/Cogniva/releases/download/v0.3.0-preview.7/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh | sudo bash
 ```
+
+此命令用于新装和更新，默认安装最新发布的版本。
 
 安装过程显示进度和耗时。Caddy 使用 Let’s Encrypt 的短期证书提供 IP 访问并自动续签。完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
 
@@ -49,12 +51,12 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 至 preview.6 或最初发布的 preview.7 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through the original preview.7 build requires confirmation before the installer updates unmodified code and restarts services.
+- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R2 requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`
 - 重设密码 / Reset password — `sudo python3 /opt/cogniva/install.py reset-password`
-- 安装中断可重跑同版本安装命令。不要删除数据卷。重跑不会升级版本或重置账号。
+- 安装命令始终指向最新发布包。安装中断可重跑，已是当前构建时会复用本地文件。升级前会请求确认。请保留数据卷。
 - If HTTPS fails, check DNS and port reachability, then inspect `sudo docker logs --tail 50 cogniva-ingress-1` locally. Rerun the same command to resume.
 - Preserve `/opt/cogniva/.local` and all `cogniva_` volumes. These include user data, sessions, OpenBao storage, local unsealing material and TLS state. Host administrators have access to sensitive data. Protect backups accordingly.
 - 此版本不自动导入历史数据。实际第三方授权、费用及通道可用性由各服务提供方和账号决定。

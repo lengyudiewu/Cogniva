@@ -29,7 +29,7 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .brand b{font-size:22px}.brand span{font-weight:600;color:#4d6283;font-size:13px}
 #start{min-height:100svh;display:grid;place-items:center;padding:4vh 4vw;background:linear-gradient(115deg,#edf3ff,#f6f9fd 71%)}
 .wrap{display:grid;grid-template-columns:39% minmax(0,1fr);width:min(1060px,100%);background:white;border-radius:24px;overflow:hidden;box-shadow:0 22px 88px #26497814,0 2px 6px #203c6808}
-.art{background:#eef6ff url('/mountains.svg') center/cover}
+.art{position:relative;overflow:hidden;background:#e6f2ff url('/mountains.webp') center/cover}
 .art .brand{margin:30px}
 .flow{min-height:clamp(640px,80vh,780px);padding:29px clamp(32px,5vw,82px);display:flex;flex-direction:column;gap:24px;min-width:0}
 .main{margin:auto 0}.login .main{width:min(100%,370px);margin:auto}.flow>small{text-align:center;color:#75839b}
@@ -126,3 +126,42 @@ input[aria-invalid=true]{border-color:#d74e40}
 .confirmBox p,#wxTip:not([hidden]){display:block;color:#506585;line-height:1.65;margin:12px 0}
 .confirmBox form>div{display:flex;gap:12px;justify-content:flex-end;margin-top:24px}
 input.secretField{-webkit-text-security:disc}
+
+/* Morning landscape on the sign-in page. */
+#start.scenic{position:relative;isolation:isolate;background:linear-gradient(165deg,#d6e8ff 0%,#eef6ff 31%,#fbfaf7 56%,#dcecff 100%)}
+.atmosphere{position:absolute;inset:0;overflow:hidden;z-index:-1;pointer-events:none}
+.atmosphere>*{position:absolute}
+.daylight{inset:-12%;background:radial-gradient(ellipse 32% 40% at 78% 29%,#fff1d9b3,transparent),radial-gradient(ellipse 38% 36% at 15% 43%,#fff9f4e0,transparent),radial-gradient(ellipse 25% 30% at 9% 16%,#b7dbff88,transparent);animation:weather 16s ease-in-out infinite alternate}
+.ridges{background:url('/ridges.svg') center/100% 100% no-repeat;inset:auto -4% 0;width:108%;height:56%;animation:weather 26s ease-in-out infinite alternate-reverse}
+.wind{inset:0;height:100%;width:100%;animation:breeze 10s ease-in-out infinite alternate}
+.glint{animation:pass 12s linear infinite}
+.mist{width:130%;height:52%;bottom:0;left:-15%;background:radial-gradient(ellipse 24% 16% at 20% 50%,#ffffffb8,transparent),radial-gradient(ellipse 19% 17% at 76% 56%,#ffffffb3,transparent),radial-gradient(ellipse 36% 18% at 80% 80%,#fff9,transparent);animation:fog 14s ease-in-out infinite alternate}
+.reflection{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.sun{animation:daybreak 5s ease-in-out infinite alternate}
+.trail{animation:light 6.5s ease-in-out infinite}
+.wave,.spark{animation:ripple 2.2s ease-in-out infinite alternate}
+.w2,.s2{animation-delay:-1.8s;animation-duration:2.6s}
+.w3,.s3{animation-delay:-1.1s;animation-duration:1.6s}
+@keyframes ripple{from{opacity:.1;transform:translate(-6px,1px)}to{opacity:.97;transform:translate(9px,-1px)}}
+@keyframes light{0%{stroke-dashoffset:15;opacity:0}14%{opacity:.89}53%{stroke-dashoffset:-100;opacity:.93}55%,100%{stroke-dashoffset:-111;opacity:0}}
+@keyframes weather{from{transform:translateX(-3%)}to{transform:translateX(3%)}}
+@keyframes fog{from{transform:translateX(-11%)}to{transform:translateX(11%)}}
+@keyframes breeze{from{transform:translateY(-3%)}to{transform:translateY(3%)}}
+@keyframes pass{from{stroke-dashoffset:55}to{stroke-dashoffset:-2077}}
+@keyframes daybreak{from{opacity:.18}to{opacity:.85}}
+@media(min-width:701px) and (max-width:940px){
+ .scenic .wrap{grid-template-columns:41% minmax(0,1fr)}
+ .scenic .flow.login{min-height:clamp(600px,78vh,85vw)}
+}
+@media(max-width:700px){
+ .atmosphere{display:none}
+ .scenic .art{height:clamp(211px,max(30svh,47vw),340px);background-position:center calc(72px - 28.2vw);padding:18px 16px}
+ .scenic .art .brand{background:none;padding:0;gap:6px}
+ .scenic .art .brand span{font-size:12px}
+ .scenic .art .brand b{font-size:19px}
+ .scenic .login .languageSwitch{top:16px;right:16px}
+ .scenic .flow{min-height:calc(100svh - clamp(211px,max(30svh,47vw),340px))}
+ .reflection{width:100%;height:auto;aspect-ratio:2/3;top:calc(72px - 28.2vw);bottom:auto}
+}
+@media(max-width:360px){.art .brand span{display:none}}
+@media(prefers-reduced-motion:reduce){.atmosphere *,.reflection *{animation:none}.trail,.wave,.spark,.glint{display:none}.sun{opacity:.35}}

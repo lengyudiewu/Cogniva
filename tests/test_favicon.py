@@ -36,3 +36,14 @@ class FaviconTest(unittest.TestCase):
             self.assertEqual((w, h), (size, size))
             self.assertLessEqual(offset + length, len(ico))
             self.assertEqual(ico[offset:offset+4], b"\x89PNG")
+
+    def test_sign_in_landscape(self):
+        photo = self.get("/mountains.webp", "image/webp")
+        self.assertEqual(photo[:4], b"RIFF")
+        self.assertEqual(photo[8:12], b"WEBP")
+        self.assertTrue(self.get("/ridges.svg", "image/svg+xml").startswith(b"<svg "))
+        css = self.get("/app.css", "text/css")
+        for name in ("mountains.webp", "ridges.svg"):
+            self.assertIn(("/" + name).encode(), css)
+            self.assertEqual(increment.targets("web/" + name), set())
+        self.assertIn(b"prefers-reduced-motion", css)

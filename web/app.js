@@ -53,8 +53,33 @@ function page(html,title){
  root.innerHTML=html
  window.scrollTo(0,0)
 }
-function frame(content,title,step){
- page(`<div id="start"><div class="wrap"><div class="art">${brand}</div>
+const morningSky=`<div class="atmosphere" aria-hidden="true">
+ <div class="daylight"></div>
+ <div class="ridges"></div>
+ <div class="mist"></div>
+ <svg class="wind" viewBox="0 0 1800 960" preserveAspectRatio="none" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <path id="air" d="M-30 482C125 285 184 288 382 210C693 86 978 59 1218 161C1439 255 1607 401 1844 344"/>
+  <use href="#air" stroke="white" stroke-width="1.3" opacity=".66"/>
+  <use href="#air" class="glint" stroke="#fff" stroke-linecap="round" stroke-width="3" stroke-dasharray="32 2100"/>
+  <path stroke="white" opacity=".44" stroke-width=".9" d="M-50 478C113 297 184 298 382 218C689 95 973 64 1211 163C1448 264 1632 389 1844 333"/>
+ </svg>
+</div>`
+const lakeLight=`<svg class="reflection" aria-hidden="true" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1536" preserveAspectRatio="xMidYMid slice" fill="none">
+ <defs>
+  <radialGradient id="dawn"><stop stop-color="#fffde6" stop-opacity=".92"/><stop offset=".3" stop-color="#ffedca" stop-opacity=".68"/><stop offset="1" stop-color="#ffe9cb" stop-opacity="0"/></radialGradient>
+  <radialGradient id="sparkle"><stop stop-color="white"/><stop offset=".2" stop-color="#fffacc" stop-opacity=".8"/><stop offset="1" stop-color="#ffe8c0" stop-opacity="0"/></radialGradient>
+ </defs>
+ <circle class="sun" cx="693" cy="673" r="125" fill="url(#dawn)"/>
+ <path class="trail" d="M105 734 C-24 661 8 568 507 469" pathLength="100" stroke="#fff" stroke-linecap="round" stroke-width="6" stroke-dasharray="12 116"/>
+ <g stroke-linecap="round" stroke="#fffbe7">
+  <path class="wave" stroke-width="4" d="M589 1060h19m6 0h43m-28 9h18m-68 14h34m9 0h19m-90 15h13m51 18h24m-70 11h15m-3 30h34m-103 14h16m12 6h23"/>
+  <path class="wave w2" stroke-width="4" d="M609 1056h57m-74 17h12m31 10h33m-89 16h58m-95 11h17m36 13h17m-61 30h19m-45 9h15m-23 24h12m-17 29h24"/>
+  <path class="wave w3" stroke-width="3" d="M590 1079h32m-47 11h15m31 14h22m-85 15h28m-5 11h23m-54 12h15m-99 73h26m-182 3h14m-12 9h68m-153 22h32m-36 21h12"/>
+ </g>
+ <g fill="url(#sparkle)"><circle class="spark" cx="632" cy="1098" r="34"/><circle class="spark s2" cx="556" cy="1154" r="19"/><circle class="spark s3" cx="319" cy="1228" r="13"/></g>
+</svg>`
+function frame(content,title,step,scenic=false){
+ page(`<div id="start" class="${scenic?'scenic':''}">${scenic?morningSky:''}<div class="wrap"><div class="art">${brand}${scenic?lakeLight:''}</div>
  <div class="flow ${step?'':'login'}">${step?`<div class="row subtle">${msg('ui.setup')}${logout}</div>`:''}
  ${step?'':languagePicker(true)}<div class="main">${step?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.aux_short'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((name,i)=>`<span class="${i<(step>=4?step+1:step)?'active':''}">${name}</span>`).join('')}</div>`:''}
  <h1>${title}</h1>${content}<p id="error" role="alert" hidden></p></div>
@@ -67,7 +92,7 @@ function login(){
  <form id="auth" method="post" autocomplete="on"><label for="username">${msg('ui.username')}</label><input id="username" name="username" autocomplete="username" required value="admin">
  ${pwd(msg('ui.password'),'password','current-password')}
  <button class="primary wide" type="submit">${msg('ui.sign_in')}</button></form>
-`,msg('ui.sign_in_to_cogniva'))
+`,msg('ui.sign_in_to_cogniva'),0,true)
  const pass=$('#password'),account=$('#username')
  pass.focus({preventScroll:true})
  // Passwords stay in the browser's credential store. Never query the server for a password.

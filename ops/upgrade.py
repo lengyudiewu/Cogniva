@@ -10,8 +10,11 @@ def apply(source,root):
     version=(root/".release").read_text("ascii").split()[0]
     if version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6","v0.3.0-preview.7"):
         raise SystemExit("Unsupported release")
+    # Two earlier preview.7 builds shared the same version marker.
+    if version=="v0.3.0-preview.7" and (root/"web/cogniva.svg").is_file():
+        version+="-r2"
     updates=updates[version]
-    backup=root/".local"/(version.split("-")[1]+"-original")
+    backup=root/".local"/(version.split("-",1)[1]+"-original")
     for name,expected in updates.items():
         dest=root/name
         if dest.is_symlink() or dest.resolve()!=dest:

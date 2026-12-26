@@ -36,6 +36,8 @@ ASSETS = {"/cogniva.svg":("cogniva.svg","image/svg+xml"),
           "/studio.js":("studio.js","text/javascript; charset=utf-8"),
           "/studio.css":("studio.css","text/css; charset=utf-8"),
           "/app.css": ("app.css","text/css; charset=utf-8"),
+          "/mountains.webp": ("mountains.webp","image/webp"),
+          "/ridges.svg": ("ridges.svg","image/svg+xml"),
           "/mountains.svg": ("mountains.svg","image/svg+xml")}
 PROBES = {"indexer":"http://indexer:8080/health",
           "paperclip":"http://paperclip:3100/api/health",
