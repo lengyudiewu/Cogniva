@@ -7,12 +7,18 @@ def digest(path):
 
 def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
-    version=(root/".release").read_text("ascii").split()[0]
+    release=(root/".release").read_text("ascii").splitlines()
+    version=release[0].split()[0]
     if version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6","v0.3.0-preview.7"):
         raise SystemExit("Unsupported release")
-    # Two earlier preview.7 builds shared the same version marker.
-    if version=="v0.3.0-preview.7" and (root/"web/cogniva.svg").is_file():
-        version+="-r2"
+    # R3 introduced a package checksum on the second line.
+    if version=="v0.3.0-preview.7":
+        if len(release)>1:
+            if release[1]!="1fea093638e83e53ebb7ceaa45f404d9ae11ae9ddd0c7cacebc981a9b75c92f0":
+                raise SystemExit("Unsupported build")
+            version+="-r3"
+        elif (root/"web/cogniva.svg").is_file():
+            version+="-r2"
     updates=updates[version]
     backup=root/".local"/(version.split("-",1)[1]+"-original")
     for name,expected in updates.items():

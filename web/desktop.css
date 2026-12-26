@@ -263,15 +263,6 @@ img.cxMark{display:block;background:transparent;object-fit:contain;border-radius
 .dialButton span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dialButton:not(:disabled):is(:hover,[aria-expanded=true]){background:#eff3fa;color:#162f57}
 .dialButton[hidden]{display:none}
-.dialMenu{position:fixed;z-index:1500;padding:6px;width:max-content;min-width:218px;max-width:min(370px,calc(100vw - 20px));overflow:auto;overscroll-behavior:contain;border-radius:15px;background:white;border:1px solid #dfe5f0;box-shadow:0 5px 12px #14284b0a,0 15px 42px #14284b18;scrollbar-width:thin}
-.dialMenu strong{display:block;color:#687792;font-size:12px;font-weight:500;padding:8px 11px}
-.dialMenu button{display:flex;width:100%;align-items:center;justify-content:space-between;gap:22px;border-radius:9px;padding:8px 11px;min-height:36px;font-size:14px;text-align:left;word-break:break-word;color:#233755}
-.dialMenu button[aria-checked=true]{color:#2251d4;font-weight:600}
-.dialMenu button:hover,.dialMenu button:focus-visible{background:#eef3fc;outline:none}
-.dialMenu button svg{flex:none}
-.dialButton[data-dial$=Model]{max-width:min(34vw,310px)}
-.bubble .dialButton{font-size:12px;padding:0 4px}
-.bubble .dialButton[data-dial$=Model]{max-width:100%}
 #language{width:100%}
 #clock{font-variant-numeric:tabular-nums;white-space:normal}
 @media(max-width:680px){.dialButton,.composer .dialButton{font-size:12px;padding:0 4px}.dialButton[data-dial$=Model]{max-width:100%}.cxToolbar{flex-wrap:nowrap}.cxToolbar:has(#cxFollow:not([hidden])){flex-wrap:wrap}}
@@ -340,7 +331,62 @@ img.providerMark.grok,img.providerMark.dot{background:white;object-fit:contain;p
 .codeRow code{word-break:break-all;user-select:all;font-size:14px}
 #cloudGuide [hidden]{display:none}
 
-#cxGuide label.loginReconnect{display:flex;align-items:center;gap:9px;font-weight:500;cursor:pointer}
-#loginReconnect{width:17px;height:17px;margin:0;accent-color:#3458dd}
+#cxGuide details{margin-top:16px}#cxGuide summary{cursor:pointer;color:var(--secondary);font-size:13px}
+
 #grantPreview{margin:14px 0;overflow-wrap:anywhere}
 #grantPreview p{font-size:14px;line-height:1.65}
+/* Native controls keep platform keyboard handling, type-ahead and form validation. */
+select{border-color:#d4dfef;border-radius:10px;cursor:pointer;transition:border-color .15s,box-shadow .15s;scrollbar-width:thin}
+select:enabled:hover{border-color:#a6bdeb}
+select:disabled{cursor:default}
+@supports (appearance:base-select){
+ select,.languageSwitch #language,select::picker(select){appearance:base-select}
+ select{display:flex;align-items:center;justify-content:space-between;gap:8px}
+ select::picker-icon{content:"";width:7px;height:7px;flex:none;border:solid #7485a5;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-4px 3px 0 auto}
+ #language::picker-icon{display:none}
+ select::picker(select){
+  margin-block:5px;border-radius:14px;padding:5px;border:1px solid #dae3f0;
+  background:white;color:#243751;box-shadow:0 16px 38px #182e551a,0 2px 7px #1625440a;
+  min-width:min(166px,90vw);max-width:calc(100vw - 22px);max-height:min(344px,47dvh);
+  overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#cfdaeb transparent
+ }
+ select option{border-radius:9px;display:flex;padding:9px 12px;min-height:38px;font:400 14px/1.45 "Segoe UI","Microsoft YaHei UI",sans-serif;white-space:normal;overflow-wrap:anywhere;gap:10px;align-items:center}
+ select option:enabled:hover{background:#f2f5fb}
+ select option:checked{color:#244acc;background:#e7efff;font-weight:600}
+ select option::checkmark{order:2;margin-inline-start:auto;color:#315ce0}
+ select option:focus-visible{outline:2px solid #9fbafc;outline-offset:-2px}
+ select optgroup{font-size:12px;color:var(--secondary)}
+}
+.hermesDials,.cxOptions{flex:1;min-width:0}
+.dialButton,.composer .dialButton,.composer .dialButton:disabled,.bubble .dialButton{
+ background:#f3f6fb;border:1px solid #e7edf6;border-radius:16px;color:#273952;
+ font-size:13px;gap:6px;padding:0 10px;min-height:31px;height:31px;max-width:100%
+}
+.dialButton em{color:#5672a0;font-style:normal;white-space:nowrap;font-size:12px}
+.dialButton:disabled{cursor:default}
+.modelDial{position:fixed;z-index:1600;width:min(284px,calc(100vw - 20px));padding:12px;background:white;color:#1d3252;
+ border:1px solid #dce4f0;border-radius:19px;box-shadow:0 15px 40px #18305821,0 3px 10px #23426a09;overflow:auto;overscroll-behavior:contain;scrollbar-width:thin;scrollbar-color:#cdd9eb transparent}
+.dialHead{display:grid;grid-template-columns:32px 1fr 32px;align-items:center;color:#2954cc;text-align:center}
+.dialHead strong{font-weight:600;font-size:16px;line-height:1.35}
+.dialHead button{height:31px;min-height:31px;width:31px;color:#647799;border-radius:50%}
+.dialHead button[aria-pressed=true]{color:#2552ce;background:#e9f1ff}
+.modelDial button:hover:enabled{background:#f0f4fb;color:#1d3d81}
+.modelDial .dialLine,.dialBack{width:100%;min-height:28px;font-size:13px;color:#566883;padding:2px 7px;gap:5px}
+.dialLine span{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+.dialLine svg,.dialBack svg{transform:rotate(-90deg);flex:none}
+.dialBack{justify-content:flex-start;font-weight:600;margin-bottom:6px}
+.dialBack svg{transform:rotate(90deg)}
+.dialList{display:grid;gap:2px}
+.dialList button{width:100%;text-align:left;padding:8px 10px;justify-content:space-between;font-size:14px;overflow-wrap:anywhere;min-height:36px;border-radius:9px;line-height:1.4}
+.dialList button[aria-pressed=true]{background:#e8efff;color:#214bc7;font-weight:600}
+.dialList button svg{flex:none}
+.effortTrack{position:relative;margin:10px 2px 3px;height:29px;border-radius:18px;background:#e8edf5}
+.effortTrack:before{position:absolute;content:'';inset:0 auto 0 0;border-radius:18px;background:linear-gradient(98deg,#3674ef,#3e5ce7);width:calc(15px + (100% - 30px) * var(--portion))}
+.effortDots{display:flex;justify-content:space-between;position:absolute;inset:0 13px;align-items:center}
+.effortDots i{width:4px;height:4px;border-radius:50%;background:#9aaccc}
+.effortDots i.lit{background:#ffffffa3}
+.effortTrack input{appearance:none;position:relative;display:block;margin:0;width:100%;height:29px;min-height:0;padding:0;background:transparent;border:0;cursor:pointer;box-shadow:none;touch-action:pan-y;border-radius:24px}
+.effortTrack input:focus-visible{outline:2px solid #90aff8;outline-offset:3px}
+.effortTrack input::-webkit-slider-thumb{appearance:none;width:30px;height:30px;border-radius:50%;background:#fff;border:1px solid #dce5f4;box-shadow:0 2px 6px #16377835}
+.effortTrack input::-moz-range-thumb{width:28px;height:28px;border-radius:50%;background:white;border:1px solid #dce5f4;box-shadow:0 2px 6px #16377835}
+.speedNote{margin:10px 0 0;text-align:center;line-height:1.4;font-size:12px;color:#5a6f8f}

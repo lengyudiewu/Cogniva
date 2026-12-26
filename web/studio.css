@@ -283,3 +283,9 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .photoActions{grid-column:2}
  .photoActions button{font-size:13px;height:34px}
 }
+#roles{position:relative;max-height:clamp(216px,calc(92svh - 410px),440px);overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#b8c8e2 transparent}
+#roles details[open]>summary{position:sticky;top:0;background:#fbfcff;box-shadow:0 1px var(--line)}
+#roles .roleItem{scroll-margin-block:52px 8px}
+.navResult{display:flex;align-items:center;gap:6px;font-size:13px;color:#187452;white-space:normal}
+.navResult svg{flex:none}
+.reply .navResult:not(:first-child){margin-top:7px}

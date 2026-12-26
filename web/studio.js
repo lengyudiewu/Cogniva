@@ -171,6 +171,12 @@ async function setupView(which,role='main',expanded=false){
  </div></div></div>`,titles[which])
  const actions=$('.setup .actions')
  if(actions)actions.before($('#error'))
+ if(which==='roles'){
+  const details=$('#roles details')
+  if(details)details.addEventListener('toggle',()=>{
+   if(details.open&&details.isConnected&&!expanded)$('#roles').scrollTop=details.offsetTop-8
+  })
+ }
  if(which==='install')return progress()
  if(which==='profile'){renderPhoto('personal');renderPhoto('work')}
  if(which==='model'){
@@ -265,9 +271,10 @@ function editRole(){
 }
 async function rolesUpdated(updated){
  Object.assign(state,updated)
- const more=$('#roles details')?.open
+ const more=$('#roles details')?.open,offset=$('#roles')?.scrollTop
  await setupView('roles','main',true)
  if(more&&$('#roles details'))$('#roles details').open=true
+ if(offset&&$('#roles'))$('#roles').scrollTop=offset
 }
 function modelData(f){
  const data=Object.fromEntries(new FormData(f))
@@ -461,6 +468,7 @@ async function bind(k){
 async function showChannels(){await latest();return setupView('channels')}
 function assistantPage(){
  const page={
+   chat:[msg('ui.chats')],
    home:[msg('ui.home_overview'),msg('ui.agent_activity_services_and_weekly_usage'),msg('ui.how_do_i_see_agent_activity'),msg('ui.where_can_i_check_services')],
    server:[msg('ui.settings_server'),msg('ui.service_connectivity_and_status'),msg('ui.what_does_each_service_do'),msg('ui.how_do_i_test_connectivity')],
    settings:[msg('ui.settings_profile_and_assistant'),msg('ui.profile_time_zone_password_assistant_models_and'),msg('ui.explain_these_settings'),msg('ui.how_do_i_add_a_channel')],
@@ -494,7 +502,7 @@ function assistantPage(){
  }
  const actions=pageActions()
  const bubble=$('.bubble')
- const info=JSON.stringify({sections,overlay:bubble?position(bubble):null,actions})
+ const info=JSON.stringify({actions,overlay:bubble?position(bubble):null,sections})
  return {name,info,suggestions}
 }
 
@@ -503,7 +511,8 @@ let chatSeq=0
 let chatMode='',mainId='',floatId=''
 const hermesChoices=new Map()
 const hermesKey=()=>current||(floating?'float':persona())
-function assistantModels(){
+function assistantModels(){return `<div class="hermesDials">${assistantModelOptions()}</div>`}
+function assistantModelOptions(){
  const all=Object.entries(state.profileModels||{}),who=persona()
  const def=all.find(([,m])=>m[who])?.[0]||''
  const base=state.profileModels?.[def]?.id||cfg().model?.id||msg('ui.default_model')
@@ -519,10 +528,10 @@ function assistantModels(){
  const selected=models.some(([id])=>id===choice.model)?choice.model:''
  const caps=state.chatOptions?.[selected||def]||{}
  const select=(id,label,rows,value)=>`<select id="hermes${id}" aria-label="${esc(label)}" ${sending||rows.length<2?'disabled':''}>${rows.map(([v,k])=>`<option value="${esc(v)}" ${value===v?'selected':''}>${esc(k)}</option>`).join('')}</select>`
- return `<div class="hermesDials">
+ return `
  ${select('Model',msg('ui.hermes_model'),models,selected)}
  ${caps.efforts?.length?select('Effort',msg('ui.reasoning_effort'),[['',msg('ui.default_effort')],...caps.efforts.map(e=>[e,effortLabel[e]||e])],choice.effort):''}
- ${caps.tiers?.length?select('Speed',msg('ui.speed'),[['',msg('ui.default_speed')],['default',tierLabel.default],...caps.tiers.map(e=>[e,tierLabel[e]||e])],choice.speed):''}</div>`
+ ${caps.tiers?.length?select('Speed',msg('ui.speed'),[['',msg('ui.default_speed')],['default',tierLabel.default],...caps.tiers.map(e=>[e,tierLabel[e]||e])],choice.speed):''}`
 }
 function changeHermes(id){
  const choice={model:$('#hermesModel').value}
@@ -532,9 +541,13 @@ function changeHermes(id){
   const chat=current
   draftQueue=draftQueue.catch(()=>{}).then(()=>studio('chat-choice',{id:chat,...choice})).catch(error)
  }
- if(id==='hermesModel')$('.hermesDials').outerHTML=assistantModels()
+ if(id==='hermesModel'){
+  const box=$('.hermesDials'),button=box.querySelector('.dialButton')
+  box.innerHTML=assistantModelOptions()
+  if(button)box.append(button)
+ }
  paintDials($('.hermesDials'))
- $('#'+id)?.nextElementSibling?.focus()
+ if(!visibleDial)$('.hermesDials .dialButton')?.focus({preventScroll:true})
 }
 async function closeFloat(){
  if(!floating)return
@@ -543,7 +556,7 @@ async function closeFloat(){
  if($('#start'))$('#float')?.remove()
  else if($('#float'))$('#float').innerHTML=act('float',workPortrait(),'orb')
 }
-function resetChat(){modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);clearTimeout(typingTimer)}
+function resetChat(){openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);clearTimeout(typingTimer)}
 function chatPage(){
  if(!chatMode)chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
@@ -593,7 +606,7 @@ function more(b,id){
 function composer(){
  const waiting=!!current&&sending===current
  const turns=thread?.messages||[],text=waiting?'':thread?.chat?.draft||''
- let body=turns.map(t=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer)}</div></div>`).join('')
+ let body=turns.map((t,i)=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer,i)}</div></div>`).join('')
 
  if(waiting&&thread?.chat?.draft)body+=`<div class="mine">${esc(thread.chat.draft)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
  if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2>
@@ -603,7 +616,7 @@ function composer(){
 }
 function drawChat(){
  if(!$('#conversation'))return
- $('#conversation').innerHTML=composer();paintDials($('.hermesDials'))
+ closeDial();$('#conversation').innerHTML=composer();paintDials($('.hermesDials'))
  const h=$('.history');if(thread?.messages?.length)h.scrollTop=h.scrollHeight
 }
 async function openChat(){
@@ -648,16 +661,20 @@ async function jump(fresh=false,promote=false){
  $('.composer textarea')?.focus()
 }
 function pageActions(){
- return {services:msg('ui.show_services'),check:msg('ui.recheck_services'),team:'Agent',settings:msg('ui.settings'),server:msg('ui.settings_server'),model:msg('ui.show_model'),channels:msg('ui.show_channels')}
+ return {services:msg('ui.show_services'),check:msg('ui.recheck_services'),team:msg('ui.agent_management'),settings:msg('ui.settings'),server:msg('ui.settings_server'),model:msg('ui.show_model'),channels:msg('ui.show_channels')}
 }
-function assistantReply(text){
+const openedPages=new Map()
+function assistantReply(text,index){
+ if(persona()!=='workbench')return esc(text??'')
+ const opened=openedPages.get(current+':'+index)
  const actions=pageActions(),buttons=new Set()
  const answer=String(text??'').replace(/\[\[(cogniva|navigate):([a-z]+)\]\]/g,(tag,mode,key)=>{
-  if(mode==='navigate'&&Object.hasOwn(actions,key))return ''
+  if(mode==='navigate'&&opened===key)return ''
   if(!Object.hasOwn(actions,key))return tag
   buttons.add(key);return ''
  })
- return esc(answer.replace(/\n(?:[ \t]*\n){2,}/g,'\n\n').trim())+[...buttons].map(key=>act('pageAction',actions[key],'softBtn pageAction',key)).join('')
+ const status=opened?`<span role="status" class="navResult">${icon('check',15)}${esc(msg('ui.page_opened',{name:actions[opened]}))}</span>`:''
+ return esc(answer.replace(/\n(?:[ \t]*\n){2,}/g,'\n\n').trim())+[...buttons].map(key=>act('pageAction',actions[key],'softBtn pageAction',key)).join('')+status
 }
 function carryBubble(bubble){
  if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
@@ -674,7 +691,7 @@ async function showPanel(key){
   if(!active())return manage()
   await go(key)
   if(bubble)carryBubble(bubble)
-  return
+  return !!$('.setup')&&pendingStep===key
  }
  if(view!==dest){
   view=dest
@@ -684,11 +701,30 @@ async function showPanel(key){
  }else if(key==='check')await refresh()
  if(dest==='home'){
   const panel=$('.dashboard .health')
-  if(!panel)return
+  if(!panel)return false
   panel.scrollIntoView({block:'center',behavior:'smooth'})
   panel.tabIndex=-1;panel.focus({preventScroll:true})
   panel.animate([{outline:'3px solid #416cf9'},{outline:'3px solid transparent'}],{duration:2600})
  }
+ return view===dest&&!!$('#desk')
+}
+function mountBubble(){
+  if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
+  $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${act('new','＋','toggle')}${act('expand-chat','↗','toggle')}${act('min','×','toggle')}</div></div><div id="conversation"></div></div>`
+  for(const [i,t] of [msg('ui.new_chat_2'),msg('ui.open_in_chats'),msg('ui.collapse')].entries())$('.bubble').querySelectorAll('.toggle')[i].title=t
+}
+async function navigateReply(key,id){
+ if(!Object.hasOwn(pageActions(),key)||current!==id||persona()!=='workbench')return
+ const index=thread?.messages.length-1
+ if(!(index>=0))return
+ const fromChat=!floating&&view==='chat'
+ if(!await showPanel(key)||current!==id)return
+ openedPages.set(id+':'+index,key)
+ if(fromChat){
+  mainId=floatId=current;floating=true;archive=false
+  mountBubble()
+ }
+ if(floating)drawChat()
 }
 async function chatAction(k,id,b){
  if(k==='pageAction')return showPanel(id)
@@ -696,8 +732,7 @@ async function chatAction(k,id,b){
  if(k==='float'){
   await draftQueue.catch(()=>{})
   mainId=current;current=floatId;thread=null;floating=true;archive=false
-  $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${act('new','＋','toggle')}${act('expand-chat','↗','toggle')}${act('min','×','toggle')}</div></div><div id="conversation"></div></div>`
-  for(const [i,t] of [msg('ui.new_chat_2'),msg('ui.open_in_chats'),msg('ui.collapse')].entries())$('.bubble').querySelectorAll('.toggle')[i].title=t
+  mountBubble()
   await openChat();$('.composer textarea')?.focus();return
  }
  if(k==='min')return closeFloat()
@@ -775,8 +810,8 @@ async function runX(b){
   const text=msg('ui.cogniva_connected_this_is_a_test_notification')
   if(await askConfirm(msg('ui.send_to')+platforms[$('#notify').value]+(locale==='zh-CN'?'？':'?'),text,msg('ui.send'))){
    $('#sendResult').hidden=true;b.dataset.pending='1';b.textContent=msg('ui.working_2');$('#notify').disabled=true
-   try{await studio('deliver',{text});$('#wxTip').hidden=true;$('#sendResult').hidden=false;$('#sendResult').textContent=msg('ui.sent_to',{channel:platforms[cfg().notify]});b.textContent=msg('ui.test_again')}
-   catch(e){$('#wxTip').hidden=cfg().notify!=='weixin';b.textContent=msg('ui.preview_and_send_a_test');$('#testSend').append($('#error'));throw e}
+   try{await studio('deliver',{text});$('#wxTip').hidden=true;$('#sendResult').hidden=false;$('#sendResult').textContent=msg(cfg().notify==='weixin'?'ui.wx_accepted':'ui.sent_to',{channel:platforms[cfg().notify]});b.textContent=msg('ui.test_again')}
+   catch(e){$('#wxTip').hidden=true;b.textContent=msg('ui.preview_and_send_a_test');$('#testSend').append($('#error'));throw e}
    finally{delete b.dataset.pending;if($('#notify'))$('#notify').disabled=false}
   }
   return
@@ -946,7 +981,7 @@ root.addEventListener('submit',e=>{
    await studio('chat-'+k,{id:f.dataset.id,value:data.title,name:data.title});f.remove();return openChat()
   }
   if(k==='say'&&data.question.trim()&&!sending){
-   const model=$('#hermesModel')?.value||'',effort=$('#hermesEffort')?.value||'',speed=$('#hermesSpeed')?.value||'',context=floating?assistantPage():null
+   const model=$('#hermesModel')?.value||'',effort=$('#hermesEffort')?.value||'',speed=$('#hermesSpeed')?.value||'',context=persona()==='workbench'?assistantPage():null
    await draft();const id=current
    sending=id
    const previous=thread
@@ -955,11 +990,11 @@ root.addEventListener('submit',e=>{
    let reply
    try{reply=await studio('chat-say',{id,persona:persona(),model,effort,speed,value:data.question,page:context?msg('ui.page_title_use_as_shown')+context.name+'。'+context.info:''})}
    catch(ex){if(current===id){thread=previous;await openChat();if($('.composer textarea'))$('.composer textarea').value=data.question}throw ex}
-   finally{sending='';if($('.composer button'))$('.composer button').disabled=false}
+   finally{sending='';if($('.composer button[type=submit]'))$('.composer button[type=submit]').disabled=false}
    if(current===id&&$('#conversation')){
     await openChat()
     const target=context&&reply?.answer?.trim().match(/\[\[navigate:([a-z]+)\]\]$/)?.[1]
-    if(floating&&target&&current===id&&Object.hasOwn(pageActions(),target))await showPanel(target)
+    if(target)await navigateReply(target,id)
    }
   }
  })

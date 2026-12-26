@@ -273,6 +273,7 @@ def send_original(cfg):
             account=vault(key,role="runner")
             cmd=([sys.executable,"-B","/bundle/weixin_send.py"] if key=="weixin" else
                  [cli,"send","--to",key+":"+account["user"],"--file","-","--json"])
+            if key=="weixin" and pending.get("test"):cmd.append("--test")
             result=subprocess.run(cmd,
                 env=runtime_env,input=pending["body"].encode(),stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,user=user,group=user,extra_groups=[],timeout=40,cwd="/opt/hermes")
