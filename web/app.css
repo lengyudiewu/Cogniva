@@ -165,3 +165,5 @@ input.secretField{-webkit-text-security:disc}
 }
 @media(max-width:360px){.art .brand span{display:none}}
 @media(prefers-reduced-motion:reduce){.atmosphere *,.reflection *{animation:none}.trail,.wave,.spark,.glint{display:none}.sun{opacity:.35}}
+
+#reconnect{position:fixed;top:16px;left:50%;transform:translateX(-50%);background:#fff8e8;color:#815018;border:1px solid #f4dfb7;box-shadow:0 4px 20px #25386112;padding:9px 15px;border-radius:12px;font-size:14px;z-index:2300;max-width:92vw;width:max-content;pointer-events:none}

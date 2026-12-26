@@ -25,6 +25,7 @@ COOKIE = "cogniva_" + os.environ.get("INSTANCE", "local")
 ORIGIN = os.environ.get("PUBLIC_ORIGIN", "").rstrip("/")
 ZONES = sorted(available_timezones() - {"localtime","Factory"})
 TTL = 12 * 3600
+IDLE_MINUTES = (5,15,30,60,120,240,720)
 ASSETS = {"/cogniva.svg":("cogniva.svg","image/svg+xml"),
           "/favicon.ico":("favicon.ico","image/x-icon"),
           "/openai.svg":("openai.svg","image/svg+xml"),
@@ -57,6 +58,13 @@ def connect():
 def encode(password, salt):
     return hashlib.scrypt(password.encode(),salt=salt,n=32768,r=8,p=3,maxmem=64*1024**2)
 
+def session_schema(db):
+    if "idle_minutes" not in {r["name"] for r in db.execute("PRAGMA table_info(owner)")}:
+        db.execute("ALTER TABLE owner ADD COLUMN idle_minutes INTEGER NOT NULL DEFAULT 30")
+    if "idle_until" not in {r["name"] for r in db.execute("PRAGMA table_info(sessions)")}:
+        db.execute("ALTER TABLE sessions ADD COLUMN idle_until INTEGER NOT NULL DEFAULT 0")
+        db.execute("UPDATE sessions SET idle_until=?",(int(time.time())+1800,))
+
 def initialize(secret):
     STATE.mkdir(mode=0o700, parents=True, exist_ok=True)
     with connect() as db:
@@ -69,6 +77,7 @@ def initialize(secret):
         CREATE TABLE IF NOT EXISTS sessions(
           key TEXT PRIMARY KEY, expires INTEGER NOT NULL);
         """)
+        session_schema(db)
         studio.dbinit(db)
         desktop.init(db)
         cloud.delivery_schema(db)
@@ -141,13 +150,15 @@ def login(db,form,now):
 
 def new_session(db,now):
     sid=secrets.token_urlsafe(32)
-    db.execute("DELETE FROM sessions WHERE expires<=?",(now,))
-    db.execute("INSERT INTO sessions VALUES (?,?)",(digest(sid),now+TTL))
+    db.execute("DELETE FROM sessions WHERE expires<=? OR idle_until<=?",(now,now))
+    db.execute("INSERT INTO sessions SELECT ?,?,?+idle_minutes*60 FROM owner",(digest(sid),now+TTL,now))
     return {"ok":True},[cookie(sid)]
 
 def current(db,sid):
-    row=db.execute("SELECT zone,step,collapsed,started FROM owner WHERE EXISTS "
-                   "(SELECT 1 FROM sessions WHERE key=? AND expires>?)",(sid,time.time())).fetchone()
+    now=int(time.time())
+    row=db.execute("""SELECT zone,step,collapsed,started,idle_minutes,min(expires,idle_until)-? AS remaining
+                   FROM owner JOIN sessions ON sessions.key=? WHERE expires>? AND idle_until>?""",
+                   (now,sid,now,now)).fetchone()
     if not row:
         raise Failure(401,"api.login_required")
     return dict(row)
@@ -192,6 +203,20 @@ def api(env,path):
             db.execute("DELETE FROM sessions WHERE key=?",(sid,))
             return {},[cookie("")]
         row=current(db,sid)
+        if path=="/api/session" and not change:
+            return {"remaining":row["remaining"],"idle_minutes":row["idle_minutes"]},[]
+        if change and path in ("/api/activity","/api/idle"):
+            db.execute("BEGIN IMMEDIATE")
+            row=current(db,sid)
+            now=int(time.time())
+            if path=="/api/idle":
+                if not row["started"] or form.get("minutes") not in {str(m) for m in IDLE_MINUTES}:
+                    raise Failure(400,"api.idle_invalid")
+                minutes=int(form["minutes"])
+                db.execute("UPDATE owner SET idle_minutes=?",(minutes,))
+                db.execute("UPDATE sessions SET idle_until=min(idle_until,?)",(now+minutes*60,))
+            db.execute("UPDATE sessions SET idle_until=?+(SELECT idle_minutes*60 FROM owner) WHERE key=?",(now,sid))
+            return current(db,sid),[]
         if not row["started"]:
             if not change and path=="/api/state":
                 return {"mustChangePassword":True},[]
@@ -362,6 +387,7 @@ if __name__=="__main__":
         print(json.dumps(checks()))
     elif action=="serve":
         from waitress import serve
+        with connect() as db:session_schema(db)
         if cloud.allowed():cloud.watch_results(connect)
         serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=4000000,
               max_request_header_size=16384,expose_tracebacks=False)

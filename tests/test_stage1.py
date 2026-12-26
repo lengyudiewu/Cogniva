@@ -91,6 +91,38 @@ class AccountTests(unittest.TestCase):
     def login(self,password=None,status=200):
         self.call("login",dict(username="admin",password=password or self.password),status)
 
+    def test_session_schema_upgrade(self):
+        self.login()
+        with app.connect() as db:
+            db.execute("ALTER TABLE sessions DROP COLUMN idle_until")
+            db.execute("ALTER TABLE owner DROP COLUMN idle_minutes")
+            app.session_schema(db)
+            app.session_schema(db)
+        self.assertEqual(self.call("session")["idle_minutes"],30)
+
+    def test_idle_timeout_tracks_activity_only(self):
+        with patch.object(app.time,"time",return_value=100000) as clock:
+            self.login()
+            self.assertEqual(self.call("session")["remaining"],1800)
+            for bad in ["0","7","-1","999999"]:
+                self.call("idle",{"minutes":bad},400)
+            self.call("idle",{"minutes":"5"})
+            clock.return_value+=290
+            self.assertEqual(self.call("state")["remaining"],10)
+            self.assertEqual(self.call("session")["remaining"],10)
+            self.assertEqual(self.call("activity",{})["remaining"],300)
+            clock.return_value+=300
+            self.call("activity",{},401)
+            self.call("state",status=401)
+            self.call("session",status=401)
+            self.login()
+            self.assertEqual(self.call("session")["idle_minutes"],5)
+            self.call("idle",{"minutes":"720"})
+            clock.return_value+=app.TTL-10
+            self.assertEqual(self.call("activity",{})["remaining"],10)
+            clock.return_value+=10
+            self.call("session",status=401)
+
     def test_requires_login_and_origin(self):
         self.call("state",status=401)
         self.call("checks",status=401)

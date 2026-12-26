@@ -33,17 +33,104 @@ translations.push(()=>{names={web:msg('ui.cogniva_web'),database:msg('ui.workspa
 let favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}
 translations.push(()=>{favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}})
 let state,view='home',generation=0,zoneQueue=Promise.resolve()
+let expiryTimer,activityTimer,lastActivity=0,sessionEpoch=0,reconnectTimer
+function clearReconnect(){
+ clearTimeout(reconnectTimer);reconnectTimer=null
+ $('#reconnect')?.remove()
+}
+function reconnect(){
+ if(!state||reconnectTimer)return
+ if(!$('#reconnect')){
+  const note=document.createElement('div')
+  note.id='reconnect';note.setAttribute('role','status');note.textContent=msg('ui.reconnecting')
+  document.body.append(note)
+ }
+ reconnectTimer=setTimeout(recover,5000)
+}
+async function recover(){
+ if(!state||!$('#reconnect'))return
+ clearTimeout(reconnectTimer)
+ try{
+  await api('session')
+  clearReconnect()
+  if($('#health'))await refresh()
+  else if($('#installStatus'))await progress()
+  else if($('#services'))await check()
+  else if($('.channelList'))await pollChannels()
+  else if($('#conversation')&&!$('.composer')&&!archive)await openChat()
+ }catch(e){if(state){if(e.reconnecting){reconnectTimer=null;reconnect()}else error(e)}}
+}
+window.addEventListener('online',recover)
+window.addEventListener('offline',reconnect)
+function scheduleExpiry(info){
+ if(!info?.remaining)return
+ if(state)state.idle_minutes=info.idle_minutes
+ clearTimeout(expiryTimer)
+ expiryTimer=setTimeout(checkExpiry,info.remaining*1000+100)
+}
+async function checkExpiry(){
+ if(!state)return
+ try{await api('session')}catch{if(state)reconnect()}
+}
+function activity(event){
+ if(!state||!event.isTrusted||document.hidden||activityTimer||!navigator.onLine)return
+ const send=()=>{
+  activityTimer=null
+  if(!state)return
+  lastActivity=Date.now()
+  api('activity',{}).catch(()=>{})
+ }
+ if(Date.now()-lastActivity>=15000)send()
+ else activityTimer=setTimeout(send,15000-(Date.now()-lastActivity))
+}
+for(const type of ['pointerdown','keydown','wheel','touchmove','input'])document.addEventListener(type,activity,{capture:true,passive:true})
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state)checkExpiry()})
+function idlePicker(){
+ const options=[5,15,30,60,120,240,720].map(n=>`<option value="${n}" ${n===state.idle_minutes?'selected':''}>${n<60?n:n/60} ${msg(n<60?'ui.minutes':n===60?'ui.hour':'ui.hours')}</option>`)
+ return `<label for="idleMinutes">${msg('ui.idle_logout')}</label><select id="idleMinutes">${options.join('')}</select>`
+}
 async function api(name,payload){
- let res
- try{res=await fetch('/api/'+name,payload?{method:'POST',headers:{'Accept-Language':locale,'Content-Type':'application/json','X-Cogniva':'1'},body:JSON.stringify(payload)}:{headers:{"Accept-Language":locale}})}catch{throw Error(msg('ui.cannot_reach_your_workspace_check_the_connection'))}
- const data=await res.json()
+ const epoch=sessionEpoch
+ const read=!payload||['studio/status','studio/chat-list','studio/chat-read','codex/status','members/state'].includes(name)
+ const options=payload?{method:'POST',headers:{'Accept-Language':locale,'Content-Type':'application/json','X-Cogniva':'1'},body:JSON.stringify(payload)}:{headers:{'Accept-Language':locale}}
+ let res,data
+ for(let attempt=0;attempt<2;attempt++){
+  try{
+   res=await fetch('/api/'+name,read||name==='activity'?{...options,signal:AbortSignal.timeout(20000)}:options)
+   if(res.status===401&&name!=='login')break
+   data=await res.json()
+   if(res.status!==502&&res.status!==504)break
+  }catch{}
+  if(epoch!==sessionEpoch)throw Error(msg('api.login_required'))
+  if(read&&!attempt){
+   await new Promise(resolve=>setTimeout(resolve,800))
+   if(epoch!==sessionEpoch)throw Error(msg('api.login_required'))
+   continue
+  }
+  reconnect()
+  const failure=Error(msg('ui.cannot_reach_your_workspace_check_the_connection'))
+  failure.reconnecting=read&&!!state
+  throw failure
+ }
+ if(epoch!==sessionEpoch)throw Error(msg('api.login_required'))
+ if(res.status===401&&name!=='login'){
+  const expired=!!state
+  if(expired){
+   for(const dialog of document.querySelectorAll('dialog[open]'))dialog.close()
+   login()
+   error(Error(msg('api.login_required')))
+  }else if(!$('#auth'))login()
+  if(name==='state')return null
+  throw Error(msg('api.login_required'))
+ }
+ if(res.ok&&['state','session','activity','idle'].includes(name))scheduleExpiry(data)
  if(!res.ok){
-  if(res.status===401&&name!=='login'){login();if(name==='state')return null}
   throw Error(data.error||msg('ui.action_failed_try_again'))
  }
  return data
 }
 function error(e){
+ if(e.reconnecting)return
  const bar=$('#error')
  if(bar){bar.classList.remove('success');bar.textContent=e instanceof TypeError?msg('ui.something_went_wrong_refresh_the_page'):e.message;bar.hidden=false;bar.scrollIntoView({block:'nearest'})}
 }
@@ -87,6 +174,7 @@ function frame(content,title,step,scenic=true){
 }
 const pwd=(title,id,ac)=>`<label for="${id}">${title}</label><div class="pwd"><input id="${id}" name="${id}" type="password" autocomplete="${ac}" maxlength="256" required><button type="button" data-act="show" title="${msg('ui.show_password')}" aria-label="${msg('ui.show_password')}">${icon('eye')}</button></div>`
 function login(){
+ clearReconnect();sessionEpoch++;clearTimeout(expiryTimer);clearTimeout(activityTimer);activityTimer=null;lastActivity=0
  view='home';state=null;resetChat()
  frame(`<p class="lead">${msg('ui.your_private_ai_workspace')}</p>
  <form id="auth" method="post" autocomplete="on"><label for="username">${msg('ui.username')}</label><input id="username" name="username" autocomplete="username" required value="admin">
@@ -288,7 +376,7 @@ function overview(){
 function settings(){
  return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs"><button data-act="settings" aria-pressed="${view==='settings'}">${msg('ui.profile_assistant')}</button><button data-act="server" aria-pressed="${view==='server'}">${msg('ui.server')}</button></div>`+
  (view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
- `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
+ `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
  ${studioSettings()}`)
 }
 function workspace(){
@@ -304,7 +392,7 @@ function workspace(){
 async function load(){
  state=await api('state')
  if(!state)return
- if(state.mustChangePassword)return firstPassword()
+ if(state.mustChangePassword){checkExpiry();return firstPassword()}
  const request=location.pathname.match(/^\/dot-connect\/([\w-]{12,128})\/?$/)
  if(request)return pairPage(request[1])
  if(state.assistant.active)names.assistant=msg('ui.server_assistant');else delete names.assistant
@@ -342,6 +430,12 @@ root.onsubmit=e=>{
  })
 }
 root.onchange=e=>{
+ if(e.target.id==='idleMinutes'){
+  const field=e.target,old=state.idle_minutes
+  field.disabled=true
+  api('idle',{minutes:field.value}).catch(e=>{field.value=old;error(e)}).finally(()=>field.disabled=false)
+  return
+ }
  if(e.target.id!=='zone')return
  const zone=e.target.value,active=state;clock()
  if($('#siteSetup'))return
