@@ -11,7 +11,7 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/v0.3.0-preview.6/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/v0.3.0-preview.7/install.sh | sudo bash
 ```
 
 安装过程显示进度和耗时。Caddy 使用 Let’s Encrypt 的短期证书提供 IP 访问并自动续签。完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
@@ -34,7 +34,7 @@ For Dots or Grok Bot, open the authorization link in your signed-in browser. Che
 
 ## Hermes
 
-个人助手负责消息通道，工作台助手负责网页浮窗。两者使用独立的 Hermes 配置目录和会话，共享同一工作空间的模型资源。可以分别设置默认模型，或在对话里单独选择。思考强度和速度按模型能力显示。
+个人助手负责消息通道，工作台助手负责网页浮窗。可以分别设置名称和头像。不绑定消息通道也可以直接使用网页对话。两者使用独立的 Hermes 配置目录和会话，共享同一工作空间的模型资源。可以分别设置默认模型，或在对话里单独选择。思考强度和速度按模型能力显示。
 
 The personal assistant handles messaging channels. The floating assistant uses a separate Hermes profile. They share configured model resources. Set independent defaults or change models in a conversation. Reasoning and speed controls depend on the selected model.
 
@@ -49,7 +49,7 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 至 preview.5 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / A preview.2 through preview.5 installation requires confirmation before the installer updates unmodified code and restarts services.
+- 检测到 preview.2 至 preview.6 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / A preview.2 through preview.6 installation requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`
@@ -81,7 +81,7 @@ Build a code-only patch from two unpacked releases. Verify its provenance and ch
 
 ## 下载与构建 · Downloads
 
-安装器复用相同版本镜像，并行拉取缺少的镜像。索引模型分段下载，重试时复用已下载内容。下载源不支持分段时改用整包。文件通过 SHA-256 校验才会启用。
+安装器复用相同版本镜像，并行拉取缺少的镜像。首次部署会在各项依赖就绪后分别启动服务，完成前仍会检查全部基础服务。Paperclip 构建提速仅影响没有镜像的安装，升级会复用相同版本的本地镜像。索引模型分段下载，重试时复用已下载内容。下载源不支持分段时改用整包。文件通过 SHA-256 校验才会启用。
 
 维护者可在 Linux AMD64 构建机运行 `python3 -IB ops/prebuild.py "$TAG" ./assets`。将生成的 `prebuilt.json` 放入待打包的 `paperclip/`，对应的 `paperclip-linux-amd64.tar.gz` 放在同一发布标签的附件中，或放入安装目录的 `offline/`。请先完成再分发许可和依赖检查。没有预构建清单时从锁定版本构建。预构建只包含程序镜像，不导出运行容器或数据卷。
 

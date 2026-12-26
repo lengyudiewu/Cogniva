@@ -8,7 +8,7 @@ def digest(path):
 def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
     version=(root/".release").read_text("ascii").split()[0]
-    if version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5"):
+    if version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6"):
         raise SystemExit("Unsupported release")
     updates=updates[version]
     backup=root/".local"/(version.split("-")[1]+"-original")

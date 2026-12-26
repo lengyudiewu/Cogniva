@@ -444,7 +444,10 @@ def handle(db,row,action,d):
         name=d.get("name","").strip()
         ensure(0<len(name)<=28,"api.assistant_name")
         avatar=d.get("avatar","")
-        ensure(not avatar or (len(avatar)<240000 and re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+",avatar)),"api.avatar_size")
+        work_avatar=d.get("workAvatar",cfg.get("workAvatar",""))
+        for src in (avatar,work_avatar):
+            ensure(not src or (len(src)<240000 and re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+",src)),"api.avatar_size")
+        cfg["workAvatar"]=work_avatar
         cfg["workName"]=d.get("workName",cfg.get("workName","")).strip()[:28]
         cfg["profile"]=dict(name=name,avatar=avatar,call=d.get("call","")[:50],style=d.get("style","")[:1600])
         activate(db,cfg)

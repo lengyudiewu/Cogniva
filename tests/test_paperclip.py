@@ -56,7 +56,14 @@ class PackagingTests(unittest.TestCase):
         self.assertEqual(self.docker.call_count,1)
 
     def test_build_source_only(self):
-        self.docker.side_effect = [None, None, RELEASE]
+        self.docker.side_effect = [None, "", RELEASE, RELEASE]
+        install.paperclip_image(IMAGE)
+        self.docker.assert_any_call("docker","build","-t",IMAGE,"--output",
+            "type=image,compression=zstd,compression-level=1",str(self.root/"paperclip"),
+            capture=True,optional=True)
+
+    def test_missing_fast_export_falls_back(self):
+        self.docker.side_effect = [None, "", None, None, RELEASE]
         install.paperclip_image(IMAGE)
         self.docker.assert_any_call("docker","build","-t",IMAGE,str(self.root/"paperclip"))
 

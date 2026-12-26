@@ -175,19 +175,32 @@ function choose(){
  <div class="row actions"><button class="link" data-x="skip">${msg('ui.skip_for_now')}</button><button data-x="install" class="primary">${msg('ui.enable_hermes')} ${icon('arrow',16)}</button></div>`,msg('ui.set_up_your_workspace'),1)
  clock()
 }
+const channelFailed=mode=>['failed','disconnected','error','stopped'].includes(mode)
 function serviceRows(data={}){
- return Object.entries(names).map(([key,title])=>{
+ const rows={...names}
+ if(cfg().active){
+  rows.assistant=msg('ui.server_assistant')
+  for(const k of Object.keys(cfg().channels||{}))rows['channel.'+k]=platforms[k]||esc(k)
+ }else delete rows.assistant
+ return Object.entries(rows).map(([key,title])=>{
  const ok=data[key]
  return `<div class="service"><span>${title}</span><span class="state ${ok===false?'bad':ok?'good':''}">${ok===false?msg('ui.unavailable'):ok?msg('ui.ready'):msg('ui.checking')}</span></div>`
  }).join('')
 }
-async function check(){
+async function check(refreshing=false){
  const seq=++generation
  if($('#finish'))$('#finish').disabled=true
- $('#services').innerHTML=serviceRows();$('#checkText').textContent=msg('ui.checking_services')
+ if(!refreshing){$('#services').innerHTML=serviceRows();$('#checkText').textContent=msg('ui.checking_services')}
  const result=await api('checks')
  if(seq!==generation||!result)return
- $('#services').innerHTML=serviceRows(result)
+ const pending=result.assistant===false
+ const s=pending?await studio('status'):null
+ if(seq!==generation||!$('#services'))return
+ const channels=Object.keys(cfg().channels||{})
+ const display={...result}
+ if(pending)display.assistant=s.online?true:s.failed?false:null
+ for(const k of channels)display['channel.'+k]=!pending||s.live?.[k]==='connected'?true:channelFailed(s.live?.[k])?false:null
+ $('#services').innerHTML=serviceRows(display)
  let device,request
  if($('#finish')){
   const validZone=state.zones.includes(state.zone)
@@ -217,12 +230,12 @@ async function check(){
  const passed=Object.values(result).every(Boolean)
  $('#checkText').textContent=passed?'':msg('ui.some_services_are_not_ready_retry_later')
  if($('#finish'))$('#finish').disabled=!passed
- if(result.assistant===false){
-  const s=await studio('status')
-  if(seq!==generation)return
-  const channels=Object.keys(cfg().channels||{}).filter(k=>s.live?.[k]!=='connected').map(k=>platforms[k])
-  $('#checkText').textContent=s.failed?s.stage:s.online?msg('ui.waiting_for')+channels.join('、')+msg('ui.to_connect_go_back_to_check_access'):msg('ui.starting_the_assistant_status_will_refresh_automatically')
-  if(!s.failed)tick(check,3500)
+ if(pending){
+  const waiting=channels.filter(k=>s.live?.[k]!=='connected').map(k=>platforms[k]||k)
+  const failed=channels.filter(k=>display['channel.'+k]===false).map(k=>platforms[k]||k)
+  $('#checkText').textContent=s.failed?s.stage:failed.length?failed.join('、')+msg('ui.reconnect_or_check_settings'):!s.online?msg('ui.starting_the_assistant_status_will_refresh_automatically'):
+   waiting.length?msg('ui.waiting_for')+waiting.join('、')+msg('ui.to_connect_go_back_to_check_access'):msg('ui.checking_services')
+  if(!s.failed&&!failed.length)tick(()=>check(true),s.online&&!waiting.length?100:1200)
  }
 }
 function verify(){
@@ -269,7 +282,7 @@ async function load(){
  if(state.mustChangePassword)return firstPassword()
  const request=location.pathname.match(/^\/dot-connect\/([\w-]{12,128})\/?$/)
  if(request)return pairPage(request[1])
- if(state.assistant.active)names.assistant=msg('ui.assistant_channels');else delete names.assistant
+ if(state.assistant.active)names.assistant=msg('ui.server_assistant');else delete names.assistant
  if(['install','profile','model','roles','channels'].includes(state.step))return setupView(state.step)
  if(state.step==='choose')return choose()
  if(state.step==='check')return enrollment()

@@ -34,6 +34,13 @@ def run(*args, stdin="", capture=False, optional=False):
     process = subprocess.run(args, cwd=ROOT, input=stdin, text=True, encoding="utf-8", errors="replace",
                              stdout=subprocess.PIPE if capture else None,
                              stderr=subprocess.PIPE if capture else None)
+    if process.returncode and optional and "--output" in args and "build" in args:
+        # Only retry using the standard exporter for an incompatible exporter.
+        # Do not repeat dependency downloads after network or installation errors.
+        detail=(process.stderr or "")[-3500:]
+        print(detail, file=sys.stderr, flush=True)
+        if not re.search(r"zstd|compression|exporter|unknown flag: --output",detail,re.I):
+            raise RuntimeError("Paperclip 构建失败，请检查构建日志")
     if process.returncode and not optional:
         raise RuntimeError(f"命令未完成（退出码 {process.returncode}），请检查上一步提示。")
     return process.stdout if process.returncode==0 else None
@@ -141,7 +148,7 @@ def ready(wait):
             return
         if time.monotonic()>=deadline:
             raise RuntimeError("基础服务尚未就绪。稍后运行 python3 install.py status 再检查。")
-        time.sleep(2)
+        time.sleep(.6)
 
 def paperclip_image(image, update=lambda *args:None, workers=4):
     # This tag belongs to the local build. Never resolve it via a public registry.
@@ -185,7 +192,13 @@ def paperclip_image(image, update=lambda *args:None, workers=4):
             run("docker","load","-i",str(archive))
         else:
             log("从锁定版本的 npm 依赖构建 Paperclip")
-            run("docker","build","-t",image,str(ROOT/"paperclip"))
+            build=("docker","build","-t",image)
+            context=str(ROOT/"paperclip")
+            output=run(*build,"--output","type=image,compression=zstd,compression-level=1",context,
+                       capture=True,optional=True)
+            if output is None or not version():
+                log("快速构建未生成本机镜像，复用缓存并使用默认导出")
+                run(*build,context)
         current=version()
     if not current or current.strip()!=release:
         raise RuntimeError("Paperclip 本地镜像与发行版本不符，请核对镜像标签。")
@@ -245,7 +258,7 @@ def limits():
         ram=os.sysconf("SC_PAGE_SIZE")*os.sysconf("SC_PHYS_PAGES")
     except (ValueError,AttributeError,OSError):
         ram=8<<30
-    return (2,2) if cores<2 or ram<3<<30 else (3,4)
+    return (2,4) if cores<2 else (3,6) if ram<3<<30 else (4,6)
 
 class Downloads:
     def __init__(self,count):
@@ -276,36 +289,53 @@ class Downloads:
         self.report(name,"OK",1)
         log(f"{name} 就绪")
 
-def prepare_services(images):
+def prepare_services(images, fresh):
     parallel,workers=limits()
     downloads=Downloads(len(images)+1)
     private_dir(ROOT/".local")
-    # Let the longest cold start overlap independent downloads. Only the main
+    # Launch each group once its images are available. Only the main
     # thread touches Compose, volumes and initial credentials.
     with concurrent.futures.ThreadPoolExecutor(max_workers=parallel) as pool, \
             concurrent.futures.ThreadPoolExecutor(max_workers=1) as index_pool:
         index=index_pool.submit(downloads.acquire,None,workers)
-        priority=("python:","cogniva/paperclip:","ghcr.io/openbao/")
-        order=sorted(images,key=lambda s:next((i for i,p in enumerate(priority) if s.startswith(p)),3))
+        priority=("python:","cogniva/paperclip:","ghcr.io/openbao/","nousresearch/","ghcr.io/volcengine/")
+        order=sorted(images,key=lambda s:next((i for i,p in enumerate(priority) if s.startswith(p)),len(priority)))
         jobs={image:pool.submit(downloads.acquire,image,workers) for image in order}
         def wait_for(prefix):
             for image,future in jobs.items():
                 if image.startswith(prefix):future.result()
-        if (ROOT/".local"/project/"installed").exists():
+        if not fresh:
             for future in jobs.values():future.result()
             index.result()
         wait_for("python:")
         log("3/6　准备私人空间、数据库和首次登录文件")
         password,_=credentials()
         dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
-        wait_for("cogniva/paperclip:")
-        wait_for("ghcr.io/openbao/")
-        log("4/6　启动协作与凭证服务，检查解封状态")
-        dc("up","-d","openbao","paperclip")
-        dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","vault")
-        dc("run","--rm","--no-deps","-T","prepare","python","ops/locker.py")
+        log("4/6　并行启动协作、知识与凭证服务")
+        # Start heavy services as soon as their own assets are verified.
+        # Compose calls stay serialized. Never expose the HTTPS listener here.
+        groups={"paperclip":("cogniva/paperclip:",),"openbao":("ghcr.io/openbao/",),
+                "indexer":("ghcr.io/ggml-org/",),"openviking":("ghcr.io/volcengine/",)}
+        if fresh:
+            groups.update(web=("python:",),assistant=("nousresearch/",))
+        required={name:[f for img,f in jobs.items() if img.startswith(prefix)] for name,prefix in groups.items()}
+        if not all(required.values()):raise RuntimeError("缺少服务镜像")
+        required["indexer"].append(index)
+        required["openviking"]+=required["indexer"]
+        log("5/6　准备工作空间和本地成员接口")
+        while required:
+            ready_now=[name for name,deps in required.items() if all(f.done() for f in deps)]
+            if not ready_now:
+                concurrent.futures.wait([f for deps in required.values() for f in deps if not f.done()],
+                                        return_when=concurrent.futures.FIRST_COMPLETED)
+                continue
+            for name in ready_now:
+                for future in required.pop(name):future.result()
+            dc("up","-d",*ready_now)
         for future in jobs.values():future.result()
-        index.result()
+        dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","bootstrap" if fresh else "vault")
+        if not fresh:
+            dc("up","-d","assistant","web")
 
 def install():
     marker=ROOT/".local"/project/"installed"
@@ -319,15 +349,16 @@ def install():
             raise RuntimeError("已有安装缺少数据卷，请先核对备份　"+", ".join(missing))
     log("2/6　核对基础镜像。已下载的版本会复用")
     images=sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines()))
-    prepare_services(images)
+    fresh=not marker.exists() and not (ROOT/".local"/project/"首次登录.txt").exists() and not instance.exists()
+    if os.environ.get("SITE_DOMAIN") and (ROOT/".release").is_file():
+        images=sorted(set(images)|set(run("docker","compose","-p",project,"-f","compose.yaml","-f","edge.yaml","config","--images",capture=True).splitlines()))
+    prepare_services(images,fresh)
     progress("启动 / Starting",75)
-    log("5/6　启动成员协作、知识库和网页")
-    dc("up","-d","indexer","openviking","assistant","web")
     log("6/6　等待基础服务通过实际检查")
     ready(180)
-    progress("Paperclip · 初始化 / Setup",97)
-    log("初始化 Paperclip 工作空间及本地成员接口")
-    dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
+    if not fresh:
+        progress("Paperclip · 初始化 / Setup",97)
+        dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
     marker.write_text("2\n",encoding="ascii")
     if not instance.exists():
         with instance.open("x",encoding="utf8") as f:
@@ -356,8 +387,7 @@ def main():
         return login_info()
     if run("docker","info","--format","{{.OSType}}",capture=True).strip()!="linux":
         raise RuntimeError("需要 Docker Linux 容器。")
-    run("docker","compose","version")
-    dc("--profile","setup","config","-q")
+    if action!="install":dc("--profile","setup","config","-q")
     # Refuse an unrelated stack even when it happens to use the same project name.
     paths=run("docker","ps","-a","--filter","label=com.docker.compose.project="+project,
               "--format",'{{.Label "com.docker.compose.project.working_dir"}}',capture=True)

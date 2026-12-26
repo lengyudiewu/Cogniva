@@ -25,7 +25,7 @@ services:
       - archive:/archive
     command: ["python", "ops/prepare.py"]
   web:
-    labels: {"io.cogniva.release": "preview.6"}
+    labels: {"io.cogniva.release": "preview.7"}
     <<: *python
     user: "10001:10001"
     init: true
@@ -124,7 +124,7 @@ services:
   openviking:
     depends_on:
       indexer:
-        condition: service_healthy
+        condition: service_started
     image: ghcr.io/volcengine/openviking:v0.5.10@sha256:d445cd6d5216f3a06b193128464cc326575dc456568ccb2ef97bdf8476c46285
     networks: [private]
     restart: unless-stopped

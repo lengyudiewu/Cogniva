@@ -263,6 +263,23 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .workPortrait i{position:absolute;right:-3px;bottom:-2px;display:grid;place-items:center;background:#3559da;color:white;border-radius:50%;width:17px;height:17px;border:1.5px solid white}
 .agentMenu .workPortrait i{width:13px;height:13px}
 .agentMenu .workPortrait i svg{width:10px;height:10px}
-.personaFields>div{display:flex;align-items:center;gap:14px}
-.personaFields>div label{flex:1;min-width:0}
-.personaFields>div .portrait{height:36px;width:36px}
+
+.workPortrait.customPhoto .portrait{filter:none}
+.personaFields{display:grid;gap:16px;margin:16px 0}
+.personaRow{display:grid;grid-template-columns:48px minmax(0,1fr) auto;gap:14px;align-items:end}
+.personaRow label{margin:0;min-width:0}
+.photoSlot{display:flex;align-items:center;height:44px}
+.photoSlot .portrait{width:46px;height:46px;object-fit:cover}
+.photoActions{display:flex;gap:6px}
+.photoActions button{height:42px;padding-inline:12px;background:#fff;border-radius:10px;white-space:nowrap}
+@supports(grid-template-columns:subgrid){
+ @media(min-width:601px){
+  .personaFields{grid-template-columns:48px minmax(0,1fr) auto;column-gap:14px}
+  .personaRow{grid-column:1/-1;grid-template-columns:subgrid}
+ }
+}
+@media(max-width:600px){
+ .personaRow{grid-template-columns:44px minmax(0,1fr);gap:8px 14px}
+ .photoActions{grid-column:2}
+ .photoActions button{font-size:13px;height:34px}
+}

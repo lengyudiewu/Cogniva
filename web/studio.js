@@ -8,7 +8,7 @@ translations.push(()=>{platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'
 const act=(x,label,cls='link',value='')=>`<button type="button" class="${cls}" data-x="${x}" data-v="${esc(value)}">${label}</button>`
 const field=(label,k,v='',ph='',type='text',required=true)=>`<label>${label}<input ${type==='password'?secretAttrs:`type="${type}" autocomplete="off"`} name="${k}"  value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''}></label>`
 const portrait=(p=cfg().profile)=>`<img class="portrait" alt="" src="${esc(p?.avatar||'/hermes.png')}">`
-const workPortrait=()=>`<span class="workPortrait">${portrait({})}<i>${icon('settings',12)}</i></span>`
+const workPortrait=(src=cfg().workAvatar)=>`<span class="workPortrait${src?' customPhoto':''}">${portrait({avatar:src})}<i>${icon('settings',12)}</i></span>`
 const persona=()=>floating||chatMode==='workbench'?'workbench':'personal'
 const chatPortrait=()=>persona()==='workbench'?workPortrait():portrait()
 const chatName=()=>persona()==='workbench'?(cfg().workName||msg('ui.role_workbench')):(cfg().profile?.name||msg('ui.assistant'))
@@ -17,7 +17,7 @@ function assistantCard(){
  return `<div class="option">${portrait()}<div><strong>${esc(cfg().profile?.name||'Hermes')}</strong><small>${msg('ui.chat_coordinate_tasks_and_deliver_updates')}</small></div><span class="tag">${cfg().active?msg('ui.selected'):msg('ui.optional')}</span></div>`
 }
 function healthItems(data={}){
- const labels={database:msg('ui.database'),paperclip:'Paperclip',openviking:'OpenViking',openbao:'OpenBao',assistant:msg('ui.assistant_channels_2')}
+ const labels={database:msg('ui.database'),paperclip:'Paperclip',openviking:'OpenViking',openbao:'OpenBao',assistant:msg(Object.keys(cfg().channels||{}).length?'ui.assistant_channels_2':'ui.assistant')}
  return Object.entries(names).map(([key,title])=>{
   const ok=data[key],status=ok===false?msg('ui.unavailable'):ok?msg('ui.ready'):msg('ui.checking')
   return `<span class="state ${ok===false?'bad':ok?'good':''}" title="${title} · ${status}" aria-label="${title} · ${status}">${labels[key]||title}${ok===false?msg('ui.unavailable_2'):''}</span>`
@@ -90,7 +90,7 @@ function studioSettings(){
  <div class="service"><span>${msg('ui.channels_2')} <small>${Object.keys(a.channels||{}).map(k=>platforms[k]).join('、')||msg('ui.web_only')}</small></span>${act('edit',msg('ui.manage_channels'),'link','channels')}</div>
  `:''}</section>`
 }
-let modelInfo=null,ticker,probeToken=0,avatar='',meta={},pendingStep=''
+let modelInfo=null,ticker,probeToken=0,avatar='',workAvatar='',meta={},pendingStep=''
 function tick(fn,delay=1700){
  clearTimeout(ticker)
  const seq=generation
@@ -172,7 +172,7 @@ async function setupView(which,role='main',expanded=false){
  const actions=$('.setup .actions')
  if(actions)actions.before($('#error'))
  if(which==='install')return progress()
- if(which==='profile')$('[data-x=defaultPhoto]').hidden=!avatar
+ if(which==='profile'){renderPhoto('personal');renderPhoto('work')}
  if(which==='model'){
   initModel()
   const form=$('form[data-form=model]')
@@ -198,13 +198,24 @@ async function go(step){
 function formEnd(prev,label){
  return `<div class="row actions">${state.step!=='home'?act('edit',msg('ui.back'),'link',prev):act('manage',msg('ui.cancel'))}<button class="primary" type="submit">${label}</button></div>`
 }
+function renderPhoto(who){
+ const work=who==='work',src=work?workAvatar:avatar
+ $('#photo-'+who).innerHTML=work?workPortrait(src):portrait({avatar:src})
+ $('button[data-x=defaultPhoto][data-v='+who+']').hidden=!src
+}
 function profileForm(){
  const p=cfg().profile||{}
  avatar=p.avatar||''
- return `<form autocomplete="off" data-form="profile" class="studioForm"><div class="identity"><div id="photo">${portrait(p)}</div>
- ${act('upload',msg('ui.upload_image'),'photoBtn')}${act('defaultPhoto',msg('ui.reset'),'link')}</div>
- <div class="personaFields">${field(msg('ui.personal'),'name',p.name,msg('ui.name_your_assistant'))}
- <div>${workPortrait()}${field(msg('ui.role_workbench'),'workName',cfg().workName,msg('ui.role_workbench'),"text",false)}</div></div>${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
+ workAvatar=cfg().workAvatar||''
+ const row=(who,title,key,value,placeholder)=>`<div class="personaRow">
+  <div class="photoSlot" id="photo-${who}"></div>
+  <label>${msg(title)}<input name="${key}" autocomplete="off" maxlength="28" value="${esc(value)}" placeholder="${msg(placeholder)}" ${key==='name'?'required':''}></label>
+  <div class="photoActions">${act('upload',msg('ui.upload_image'),'photoBtn',who)}${act('defaultPhoto',msg('ui.reset'),'photoBtn',who)}</div></div>`
+ return `<form autocomplete="off" data-form="profile" class="studioForm">
+ <div class="personaFields">
+ ${row('personal','ui.personal','name',p.name,'ui.name_your_assistant')}
+ ${row('work','ui.role_workbench','workName',cfg().workName,'ui.name_your_assistant')}
+ </div>${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
  <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="style" rows="3" maxlength="1600" placeholder="${msg('ui.for_example_start_with_the_answer_and')}">${esc(p.style)}</textarea></label>
  ${formEnd('choose',state.step==='home'&&cfg().model?msg('ui.save'):msg('ui.next'))}</form>`
 }
@@ -403,7 +414,7 @@ async function pollChannels(){
   const home=$('[data-home='+k+']')
   if(home&&!home.disabled&&s.homes?.[k]===true&&cfg().homes?.[k]===undefined)home.checked=true
   const mode=s.live?.[k]
-  const status=s.lost?'unknown':s.failed||['failed','disconnected','error','stopped'].includes(mode)?'bad':mode==='connected'?'good':'wait'
+  const status=s.lost?'unknown':s.failed||channelFailed(mode)?'bad':mode==='connected'?'good':'wait'
   const label={unknown:msg('ui.unknown_2'),bad:msg('ui.connection_failed'),good:msg('ui.connected'),wait:msg('ui.connecting')}[status]
   dot.className='dot '+status;dot.title=label;dot.setAttribute('aria-label',label)
   $('#ch-'+k).textContent=name+(status==='bad'?msg('ui.reconnect_or_check_settings'):status==='wait'?' · '+label:'')
@@ -739,8 +750,8 @@ async function runX(b){
    await studio('disable');resetChat();return load()
  }
  if(k==='restart'){await studio('restart');return manage()}
- if(k==='upload')return photoDialog()
- if(k==='defaultPhoto'){avatar='';$('#photo').innerHTML=portrait({});b.hidden=true;return}
+ if(k==='upload')return photoDialog(id)
+ if(k==='defaultPhoto'){if(id==='work')workAvatar='';else avatar='';renderPhoto(id);return}
  if(k==='role'){if(floating)await closeFloat();return chooseRole(id)}
  if(k==='roleNew')return editRole()
  if(k==='roleBack')return $('.roleModal').close()
@@ -773,7 +784,7 @@ async function runX(b){
  if(k==='done')return state.step==='home'?manage():go('check')
  return chatAction(k,id,b)
 }
-function photoDialog(){
+function photoDialog(who){
  const dialog=document.createElement('dialog')
  dialog.className='cropper'
  dialog.setAttribute('aria-labelledby','photoTitle')
@@ -835,10 +846,10 @@ function photoDialog(){
   const out=document.createElement('canvas')
   out.width=out.height=320
   out.getContext('2d').drawImage(canvas,0,0,320,320)
-  avatar=out.toDataURL('image/webp',.89)
-  if(avatar.length>=240000)avatar=out.toDataURL('image/jpeg',.8)
-  $('#photo').innerHTML=portrait({avatar})
-  $('[data-x=defaultPhoto]').hidden=false
+  let src=out.toDataURL('image/webp',.89)
+  if(src.length>=240000)src=out.toDataURL('image/jpeg',.8)
+  if(who==='work')workAvatar=src;else avatar=src
+  renderPhoto(who)
   dialog.close()
  }
  dialog.showModal()
@@ -896,7 +907,7 @@ root.addEventListener('submit',e=>{
  const b=f.querySelector('button:not([type=button])')
  perform(b,async()=>{
   if(k==='profile'||k==='model'){
-   if(k==='profile')data.avatar=avatar
+   if(k==='profile')Object.assign(data,{avatar,workAvatar})
    const label=b.textContent
    if(k==='model'){
     if(floating)await closeFloat()

@@ -173,7 +173,7 @@ def api(env,path):
             if not 0<n<=4000000:raise Failure(413,"api.too_long")
             with connect() as db:
                 return desktop.poll(db,json.loads(env["wsgi.input"].read(n)),env.get("HTTP_X_DEVICE","")),[]
-        if not 0<n<=300000:
+        if not 0<n<=(540000 if path=="/api/studio/profile" else 300000):
             raise Failure(400,"api.length")
         form=json.loads(env["wsgi.input"].read(n))
         if not isinstance(form,dict) or not all(type(v) is str for v in form.values()):

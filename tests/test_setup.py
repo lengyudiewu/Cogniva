@@ -23,6 +23,31 @@ class SetupTests(unittest.TestCase):
         self.call=lambda op,**kw:studio.handle(db,{"step":"model"},op,kw)
         self.read.return_value={"p":{"mode":"key","label":"Example"},"q":{"mode":"device","label":"OAuth"}}
 
+    def test_personas_do_not_overwrite_each_others_photo(self):
+        photo="data:image/webp;base64,YWJj"
+        self.call("profile",name="First",workName="Second",avatar=photo,workAvatar=photo)
+        self.call("profile",name="First",workName="Second",avatar="")
+        cfg=studio.config(self.db)
+        self.assertEqual(cfg["profile"]["avatar"],"")
+        self.assertEqual(cfg["workAvatar"],photo)
+        self.assertEqual(cfg["workName"],"Second")
+        with self.assertRaises(studio.Issue):
+            self.call("profile",name="First",workAvatar="data:image/svg+xml,invalid")
+        self.call("profile",name="First",workAvatar="")
+        self.assertEqual(studio.config(self.db)["workAvatar"],"")
+
+    def test_no_channels_waits_only_for_gateway(self):
+        cfg={**self.cfg,"channels":{}}
+        self.read.return_value={"rev":"abc","installed":True}
+        self.gateway.side_effect=OSError()
+        self.assertFalse(studio.passed(cfg))
+        self.gateway.side_effect=None
+        self.gateway.return_value={"platforms":{}}
+        self.assertTrue(studio.passed(cfg))
+        self.assertEqual(studio.report(cfg)["live"],{})
+        cfg["channels"]={"weixin":"Weixin"}
+        self.assertFalse(studio.passed(cfg))
+
     def test_skip_is_independent(self):
         self.assertTrue(studio.passed({"active":False}))
         self.gateway.assert_not_called()

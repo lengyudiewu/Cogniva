@@ -26,6 +26,9 @@ def prepare():
     if Path("/site").is_dir():
         os.chown("/site",10001,10001)
         Path("/site").chmod(0o755)
+    link=Path("/link")
+    link.chmod(0o700)
+    os.chown(link,10001,10001)
     home=Path("/state")
     home.chmod(0o700)
     os.chown(home,10001,10001)
@@ -77,7 +80,20 @@ def vault():
     if not result.get("recovery_keys_base64") or not result.get("root_token"):
         raise SystemExit("请核对凭证库初始化结果。")
 
-if sys.argv[1:]==["vault"]:
+if sys.argv[1:] in (["vault"],["bootstrap"]):
+    import locker
     vault()
+    locker.provision()
+    if sys.argv[1:]==["bootstrap"]:
+        # Provision in the same short-lived setup container. Neither web nor
+        # the assistant has access to the recovery volume.
+        from app import probe
+        import board
+        from time import monotonic
+        deadline=monotonic()+180
+        while not probe("paperclip"):
+            if monotonic()>=deadline:raise SystemExit("Paperclip 启动超时")
+            sleep(.5)
+        board.setup()
 else:
     prepare()
