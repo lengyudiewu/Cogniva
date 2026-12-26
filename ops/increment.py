@@ -27,7 +27,7 @@ def targets(name):
         return {"assistant"}
     if name in SHARED:
         return {"web","assistant"}
-    if name in STATIC or re.fullmatch(r"web/[\w-]+\.(js|css|html|png|svg|webp|woff2)",name):
+    if name in STATIC or re.fullmatch(r"web/[\w-]+\.(js|css|html|png|svg|ico|webp|woff2)",name):
         return set()
     raise ValueError("增量包不支持此路径 "+name)
 

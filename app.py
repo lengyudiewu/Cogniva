@@ -25,7 +25,9 @@ COOKIE = "cogniva_" + os.environ.get("INSTANCE", "local")
 ORIGIN = os.environ.get("PUBLIC_ORIGIN", "").rstrip("/")
 ZONES = sorted(available_timezones() - {"localtime","Factory"})
 TTL = 12 * 3600
-ASSETS = {"/openai.svg":("openai.svg","image/svg+xml"),
+ASSETS = {"/cogniva.svg":("cogniva.svg","image/svg+xml"),
+          "/favicon.ico":("favicon.ico","image/x-icon"),
+          "/openai.svg":("openai.svg","image/svg+xml"),
           "/grok.svg":("grok.svg","image/svg+xml"),
           "/codex.png":("codex.png","image/png"),
           "/hermes.png":("hermes.png","image/png"),

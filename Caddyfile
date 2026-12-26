@@ -32,7 +32,7 @@
         rewrite * /
         reverse_proxy web:8080
     }
-    @runner path /mcp/runner /mcp/runner/ /mcp/runner/oauth/* /mcp/runner/files/* /.well-known/oauth-protected-resource/mcp/runner /.well-known/oauth-authorization-server/mcp/runner/oauth /dot-connect/* /api/dot-mcp/requests/* /assets/* /favicon.ico
+    @runner path /mcp/runner /mcp/runner/ /mcp/runner/oauth/* /mcp/runner/files/* /.well-known/oauth-protected-resource/mcp/runner /.well-known/oauth-authorization-server/mcp/runner/oauth /dot-connect/* /api/dot-mcp/requests/* /assets/*
     handle @runner {
         reverse_proxy paperclip:3100 {
             header_up Host paperclip:3100

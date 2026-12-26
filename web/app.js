@@ -1,5 +1,5 @@
 'use strict'
-const logo='<svg width="31" height="32" viewBox="0 0 36 36" aria-hidden="true"><path fill="#1f44bd" d="M1 21 19 4l1 12L4 30Z"/><path fill="#729eff" d="M1 21 9 6q1-2 4-2h16L17 15Z"/><path fill="#325ce6" d="M35 15 17 32H5l17-17L32 6Z"/><path fill="#4d88ff" d="M35 15 27 30q-1 2-4 2H8l10-10Z"/></svg>'
+const logo='<img src="/cogniva.svg" width="31" height="32" alt="">'
 const paths={
 compose:'M12 4H6a3 3 0 0 0-3 3v11a3 3 0 0 0 3 3h11a3 3 0 0 0 3-3v-6M10 14l.7-3L19 2.7a1.6 1.6 0 0 1 2.3 2.3L13 13.3 10 14Z',
 folder:'M3 6a2 2 0 0 1 2-2h5l3 3h6a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z',

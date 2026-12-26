@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
 version=v0.3.0-preview.7
-checksum=3e2134e7a3503458adf711b1bbf1295f61a898fe55f7d440269e9019f5c1b28a
+checksum=208be3a92e4a36aa703a06a888b75cde7c71ff1c46e5f0434f10f0ad999120ef
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -130,7 +130,11 @@ main() {
     log=$(mktemp /var/log/cogniva-install.XXXXXXXX)
     work=$(mktemp -d /opt/.cogniva.XXXXXXXX)
     done_step
-    if [[ $prior == v0.3.0-preview.[23456] ]]; then
+    local package_ready=0
+    if [[ $prior == "$version" && -f $dir/web/cogniva.svg && -f $dir/web/favicon.ico ]]; then
+        package_ready=1
+    fi
+    if [[ -n $prior && $package_ready == 0 ]]; then
         printf '\n'
         read -r -p "检测到旧版。保留数据和域名并更新？服务将短暂重启 / Update and restart? [y/N] " answer </dev/tty
         if [[ $answer != [yY] ]]; then failed=0; echo '  已取消 / Cancelled'; return; fi
@@ -185,12 +189,12 @@ main() {
     fi
     done_step
     begin '下载并校验知衍 / Package' '请检查 GitHub 连接与磁盘空间 / Check GitHub access and disk space.'
-    if [[ $prior != "$version" ]]; then
+    if [[ $package_ready == 0 ]]; then
         if [[ -z $prior ]]; then
             [[ -z $(docker volume ls -q --filter name='^cogniva_') ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r2.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
