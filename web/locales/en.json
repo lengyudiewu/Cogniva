@@ -737,7 +737,6 @@
     "ui.model_roles": "Fallback and auxiliary models",
     "ui.roles_tip": "Hermes switches to fallback when the primary model is unavailable. You can assign models to individual tasks.",
     "ui.history": "History",
-    "ui.draft": "Draft",
     "ui.no_backup_model": "Not set",
     "ui.native_auto": "Hermes default",
     "ui.role_change": "Change",

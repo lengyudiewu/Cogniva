@@ -10,26 +10,26 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import studio
 
 class StudioTests(unittest.TestCase):
-    def test_workbench_recent_draft(self):
-        personal=self.call("chat-new")["id"]
-        work=self.call("chat-new",persona="workbench")["id"]
-        self.call("chat-draft",id=personal,value="personal")
-        self.call("chat-draft",id=work,value="workspace"*10)
-        def recent():
-            return self.call("chat-list",persona="workbench")["items"]
-        self.assertEqual(len(recent()),1)
-        self.assertEqual(recent()[0]["preview"],("workspace"*10)[:48])
-        self.assertEqual(self.call("chat-list")["items"][0]["preview"],"")
-        self.assertEqual(self.call("chat-read",id=work,persona="workbench")["chat"]["draft"],"workspace"*10)
-        self.call("chat-archive",id=work)
-        self.assertEqual(recent()[0]["preview"],"")
+    def test_only_sent_history_and_legacy_empty_chats(self):
+        self.db.execute("ALTER TABLE chats ADD COLUMN draft TEXT")
+        self.gateway.return_value=({"choices":[{"message":{"content":"ok"}}]}, {})
+        for role in ("workbench","personal"):
+            empty=self.call("chat-new",persona=role)["id"]
+            chat=self.call("chat-new",persona=role)["id"]
+            self.db.execute("UPDATE chats SET draft='unsent' WHERE id IN (?,?)",(empty,chat))
+            self.assertEqual(self.call("chat-list",persona=role)["items"],[])
+            self.call("chat-say",id=chat,persona=role,value="hello")
+            items=self.call("chat-list",persona=role)["items"]
+            self.assertEqual([row["id"] for row in items],[chat])
+            self.assertNotIn("preview",items[0])
+            self.assertNotIn("draft",self.call("chat-read",id=chat,persona=role)["chat"])
+            with self.assertRaises(studio.Issue):
+                self.call("chat-draft",id=chat,value="unsent")
 
     def test_profile_isolation_and_legacy_chat(self):
         personal=self.call("chat-new")["id"]
         self.db.execute("DELETE FROM chat_options WHERE chat=?",(personal,))
         work=self.call("chat-new",persona="workbench")["id"]
-        self.assertEqual([v["id"] for v in self.call("chat-list")["items"]],[personal])
-        self.assertEqual([v["id"] for v in self.call("chat-list",persona="workbench")["items"]],[work])
         with self.assertRaises(studio.Issue):
             self.call("chat-read",id=personal,persona="workbench")
         cfg={"active":True,"model":{"id":"a","ref":"one"},"routes":{"workbench":{"id":"a","ref":"two"}}}
@@ -45,6 +45,9 @@ class StudioTests(unittest.TestCase):
             self.call("chat-say",id=work,value="follow up")
             self.assertEqual(self.gateway.call_args.args[1]["model"],first)
             self.assertEqual(self.call("chat-read",id=personal)["choice"],{})
+
+        self.assertEqual([v["id"] for v in self.call("chat-list")["items"]],[personal])
+        self.assertEqual([v["id"] for v in self.call("chat-list",persona="workbench")["items"]],[work])
 
     def test_per_message_options(self):
         cfg={"model":{"id":"a"}}
@@ -144,17 +147,18 @@ class StudioTests(unittest.TestCase):
         with self.assertRaises(studio.Issue):
             self.call("deliver",text="demo")
 
-    def test_archive_keeps_group_and_draft(self):
+    def test_archive_keeps_group(self):
         self.call("chat-folder",name="研究")
         cid=self.call("chat-new")["id"]
         self.call("chat-move",id=cid,value="研究")
-        self.call("chat-draft",id=cid,value="草稿")
+        self.gateway.return_value=({"choices":[{"message":{"content":"ok"}}]}, {})
+        self.call("chat-say",id=cid,value="question")
         self.call("chat-archive",id=cid)
         with self.assertRaises(studio.Issue):
             self.call("chat-move",id=cid,value="")
         self.call("chat-archive",id=cid)
         obj=self.call("chat-read",id=cid)["chat"]
-        self.assertEqual((obj["draft"],obj["folder"]),("草稿","研究"))
+        self.assertEqual(obj["folder"],"研究")
 
     def test_page_context_is_transient(self):
         self.gateway.return_value=({"choices":[{"message":{"content":"OK"}}]}, {})

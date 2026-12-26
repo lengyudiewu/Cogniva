@@ -359,8 +359,8 @@ root.onclick=e=>{
  if(act==='account'){$('#popup').hidden=!$('#popup').hidden;b.setAttribute('aria-expanded',String(!$('#popup').hidden));return}
  perform(b,async()=>{
   await zoneQueue
-  if(act==='out'){await draft();await api('logout',{});login();return}
-  if(['home','team','settings','server'].includes(act)){if(floating)await closeFloat();else await draft();view=act;await workspace();return}
+  if(act==='out'){await choiceQueue;await api('logout',{});login();return}
+  if(['home','team','settings','server'].includes(act)){if(floating)await closeFloat();else await choiceQueue;view=act;await workspace();return}
   if(act==='collapse'){
    if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return

@@ -30,7 +30,7 @@ def dbinit(db):
     CREATE TABLE IF NOT EXISTS studio(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
     INSERT OR IGNORE INTO studio VALUES(1,'{}');
     CREATE TABLE IF NOT EXISTS chats(id TEXT PRIMARY KEY,title TEXT,folder TEXT,pin INTEGER,
-        archived INTEGER,created INTEGER,updated INTEGER,draft TEXT,session TEXT);
+        archived INTEGER,created INTEGER,updated INTEGER,session TEXT);
     CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT,question TEXT,answer TEXT,ts INTEGER);
     CREATE INDEX IF NOT EXISTS chat_index ON turns(chat,id);
     CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY);
@@ -311,9 +311,9 @@ def chats(db,action,d):
     persona=d.get("persona","personal")
     ensure(persona in ("personal","workbench"),"api.format")
     if action=="list":
-        return {"items":[dict(r) for r in db.execute("""SELECT id,title,folder,pin,archived,created,updated,
-             CASE WHEN persona='workbench' AND NOT archived THEN substr(trim(draft),1,48) ELSE '' END AS preview
+        return {"items":[dict(r) for r in db.execute("""SELECT id,title,folder,pin,archived,created,updated
              FROM chats LEFT JOIN chat_options ON chats.id=chat_options.chat WHERE COALESCE(persona,'personal')=?
+             AND EXISTS (SELECT 1 FROM turns WHERE turns.chat=chats.id)
              ORDER BY pin DESC,updated DESC,chats.rowid DESC""",(persona,))],
                 "folders":[r[0] for r in db.execute("SELECT name FROM folders ORDER BY rowid")]}
     if action=="folder":
@@ -323,10 +323,10 @@ def chats(db,action,d):
         return {}
     if action=="new":
         cid=uid()
-        db.execute("INSERT INTO chats VALUES(?,?,?,?,?,?,?,?,?)",(cid,"","",0,0,now(),now(),"",""))
+        db.execute("INSERT INTO chats(id,title,folder,pin,archived,created,updated,session) VALUES(?,?,?,?,?,?,?,?)",(cid,"","",0,0,now(),now(),""))
         db.execute("INSERT INTO chat_options VALUES(?,?,?)",(cid,persona,"{}"))
         return {"id":cid}
-    chat=db.execute("SELECT * FROM chats WHERE id=?",(cid,)).fetchone()
+    chat=db.execute("SELECT id,title,folder,pin,archived,created,updated,session FROM chats WHERE id=?",(cid,)).fetchone()
     ensure(chat,"api.chat_missing")
     pref=db.execute("SELECT persona,choice FROM chat_options WHERE chat=?",(cid,)).fetchone()
     who=pref[0] if pref else "personal"
@@ -357,10 +357,6 @@ def chats(db,action,d):
         db.execute("UPDATE chats SET folder=? WHERE id=?",(value,cid))
     elif action=="pin":
         db.execute("UPDATE chats SET pin=1-pin WHERE id=?",(cid,))
-    elif action=="draft":
-        value=d.get("value","")[:30000]
-        if value!=chat["draft"]:
-            db.execute("UPDATE chats SET draft=?,updated=? WHERE id=?",(value,now() if who=="workbench" else chat["updated"],cid))
     elif action=="choice":
         settings=config(db)
         name=d.get("model")
@@ -407,8 +403,8 @@ def chats(db,action,d):
                     pass  # A delayed title must never discard an already received reply.
             db.execute("INSERT INTO turns(chat,question,answer,ts) VALUES(?,?,?,?)",(cid,value,answer,now()))
             db.execute("""UPDATE chats SET session=?,title=CASE WHEN title IN ('','新对话') THEN ? ELSE title END,
-                 updated=?,draft=CASE WHEN draft=? THEN '' ELSE draft END WHERE id=?""",
-                 (session or chat["session"],title,now(),d.get("value"),cid))
+                 updated=? WHERE id=?""",
+                 (session or chat["session"],title,now(),cid))
             return {"answer":answer}
         finally:busy.discard(cid)
     else:raise Issue("api.chat_action")

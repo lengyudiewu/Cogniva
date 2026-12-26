@@ -494,7 +494,7 @@ function assistantPage(){
  return {name,info,suggestions}
 }
 
-let current='',thread=null,allChats={items:[],folders:[]},draftQueue=Promise.resolve(),typingTimer,archive=false,sending='',floating=false
+let current='',thread=null,allChats={items:[],folders:[]},choiceQueue=Promise.resolve(),archive=false,sending='',sentText='',floating=false
 let chatSeq=0
 let chatMode='',mainId='',floatId=''
 const hermesChoices=new Map()
@@ -527,7 +527,7 @@ function changeHermes(id){
  hermesChoices.set(hermesKey(),choice)
  if(current){
   const chat=current
-  draftQueue=draftQueue.catch(()=>{}).then(()=>studio('chat-choice',{id:chat,...choice})).catch(error)
+  choiceQueue=choiceQueue.catch(()=>{}).then(()=>studio('chat-choice',{id:chat,...choice})).catch(error)
  }
  if(id==='hermesModel'){
   const box=$('.hermesDials'),button=box.querySelector('.dialButton')
@@ -539,12 +539,12 @@ function changeHermes(id){
 }
 async function closeFloat(){
  if(!floating)return
- await draft()
+ await choiceQueue
  chatSeq++;floatId=current;current=mainId;thread=null;floating=false
  if($('#start'))$('#float')?.remove()
  else if($('#float'))$('#float').innerHTML=act('float',workPortrait(),'orb')
 }
-function resetChat(){openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);clearTimeout(typingTimer)}
+function resetChat(){openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
 function chatPage(){
  if(!chatMode)chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
@@ -566,13 +566,13 @@ function groupRows(){
  for(const folder of [...(archive?[]:[null]),...allChats.folders,'']){
   const key=folder===null?'pinned':'folder:'+folder
   const label=folder===null?msg('ui.pinned'):folder||msg('ui.ungrouped')
-  const items=allChats.items.filter(c=>!!c.archived===archive&&(archive||!c.pin?c.folder:null)===folder&&(c.title||c.preview||'').toLowerCase().includes(q))
+  const items=allChats.items.filter(c=>!!c.archived===archive&&(archive||!c.pin?c.folder:null)===folder&&(c.title||'').toLowerCase().includes(q))
   if(!items.length&&(archive||q||folder===null))continue
   parts+=`<details data-group="${esc(key)}" ${!q&&folded.has(key)?'':'open'}><summary>${icon('expand',13)}${icon(folder===null?'pin':'folder',17)}<span>${esc(label)}</span></summary>`
   for(const c of items){
-   const tip=(c.folder||msg('ui.ungrouped'))+' · '+(c.title||c.preview||msg('ui.untitled'))+msg('ui.created')+dateStr(c.created)
+   const tip=(c.folder||msg('ui.ungrouped'))+' · '+(c.title||msg('ui.untitled'))+msg('ui.created')+dateStr(c.created)
    parts+=`<div class="thread ${current===c.id?'here':''}">
-   <button data-x="select" data-v="${c.id}" title="${esc(tip)}"><span>${esc(c.title||c.preview||msg('ui.untitled'))}</span>${archive?`<small>${msg('ui.archived_2')} ${dateStr(c.archived)}</small>`:''}</button>
+   <button data-x="select" data-v="${c.id}" title="${esc(tip)}"><span>${esc(c.title||msg('ui.untitled'))}</span>${archive?`<small>${msg('ui.archived_2')} ${dateStr(c.archived)}</small>`:''}</button>
    ${archive?act('archive',msg('ui.restore'),'mini',c.id)+act('delete',msg('ui.delete'),'mini',c.id):act('archive',icon('archive',16),'mini quick',c.id)+act('more','•••','mini',c.id)}</div>`
   }
   parts+=(items.length?'':("<small>"+msg('ui.no_chats_yet')+"</small>"))+'</details>'
@@ -593,14 +593,14 @@ function more(b,id){
 }
 function composer(){
  const waiting=!!current&&sending===current
- const turns=thread?.messages||[],text=waiting?'':thread?.chat?.draft||''
+ const turns=thread?.messages||[]
  let body=turns.map((t,i)=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer,i)}</div></div>`).join('')
 
- if(waiting&&thread?.chat?.draft)body+=`<div class="mine">${esc(thread.chat.draft)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
+ if(waiting)body+=`<div class="mine">${esc(sentText)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
  if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2>
  ${(assistantPage()?.suggestions||[]).map(q=>act('suggest',q,'suggest',q)).join('')}</div>`:`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
  return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" class="composer">
- <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}">${esc(text)}</textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
+ <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}"></textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
 function drawChat(){
  if(!$('#conversation'))return
@@ -613,39 +613,34 @@ async function openChat(){
  const chats=await studio('chat-list',{persona:persona()})
  if(!valid())return
  allChats=chats
- if(current&&!allChats.items.some(c=>c.id===current&&!!c.archived===archive))current=''
+ if(current&&current!==sending&&!allChats.items.some(c=>c.id===current&&!!c.archived===archive))current=''
  const data=current?await studio('chat-read',{id:current,persona:persona()}):null
  if(!valid())return
  thread=data
  if(data?.choice)hermesChoices.set(current,data.choice)
  groupRows();drawChat()
 }
-async function draft(){
- clearTimeout(typingTimer)
- const input=$('.composer textarea')
- if(!input||!state)return draftQueue
- const value=input.value
- if((!current||current===sending)&&!value)return draftQueue
- draftQueue=draftQueue.catch(()=>{}).then(async()=>{
-  if(!current){
-   const key=hermesKey()
-   current=(await studio('chat-new',{persona:persona()})).id
-   if(hermesChoices.has(key)){const pref=hermesChoices.get(key);hermesChoices.set(current,pref);hermesChoices.delete(key);await studio('chat-choice',{id:current,...pref})}
-  }
-  await studio('chat-draft',{id:current,value})
- })
- return draftQueue
+async function startChat(){
+ const key=hermesKey()
+ current=(await studio('chat-new',{persona:persona()})).id
+ const pref=hermesChoices.get(key)
+ if(pref){
+  hermesChoices.set(current,pref);hermesChoices.delete(key)
+  await studio('chat-choice',{id:current,...pref})
+ }
 }
 async function jump(fresh=false,promote=false){
  const target=floating||fresh&&chatMode==='workbench'?'workbench':'hermes'
+ const text=promote?$('.composer textarea')?.value:''
  if(floating && !promote)await closeFloat()
- else await draft()
+ else await choiceQueue
  if(floating && promote){
   floatId='';mainId=current;floating=false
  }
  if(fresh||(!promote&&chatMode!==target)){current='';thread=null;hermesChoices.delete(target==='workbench'?'workbench':'personal')}
  chatMode=target;archive=false;view='chat'
  await workspace()
+ if(text&&$('.composer textarea'))$('.composer textarea').value=text
  $('.composer textarea')?.focus()
 }
 function pageActions(){
@@ -673,7 +668,7 @@ function carryBubble(bubble){
 async function showPanel(key){
  if(!Object.hasOwn(pageActions(),key))return
  const bubble=floating?$('#float .bubble'):null
- if(!bubble&&view==='chat')await draft()
+ if(!bubble&&view==='chat')await choiceQueue
  const dest=['services','check'].includes(key)?'home':key
  if(key==='model'||key==='channels'){
   if(!active())return manage()
@@ -724,14 +719,14 @@ function hideRecent(focus=true){
 function renderRecent(items){
  const query=$('#recentFilter').value.trim().toLowerCase()
  const fmt=new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
- $('#recentItems').innerHTML=items.filter(c=>!c.archived&&(c.title||c.preview)&&
-   [c.title,c.preview,c.folder].some(v=>(v||'').toLowerCase().includes(query))).map(c=>{
-  const active=c.id===current,showDraft=c.preview&&sending!==c.id
-  const name=c.title||c.preview
+ $('#recentItems').innerHTML=items.filter(c=>!c.archived&&
+   [c.title,c.folder].some(v=>(v||'').toLowerCase().includes(query))).map(c=>{
+  const active=c.id===current
+  const name=c.title||msg('ui.untitled')
   const stamp=fmt.format(1000*(c.updated||c.created))
   return `<button type="button" data-x="resumeRecent" data-v="${esc(c.id)}" aria-current="${active}" title="${esc(name)}">
    <span>${icon(c.pin?'pin':'chat',16)}<b>${esc(name)}</b>${active?icon('check',16):''}</span>
-   <small>${showDraft?`<em>${msg('ui.draft')}</em>`:''}<span>${esc(showDraft&&c.title?c.preview:c.folder||'')}</span><time>${esc(stamp)}</time></small></button>`
+   <small><span>${esc(c.folder||'')}</span><time>${esc(stamp)}</time></small></button>`
  }).join('')||`<p>${msg(query?'ui.no_matching_chats':'ui.no_chats_yet')}</p>`
 }
 async function toggleRecent(b){
@@ -745,8 +740,6 @@ async function toggleRecent(b){
  $('#recentItems').textContent=msg('ui.loading_chat')
  if(matchMedia('(pointer:fine)').matches)input.focus()
  try{
-  await draft()
-  if(!panel.isConnected||panel.hidden)return
   const {items}=await studio('chat-list',{persona:'workbench'})
   if(!panel.isConnected||panel.hidden)return
   input.oninput=()=>renderRecent(items)
@@ -780,7 +773,7 @@ async function chatAction(k,id,b){
  if(k==='pageAction')return showPanel(id)
  if(k==='rail'){$('.chatShell').classList.toggle('flip');return}
  if(k==='float'){
-  await draftQueue.catch(()=>{})
+  await choiceQueue.catch(()=>{})
   mainId=current;current=floatId;thread=null;floating=true;archive=false
   mountBubble()
   await openChat();$('.composer textarea')?.focus();return
@@ -788,16 +781,16 @@ async function chatAction(k,id,b){
  if(k==='recentChats')return toggleRecent(b)
  if(k==='resumeRecent')return resumeRecent(id)
  if(k==='min')return closeFloat()
- if(k==='suggest'){$('.composer textarea').value=id;$('.composer textarea').focus();return draft()}
+ if(k==='suggest'){$('.composer textarea').value=id;$('.composer textarea').focus();return}
  if(k==='conversation'){
   if(floating)await closeFloat()
-  else await draft()
+  else await choiceQueue
   view='chat';return workspace()
  }
  if(k==='expand-chat')return jump(false,true)
  if(k==='new'||k==='chat')return jump(k==='new')
  if(k==='more')return more(b,id)
- await draft()
+ await choiceQueue
  if(k==='select'){if(id===floatId){floatId=''}current=id;$('.chatShell').classList.remove('flip')}
  else if(k==='archiveList'){archive=!archive;current='';return workspace()}
  else if(k==='folder'||k==='rename'){
@@ -949,7 +942,6 @@ root.addEventListener('click',e=>{
 })
 root.addEventListener('input',e=>{
  if(e.target.id==='filter')groupRows()
- if(e.target.matches('.composer textarea')){clearTimeout(typingTimer);typingTimer=setTimeout(()=>draft().catch(error),300)}
 })
 root.addEventListener('change',async e=>{
  const f=e.target
@@ -1034,17 +1026,30 @@ root.addEventListener('submit',e=>{
   }
   if(k==='say'&&data.question.trim()&&!sending){
    const model=$('#hermesModel')?.value||'',effort=$('#hermesEffort')?.value||'',speed=$('#hermesSpeed')?.value||'',context=persona()==='workbench'?assistantPage():null
-   await draft();const id=current
-   sending=id
-   const previous=thread
-   thread={chat:{},messages:[...(thread?.messages||[]),{question:data.question,answer:msg('ui.replying')}]}
+   if(current)await choiceQueue
+   else{
+    const starting=choiceQueue.then(startChat)
+    choiceQueue=starting.catch(()=>{})
+    await starting
+   }
+   const id=current
+   sending=id;sentText=data.question
    drawChat()
    let reply
    try{reply=await studio('chat-say',{id,persona:persona(),model,effort,speed,value:data.question,page:context?msg('ui.page_title_use_as_shown')+context.name+'。'+context.info:''})}
-   catch(ex){if(current===id){thread=previous;await openChat();if($('.composer textarea'))$('.composer textarea').value=data.question}throw ex}
-   finally{sending='';if($('.composer button[type=submit]'))$('.composer button[type=submit]').disabled=false}
+   catch(ex){
+    if(current===id&&$('#conversation')){
+     sending=sentText=''
+     const value=$('.composer textarea')?.value||data.question
+     drawChat();$('.composer textarea').value=value
+    }
+    throw ex
+   }
+   finally{sending=sentText='';if($('.composer button[type=submit]'))$('.composer button[type=submit]').disabled=false}
    if(current===id&&$('#conversation')){
+    const input=$('.composer textarea'),next=input?.value
     await openChat()
+    if(current===id&&next&&$('.composer textarea'))$('.composer textarea').value=next
     const target=context&&reply?.answer?.trim().match(/\[\[navigate:([a-z]+)\]\]$/)?.[1]
     if(target)await navigateReply(target,id)
    }

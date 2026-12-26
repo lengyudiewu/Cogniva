@@ -51,7 +51,7 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R4 requires confirmation before the installer updates unmodified code and restarts services.
+- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4、R5 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R5 requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`

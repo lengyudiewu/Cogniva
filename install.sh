@@ -3,7 +3,7 @@
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
 version=v0.3.0-preview.7
-checksum=95525c3b3901b2b5c24ab2a4432bfdd11815013dcad60333795a306dcfe95fa1
+checksum=87614b52f7b7829326364d2fbd4b837d961c42e8b7da2575bae9b6c9c7527deb
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -194,7 +194,7 @@ main() {
             [[ -z $(docker volume ls -q --filter name='^cogniva_') ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r5.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r6.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"

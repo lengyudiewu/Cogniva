@@ -604,7 +604,7 @@ root.addEventListener('click',async e=>{
  if(k==='copy'||k==='copy-ps')return copyGuide(b,$(k==='copy'?'#cxPromptText':'#cxCommand').value)
  if(['to-hermes','to-workbench','to-codex','to-dot','to-grok'].includes(k)){
   if(floating)await closeFloat()
-  await draft()
+  await choiceQueue
   if(chatMode!==k.slice(3)){current='';thread=null;chatSeq++}
   chatMode=k.slice(3)
   view='chat';archive=false

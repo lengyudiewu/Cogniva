@@ -304,5 +304,4 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 #recentItems b,#recentItems small span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
 #recentItems b{font-size:14px;font-weight:500}
 #recentItems small{margin:4px 0 0 24px;font-size:12px;color:var(--secondary)}
-#recentItems em{font-style:normal;color:#98510a}
 @media(max-width:400px){.bubble{padding:14px}.bubble .toggle{width:29px}.bubble>.row .identity .portrait{height:30px;width:30px}}

@@ -17,6 +17,7 @@ def apply(source,root):
             revisions={
                 "1fea093638e83e53ebb7ceaa45f404d9ae11ae9ddd0c7cacebc981a9b75c92f0":"-r3",
                 "6d8aa4f80d12eba2d0310219343432091c963dc329786e18560258c00ce88fe0":"-r4",
+                "95525c3b3901b2b5c24ab2a4432bfdd11815013dcad60333795a306dcfe95fa1":"-r5",
             }
             if release[1] not in revisions:
                 raise SystemExit("Unsupported build")

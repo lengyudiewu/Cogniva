@@ -737,7 +737,6 @@
     "ui.model_roles": "备用与辅助模型",
     "ui.roles_tip": "备用模型在主模型不可用时由 Hermes 切换。辅助模型按用途单独设置。",
     "ui.history": "历史记录",
-    "ui.draft": "草稿",
     "ui.no_backup_model": "未设置",
     "ui.native_auto": "Hermes 自动选择",
     "ui.role_change": "更换",
