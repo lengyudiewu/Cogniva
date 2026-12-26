@@ -38,6 +38,7 @@ document.addEventListener('change',async e=>{
  else if($('#siteSetup'))siteSetup()
  else if($('#pwdForm'))workspace()
  for(const [id,value] of values){const f=document.getElementById(id);if(f)f.value=value}
+ siteButton()
  if(opened)$('#pwdForm').closest('details').open=true
  clock()
 })

@@ -29,6 +29,9 @@ class Board:
             self.phase="checking"
             return {}
         if path==prefix+"agents/"+agent+"/dot-binding":
+            if method=="DELETE":
+                self.phase="new"
+                return {}
             if data is not None:
                 self.phase="pairing"
                 return dict(instructions="Connect the private Paperclip Dot plugin.",pairingCode="EXAMPLE",expiresAt="2030-01-01T09:30:00Z")
@@ -82,6 +85,14 @@ class Dots(unittest.TestCase):
         self.assertTrue(self.pc.enabled)
         self.assertNotIn("EXAMPLE",str(self.db.execute("select * from external_members").fetchall()))
         self.pc.phase="ready"
+    def test_disconnect(self):
+        state=self.handle("state")
+        self.assertEqual(state["binding"],binding)
+        with self.assertRaises(cloud.Problem):self.handle("disconnect",bot=agent,binding="stale")
+        self.assertEqual(self.pc.phase,"ready")
+        self.assertTrue(self.handle("disconnect",bot=agent,binding=binding)["ok"])
+        self.assertEqual(self.handle("state")["phase"],"new")
+        self.assertEqual(self.db.execute("SELECT agent FROM external_members").fetchone()[0],agent)
     def test_subscription(self):
         self.pc.phase="subscribe"
         self.assertEqual(self.handle("event-test")["phase"],"checking")

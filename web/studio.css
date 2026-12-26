@@ -249,3 +249,11 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .homeTargets input:before{content:'';display:block;background:white;width:17px;height:17px;border-radius:50%;transition:transform .15s}
 .homeTargets input:checked{background:var(--blue)}.homeTargets input:checked:before{transform:translateX(17px)}
 .homeTargets input:disabled{opacity:.55;cursor:wait}.resetRole{margin-top:16px}
+
+.roleModal{width:min(480px,94vw);max-height:90dvh;overflow:auto;padding:24px;border:1px solid var(--line);border-radius:19px;color:inherit;box-shadow:0 16px 70px #1223512b}
+.roleModal::backdrop{background:#162c4e4d}.roleModal h2{font-size:19px;margin:0}
+.roleModal .row{gap:10px;flex-wrap:wrap}.pickModel>.row,.roleModal .actions{margin-top:18px}
+.pickModel select{width:100%;min-width:0;text-overflow:ellipsis}.roleModal .resetRole{width:100%}
+#roles .roleItem:first-child{border-top:0}#sendResult{color:#087850}
+.setup .steps,.steps{gap:6px;flex-wrap:wrap}.steps span{min-width:fit-content;font-size:12px}
+@media(max-width:580px){.steps span{min-width:0;font-size:11px;overflow-wrap:anywhere}.steps{gap:3px}}

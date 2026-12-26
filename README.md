@@ -11,7 +11,7 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/v0.3.0-preview.4/install.sh | sudo bash
+curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/v0.3.0-preview.5/install.sh | sudo bash
 ```
 
 安装过程显示进度和耗时。Caddy 使用 Let’s Encrypt 的短期证书提供 IP 访问并自动续签。完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
@@ -24,18 +24,18 @@ Use the IP or enter a domain during setup or later in Settings → Server. Point
 
 ## Hermes
 
-初始化或在 Agent → Hermes 中设置主模型。展开「备用与辅助模型」可为备用、视觉、会话标题等任务单独指定模型。按服务商要求使用 API 密钥或账号授权。填写新模型并验证时会发出测试请求。选择备用或辅助提供商前，请确认它可以处理相应内容。
+初始化或在 Agent → Hermes 中设置主模型。验证主模型后，在「备用与辅助模型」页面可为备用、视觉、会话标题等任务单独指定模型。按服务商要求使用 API 密钥或账号授权。填写新模型并验证时会发出测试请求。选择备用或辅助提供商前，请确认它可以处理相应内容。
 
 新绑定的微信、飞书和 Telegram 默认使用本人私聊作为该平台的 Hermes 主会话，接收定时结果和跨平台消息。已有绑定升级后可在「管理通道」中核对开关。「知衍主动通知」另行选择。微信试发前请先从手机向助手发一条消息。
 
-Use setup or Agent → Hermes to choose a primary model. Expand Fallback and auxiliary models to assign providers to individual tasks. Verification sends a test request. Choose providers you trust with the corresponding data.
+Use setup or Agent → Hermes to choose a primary model. After verifying your primary model, use Fallback and auxiliary models to assign providers to individual tasks. Verification sends a test request. Choose providers you trust with the corresponding data.
 
 New Weixin, Feishu and Telegram connections use your private chat on each platform as the Hermes home for scheduled results and cross-platform messages. Review existing connections under Manage channels after an upgrade. Cogniva notifications have a separate destination. Message the assistant from Weixin before testing delivery.
 
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 或 preview.3 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / A preview.2 or preview.3 installation requires confirmation before the installer updates unmodified code and restarts services.
+- 检测到 preview.2、preview.3 或 preview.4 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / A preview.2, preview.3 or preview.4 installation requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`

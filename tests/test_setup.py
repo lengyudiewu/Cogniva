@@ -63,9 +63,12 @@ class SetupTests(unittest.TestCase):
         self.request_model.return_value={"ok":True}
         self.call("model",provider="p",model="primary",key="fixture",stay="1")
         main=studio.config(self.db)["model"]
+        self.call("model",role="vision",reuse="main")
+        self.assertEqual(studio.config(self.db)["routes"]["vision"],main)
+        with self.assertRaises(studio.Issue):self.call("model",role="fallback",reuse="main")
         for role in ("vision","title_generation","fallback"):
             self.call("model",provider="q",model="other",role=role)
-        self.assertEqual(self.db.execute("SELECT step FROM owner").fetchone()[0],"model")
+        self.assertEqual(self.db.execute("SELECT step FROM owner").fetchone()[0],"roles")
         cfg=studio.config(self.db)
         self.assertEqual(cfg["model"],main)
         self.assertEqual(cfg["routes"],self.write.call_args.args[1]["routes"])

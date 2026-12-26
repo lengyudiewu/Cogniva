@@ -425,13 +425,26 @@ async function cloudModal(k,action='state'){
   if(k==='grok')next=deskButton('edit-bot',msg('ui.grok_edit'),'softBtn',k)
   if(view==='team'||$('#dotBoard'))next+=button('to-'+k,msg('ui.open_chat'))
  }
- cxModal(msg('ui.connect_2')+esc(s.name||p.name),`<div id="cloudGuide" data-bot="${esc(s.agent)}" data-binding="${esc(s.binding)}">${cloudPill(s.phase)}${body}<div role="alert" class="bad" id="cloudError"></div><div class="memberActions">${deskButton('cloud',refreshMark+msg('ui.check_again'),'softBtn',k)}${next}</div></div>`)
+ cxModal(msg('ui.connect_2')+esc(s.name||p.name),`<div id="cloudGuide" data-bot="${esc(s.agent)}" data-binding="${esc(s.binding)}">${cloudPill(s.phase)}${body}<div role="alert" class="bad" id="cloudError"></div><div class="memberActions">${deskButton('cloud',refreshMark+msg('ui.check_again'),'softBtn',k)}${next}</div>${s.binding?deskButton('remove-cloud',msg('ui.disconnect_2'),'softBtn resetRole',k):''}</div>`)
  if($('#botRoute'))$('#botRoute').onchange=e=>{
   const named=e.target.value==='named'||$('#botName').dataset.add==='1'
   $('#botLabel').hidden=!named;$('#botName').required=named
   if(!named)$('#botName').value=''
  }
  if(action!=='state')detect(k)
+ const panel=$('#cloudGuide')
+ if(s.code||['subscribe','checking','approval'].includes(s.phase)){
+  const poll=async()=>{
+   if(!panel.isConnected||!panel.closest('dialog')?.open)return
+   const status=await detect(k)
+   if(!panel.isConnected||!panel.closest('dialog')?.open)return
+   if(status.phase!=='error'&&(status.phase!==s.phase||!!status.subscribed!==!!s.subscribed||s.code&&!status.hasGuide)){
+    try{await cloudModal(k)}catch(ex){if(panel.isConnected)panel.querySelector('#cloudError').textContent=ex.message}return
+   }
+   setTimeout(poll,4000)
+  }
+  setTimeout(poll,4000)
+ }
 }
 
 async function syncDesk(){
@@ -488,13 +501,19 @@ async function selectConversation(tid='',request=true){
  }catch(e){if(n===historySeq)cxHistoryState=e.message}
  finally{if(n===historySeq)showConversation()}
 }
+function localCommand(base,hash){
+ if(!/^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:127\.0\.0\.1|localhost))(?::\d+)?$/i.test(base)||!/^[a-f0-9]{64}$/i.test(hash))throw Error(msg('api.host'))
+ return `& { $ErrorActionPreference='Stop'; if (!(Get-Command codex.exe -ErrorAction SilentlyContinue)) {throw 'Codex not found'}; $p=Join-Path $env:LOCALAPPDATA 'Cogniva\\${new URL(base).host.replace(':','_')}\\${hash.slice(0,12)}'; New-Item -ItemType Directory -Force -Path $p | Out-Null; $f=Join-Path $p cogniva-codex.exe; if (!(Test-Path -LiteralPath $f)) {Write-Host 'Downloading Cogniva...'; $tmp=Join-Path $p ([guid]::NewGuid().ToString()+'.tmp'); Invoke-WebRequest -UseBasicParsing -Uri '${base}/cogniva-codex.exe' -OutFile $tmp; if ((Get-FileHash -LiteralPath $tmp).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; Move-Item -LiteralPath $tmp -Destination $f}; if ((Get-FileHash -LiteralPath $f).Hash -ne '${hash}') {throw 'SHA-256 mismatch'}; & $f --connect '${base}' --all-projects }`
+}
 function guide(){
  if(!state.desktopHash)throw Error(msg('ui.codex_connector_missing_check_installation'))
  const base=location.origin
-  const command=msg('guide.windows',{base,hash:state.desktopHash})
- cxModal(msg('ui.connect_local_codex'),`<div id="cxGuide"><div id="guideState">${waitingForPC?livePill(msg('ui.waiting_for_computer_2'),"pending"):livePill(msg('ui.not_connected'))}</div><p>${msg('ui.send_these_instructions_in_any_desktop_codex')}</p>
- <textarea readonly rows="6" aria-label="${msg('ui.instructions')}">${esc(command)}</textarea>
- <small>${msg('guide.manual')}</small><div class="row">${refreshControl()}${deskButton('copy',msg('ui.copy_instructions'),'primary')}</div></div>`)
+ const command=msg('guide.windows',{base,hash:state.desktopHash})
+ cxModal(msg('ui.connect_local_codex'),`<div id="cxGuide"><div id="guideState">${waitingForPC?livePill(msg('ui.waiting_for_computer_2'),"pending"):livePill(msg('ui.not_connected'))}</div><p>${msg('guide.ps')}</p>
+ <textarea id="cxCommand" readonly rows="3" aria-label="PowerShell">${esc(localCommand(base,state.desktopHash))}</textarea>
+ <small>${msg('guide.manual')}</small><div class="row">${refreshControl()}${deskButton('copy-ps',msg('ui.copy_ps'),'primary')}</div>
+ <details><summary>${msg('ui.send_these_instructions_in_any_desktop_codex')}</summary>
+ <textarea id="cxPromptText" readonly rows="5">${esc(command)}</textarea>${deskButton('copy',msg('ui.copy_instructions'),'softBtn')}</details></div>`)
 }
 root.addEventListener('input',e=>{
  if(e.target.id==='cxSearch')projectChoices(overviewData.device)
@@ -546,6 +565,13 @@ root.addEventListener('click',async e=>{
   finally{setTimeout(()=>{b.disabled=false;b.innerHTML=refreshMark+msg('ui.check_again')},1200)}
   return
  }
+ if(k==='remove-cloud'){
+  const panel=$('#cloudGuide'),data={bot:panel.dataset.bot,binding:panel.dataset.binding}
+  const dialog=$('#cxDialog');dialog.close()
+  if(!await askConfirm(msg('ui.unlink_cloud',{name:providers[id].name})))return cloudModal(id)
+  await cloudApi('disconnect',id,data)
+  return detect(id)
+ }
  if(k==='copy-code'){await navigator.clipboard.writeText($('#cloudGuide code').textContent);b.textContent=msg('ui.copied');return}
  if(k==='cloud-copy'){await navigator.clipboard.writeText($('#cloudGuide textarea').value);b.textContent=msg('ui.copied');return}
  if(['cloud','invite','routine','verify-bot','event-test','add-bot','edit-bot'].includes(k)){
@@ -561,8 +587,8 @@ root.addEventListener('click',async e=>{
  if(k==='verify')return await verify()
  if(k==='members')return await enrollment()
  if(k==='switch')return $('#cxBoard').classList.toggle('choose')
- if(k==='copy'){
-  await navigator.clipboard.writeText($('#cxGuide textarea').value)
+ if(k==='copy'||k==='copy-ps'){
+  await navigator.clipboard.writeText($('#cxGuide '+(k==='copy'?'#cxPromptText':'#cxCommand')).value)
   if(!b.isConnected)return
   waitingForPC=true;b.textContent=msg('ui.copied')
   renderBinding(overviewData)

@@ -17,10 +17,10 @@ from urllib.parse import urlsplit
 ROOT = Path(__file__).resolve().parent
 start = time.monotonic()
 
-def progress(detail):
+def progress(detail,pct):
     path=os.getenv("COGNIVA_PROGRESS")
     if path:
-        Path(path).write_text(detail+"\n",encoding="utf8")
+        Path(path).write_text(f"{pct}|{detail}\n",encoding="utf8")
 
 def log(msg):
     print(f"[{time.monotonic()-start:5.1f}s] {msg}", flush=True)
@@ -80,7 +80,7 @@ def model():
     with urllib.request.urlopen(url,timeout=60) as resp,partial.open("wb") as out:
         while chunk:=resp.read(1024*1024):
             out.write(chunk)
-            progress(f"OpenViking · {min(99,out.tell()*100//47886240)}%")
+            progress(f"OpenViking · {min(99,out.tell()*100//47886240)}%",45+min(14,out.tell()*15//47886240))
             if out.tell()%(10*1024*1024)==0:
                 log(f"本地索引模型 {out.tell()*100//47886240}%")
     if not matches(partial):
@@ -132,7 +132,7 @@ def ready(wait):
     last=None
     while True:
         state=check()
-        progress(f"检查 / Checks · {sum(bool(x) for x in state.values())}/5")
+        progress(f"检查 / Checks · {sum(bool(x) for x in state.values())}/5",80+min(15,3*sum(bool(x) for x in state.values())))
         if last!=state:
             log("　".join(f"{k} {'正常' if v else '未就绪'}" for k,v in state.items()))
             last=state
@@ -198,7 +198,7 @@ def install():
     images=sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines()))
     for n,image in enumerate(images,1):
         component=image.split("@")[0].split(":")[0].split("/")[-1]
-        progress(f"{component}  {n}/{len(images)}")
+        progress(f"{component}  {n}/{len(images)}",(n-1)*45//len(images))
         log(image.split("@")[0])
         if image.startswith("cogniva/paperclip:"):
             paperclip_image(image)
@@ -217,23 +217,23 @@ def install():
                 run("docker","image","inspect",image,"--format","{{.Id}}",capture=True)
             else:
                 run("docker","pull",image)
-    progress("OpenViking · 48 MB")
+    progress("OpenViking · 48 MB",45)
     model()
-    progress("工作区 / Workspace")
+    progress("工作区 / Workspace",60)
     log("3/6　准备私人空间、数据库和首次登录文件")
     password,_=credentials()
     dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
-    progress("OpenBao")
+    progress("OpenBao",68)
     log("4/6　启动凭证服务并检查解封状态")
     dc("up","-d","openbao")
     dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","vault")
     dc("run","--rm","--no-deps","-T","prepare","python","ops/locker.py")
-    progress("启动 / Starting")
+    progress("启动 / Starting",75)
     log("5/6　启动成员协作、知识库和网页")
     dc("up","-d","indexer","paperclip","openviking","assistant","web")
     log("6/6　等待基础服务通过实际检查")
     ready(180)
-    progress("Paperclip · 初始化 / Setup")
+    progress("Paperclip · 初始化 / Setup",97)
     log("初始化 Paperclip 工作空间及本地成员接口")
     dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
     marker.write_text("2\n",encoding="ascii")

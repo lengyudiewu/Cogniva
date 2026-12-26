@@ -2,8 +2,8 @@
 # Public bootstrap. Only the terminal receives the initial login details.
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
-version=v0.3.0-preview.4
-checksum=26d3cc5d98caa79f2f76fd21e4e7ceed948a788b60d0a25b06fb47f231fe3a9e
+version=v0.3.0-preview.5
+checksum=4645149b586468fc6c24d549391582fb2010b7effe922137e983e811671751c1
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -30,36 +30,64 @@ finish() {
 }
 die() { hint=$1; exit 1; }
 completed=0
+finished=()
 meter() {
-    local filled='##################' empty='------------------'
-    printf '[%s%s] %3d%%' "${filled:0:completed*3}" "${empty:completed*3}" "$((completed*100/6))"
+    local pct=$1 filled='################' empty='----------------'
+    printf '[%s%s] %3d%%' "${filled:0:pct*16/100}" "${empty:pct*16/100}" "$pct"
+}
+checkpoint() {
+    if [[ -n $work ]]; then printf '%s|%s\n' "$1" "${2:-}" >"$work/progress"; fi
+}
+display() {
+    local current=$1 detail=$2 total i frame
+    total=$(((100*completed+current)/6))
+    if [[ -t 1 && ${TERM:-xterm} != dumb ]]; then
+        frame=$(printf '\r\033[K总进度 / Total  %s  %d/6' "$(meter "$total")" "$completed"
+            for ((i=0;i<completed;i++)); do
+                printf '\n\r\033[K%d. %s  %s ✓' "$((i+1))" "${finished[i]}" "$(meter 100)"
+            done
+            if ((completed<6)); then
+                printf '\n\r\033[K%d. %s  %s  %s  %02d:%02d' "$((completed+1))" "$label" "$(meter "$current")" "${detail:0:12}" "$((SECONDS/60))" "$((SECONDS%60))"
+            fi)
+        printf '\033[%dA%s' "$((completed<6?completed+1:6))" "$frame"
+    else
+        printf '总进度 / Total  %s  %d/6\n' "$(meter "$total")" "$completed"
+    fi
 }
 begin() {
-    label=$1; hint=$2; bar=$(meter)
+    label=$1; hint=$2
     [[ -z $log ]] || printf '\n[%s] %s\n' "$(date -u +%FT%TZ)" "$label" >>"$log"
     if [[ -t 1 && ${TERM:-xterm} != dumb ]]; then
+        printf '\n'
         (
             trap - EXIT INT TERM
-            i=0; frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
+            i=0; frames='⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'; current=0; detail=
             while :; do
-                detail=
-                if [[ -n $work && -s "$work/progress" ]]; then
-                    read -r detail <"$work/progress" || :
+                if [[ -n $work && -s "$work/progress" ]] && IFS='|' read -r pct note <"$work/progress" && [[ $pct =~ ^[0-9]{1,2}$ ]]; then
+                    if ((pct>=current)); then current=$pct; detail=$note; fi
                 fi
-                printf '\r\033[K%s %s %s  %s  %02d:%02d' "$bar" "${frames:i++%10:1}" "$label" "$detail" "$((SECONDS/60))" "$((SECONDS%60))"
-                sleep .2
+                display "$current" "${frames:i++%10:1} ${detail}"
+                sleep .3
+
             done
         ) </dev/null &
         spin=$!
     else
-        printf '%s  %s\n' "$bar" "$label"
+        display 0 ''
+        printf '%d. %s  %s\n' "$((completed+1))" "$label" "$(meter 0)"
     fi
 }
 done_step() {
     stop_spinner
     if [[ -n $work ]]; then : >"$work/progress"; fi
+    finished+=("$label")
     completed=$((completed+1))
-    printf '%s ✓ %s\n' "$(meter)" "$label"
+    if [[ -t 1 && ${TERM:-xterm} != dumb ]]; then
+        if ((completed==6)); then display 0 ''; printf '\n'; fi
+    else
+        printf '%d. %s  %s ✓\n' "$completed" "$label" "$(meter 100)"
+        if ((completed==6)); then display 0 ''; fi
+    fi
 }
 quiet() {
     "$@" </dev/null 2>&1 | sed -u -E \
@@ -93,7 +121,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖 / Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.[23] ]] || die '版本不匹配 / Check the installed version.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.[234] ]] || die '版本不匹配 / Check the installed version.'
     elif command -v ss >/dev/null && [[ -n $(ss -H -ltn '( sport = :80 or sport = :443 )') ]]; then
         die '端口 80 或 443 已占用 / Free TCP ports 80 and 443.'
     fi
@@ -101,9 +129,11 @@ main() {
     log=$(mktemp /var/log/cogniva-install.XXXXXXXX)
     work=$(mktemp -d /opt/.cogniva.XXXXXXXX)
     done_step
-    if [[ $prior == v0.3.0-preview.[23] ]]; then
+    if [[ $prior == v0.3.0-preview.[234] ]]; then
+        printf '\n'
         read -r -p "检测到旧版。保留数据和域名并更新？服务将短暂重启 / Update and restart? [y/N] " answer </dev/tty
         if [[ $answer != [yY] ]]; then failed=0; echo '  已取消 / Cancelled'; return; fi
+        printf '\n'
     fi
     umask 022
     unset DOCKER_HOST DOCKER_CONTEXT COMPOSE_FILE COMPOSE_PROFILES COMPOSE_PROJECT_NAME
@@ -121,10 +151,13 @@ main() {
             if dpkg-query -W docker-ce-cli >/dev/null 2>&1; then packages+=(docker-buildx-plugin)
             else packages+=(docker-buildx); fi
         fi
+        checkpoint 35
         quiet apt-get -o Acquire::Retries=3 --no-remove install -y "${packages[@]}"
     fi
+    checkpoint 75
     docker info >/dev/null 2>&1 || quiet systemctl enable --now docker
     quiet docker compose version
+    checkpoint 90
     quiet docker buildx version
     done_step
     begin '识别访问地址 / Network' '请检查公网 IPv4 和网络 / Check public IPv4 connectivity.'
@@ -138,8 +171,10 @@ main() {
     if [[ -z $domain ]]; then
         stop_spinner
         read -r -p "无法识别公网 IP，请输入公网 IPv4 或已解析的域名 / Public IPv4 or DNS name  " domain </dev/tty
+        printf '\n\n\n'
         domain=${domain,,}
     fi
+    checkpoint 70
     if public_ip <<<"$domain" >/dev/null; then
         export SITE_TYPE=ip
     elif domain_ok "$domain"; then
@@ -155,10 +190,13 @@ main() {
         fi
         archive=$work/archive.tgz
         quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64.tar.gz" -o "$archive"
+        checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
+        checkpoint 75
         quiet tar -xzf "$archive" -C "$work/app" --no-same-owner
         printf '%s %s\n' "$version" "$domain" >"$work/app/.release"
+        checkpoint 90
         if [[ -n $prior ]]; then
             hint='请检查旧版文件或备份目录 / Check the previous files or backup directory.'
             quiet python3 -I -B "$work/app/ops/upgrade.py" "$dir"
@@ -173,7 +211,7 @@ main() {
     begin '部署基础服务 / Services' '检查网络、磁盘和服务日志 / Check the log, disk space and registry access.'
     if ! quiet python3 -I -B install.py; then
         if [[ -s "$work/progress" ]]; then
-            read -r service <"$work/progress" || :
+            IFS='|' read -r _ service <"$work/progress" || :
             label="$label · $service"
         fi
         if grep -qi "no space left on device" "$log"; then
@@ -186,6 +224,7 @@ main() {
     done_step
     begin '配置安全访问 / HTTPS' '检查公网 IP、DNS 及 80/443 入站规则 / Check public IP, DNS and TCP 80/443.'
     quiet docker compose -p cogniva -f compose.yaml -f edge.yaml up -d --no-deps ingress
+    checkpoint 50
     for i in {1..48}; do
         if curl --noproxy '*' -fsS --max-time 5 --connect-to "$domain:443:127.0.0.1:443" "$COGNIVA_ORIGIN/api/health" 2>>"$log" | grep -q '"ok"' &&
            curl --noproxy '*' -fsS --max-time 5 --connect-to "$domain:443:127.0.0.1:443" "$COGNIVA_ORIGIN/" 2>>"$log" | grep -Fq 'Cogniva'; then

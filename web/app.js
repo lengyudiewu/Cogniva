@@ -56,7 +56,7 @@ function page(html,title){
 function frame(content,title,step){
  page(`<div id="start"><div class="wrap"><div class="art">${brand}</div>
  <div class="flow ${step?'':'login'}">${step?`<div class="row subtle">${msg('ui.setup')}${logout}</div>`:''}
- ${step?'':languagePicker(true)}<div class="main">${step?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((name,i)=>`<span class="${i<step?'active':''}">${name}</span>`).join('')}</div>`:''}
+ ${step?'':languagePicker(true)}<div class="main">${step?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.aux_short'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((name,i)=>`<span class="${i<(step>=4?step+1:step)?'active':''}">${name}</span>`).join('')}</div>`:''}
  <h1>${title}</h1>${content}<p id="error" role="alert" hidden></p></div>
  <small>知衍 Cogniva</small></div></div></div>`,title)
 }
@@ -127,10 +127,14 @@ function domainFields(){
  <small class="siteHint">${msg(/^[.0-9]+$/.test(s.address)?'ui.site_hint':'ui.site_existing',{address:esc(s.address)})}</small>
  <div role="status" id="siteStatus" hidden></div>`
 }
+function siteButton(){
+ if($('#siteAction'))$('#siteAction').textContent=msg($('#domain').value.trim()?'ui.apply_and_open':'ui.use_ip')
+}
 function siteSetup(){
  frame(`<form id="siteSetup">${zonePicker()}${domainFields()}
  <div class="row actions"><button type="button" class="exitInitial" data-act="out">${msg('ui.sign_out')}</button>
- <button class="primary" type="submit">${msg('ui.next')} ${icon('arrow',16)}</button></div></form>`,msg('ui.site_setup'))
+ <button class="primary" type="submit"><span id="siteAction"></span> ${icon('arrow',16)}</button></div></form>`,msg('ui.site_setup'))
+ $('#domain').oninput=siteButton;siteButton()
  clock()
 }
 function sitePanel(){
@@ -184,16 +188,21 @@ async function check(){
  const result=await api('checks')
  if(seq!==generation||!result)return
  $('#services').innerHTML=serviceRows(result)
+ let device,request
  if($('#finish')){
   const validZone=state.zones.includes(state.zone)
   result.timezone=validZone
   $('#services').insertAdjacentHTML('beforeend',`<div class="service"><span>${msg('ui.time_zone')} <small>${esc(zoneLabel(state.zone))}</small></span><span class="state ${validZone?'good':'bad'}">${validZone?msg('ui.ready'):msg('ui.unavailable')}</span></div>`)
-  const device=(await desktopApi('status')).device
+  ;({device,request}=await desktopApi('status'))
   if(seq!==generation||!$('#finish'))return
   if(device&&seq===generation){
    result.desktop=device.online
    $('#services').insertAdjacentHTML('beforeend','<div class="service"><span class="identity">'+cxMark+(msg('ui.local_codex')+"</span><span class=\"state ")+(device.online?'good">'+msg('ui.ready'):'bad">'+msg('ui.reconnect_member'))+'</span></div>')
   }
+ }
+ if($('#finish')&&!device){
+   const text=msg(request?'ui.cx_pending':waitingForPC?'ui.cx_no_signal':'ui.not_connected')
+   $('#services').insertAdjacentHTML('beforeend',`<div class="service"><span class="identity">${cxMark}${msg('ui.local_codex')}</span><span class="state">${text}</span></div>`)
  }
  if($('#finish')){
   const clouds=await Promise.all(Object.keys(providers).map(detect))
@@ -259,7 +268,7 @@ async function load(){
  if(!state)return
  if(state.mustChangePassword)return firstPassword()
  if(state.assistant.active)names.assistant=msg('ui.assistant_channels');else delete names.assistant
- if(['install','profile','model','channels'].includes(state.step))return setupView(state.step)
+ if(['install','profile','model','roles','channels'].includes(state.step))return setupView(state.step)
  if(state.step==='choose')return choose()
  if(state.step==='check')return enrollment()
  return workspace()

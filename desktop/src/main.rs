@@ -92,7 +92,17 @@ fn post(url: &str, key: &str, data: &V) -> Result<V> {
     );
     proc.stdin.take().unwrap().write_all(cfg.as_bytes())?;
     let o = proc.wait_with_output()?;
-    ensure!(o.status.success(), "知衍暂不可达");
+    if !o.status.success() {
+        let reason = match o.status.code() {
+            Some(6) => "域名解析失败 / DNS failed",
+            Some(7) => "无法连接服务器 / Connection failed",
+            Some(22) => "工作台拒绝请求，请核对地址 / Server rejected request",
+            Some(28) => "请求超时，请检查网络和代理 / Request timed out",
+            Some(35 | 60) => "HTTPS 握手或证书校验失败 / TLS verification failed",
+            _ => "工作台暂不可达 / Workbench unreachable",
+        };
+        anyhow::bail!("{reason} (curl {})", o.status.code().unwrap_or(-1))
+    }
     Ok(serde_json::from_slice(&o.stdout)?)
 }
 struct Codex {
@@ -784,12 +794,14 @@ fn main() -> Result<()> {
     } else {
         roots[0].clone()
     };
+    println!("正在启动本地 Codex / Starting Codex...");
     let mut codex = Codex::new(&working_dir)?;
+    println!("正在连接 / Connecting to {url}");
     let mut catalog = None;
     let mut groups: Option<Vec<V>> = None;
     let live = Arc::new(std::sync::Mutex::new(json!({})));
-    let mut models = codex.models().unwrap_or_default();
-    let mut model_check = Instant::now();
+    let mut models = Vec::new();
+    let mut model_check: Option<Instant> = None;
     let mut updated = Instant::now();
     type Task = (String, Arc<AtomicBool>, thread::JoinHandle<V>);
     let mut current: Option<Task> = None;
@@ -799,7 +811,8 @@ fn main() -> Result<()> {
         None
     };
     let mut connected = false;
-    let mut notified = false;
+    let mut notified = String::new();
+    let mut last_error = String::new();
     let mut refresh = true;
     loop {
         if current.as_ref().is_some_and(|c| c.2.is_finished()) {
@@ -812,12 +825,13 @@ fn main() -> Result<()> {
             && current.is_none()
             && (refresh || updated.elapsed() > Duration::from_secs(12))
         {
-            if model_check.elapsed() > Duration::from_secs(if models.is_empty() { 30 } else { 600 })
-            {
+            if model_check.is_none_or(|t| {
+                t.elapsed() > Duration::from_secs(if models.is_empty() { 30 } else { 600 })
+            }) {
                 if let Ok(items) = codex.models() {
                     models = items
                 }
-                model_check = Instant::now();
+                model_check = Some(Instant::now());
             }
             if roots == ["*"] {
                 if let Ok(projects) = codex.projects() {
@@ -839,18 +853,32 @@ fn main() -> Result<()> {
         let mut pulse = live.lock().unwrap().clone();
         pulse["pending"] = V::Null;
         let body = json!({"live":pulse,"groups":if connected&&catalog.is_some(){groups.as_ref()}else{None},"join":join,"machine":machine,"roots":roots,"threads":catalog,"models":if connected && catalog.is_some(){Some(&models)}else{None},"result":outcome,"accepted":current.as_ref().map(|c|&c.0)});
-        let Ok(r) = post(url, key, &body) else {
-            if connected {
-                println!("连接中断，正在重新连接。");
-                connected = false
+        let r = match post(url, key, &body) {
+            Ok(r) => {
+                last_error.clear();
+                r
             }
-            thread::sleep(Duration::from_secs(3));
-            continue;
+            Err(err) => {
+                let message = err.to_string();
+                if last_error != message {
+                    eprintln!("{message}，3 秒后重试 / Retrying in 3s. Ctrl+C 退出");
+                    last_error = message;
+                }
+                connected = false;
+                notified.clear();
+                thread::sleep(Duration::from_secs(3));
+                continue;
+            }
         };
         if r["waiting"] == true {
-            if !notified && r["code"].is_string() {
-                println!("请在知衍核对本机编号 {}", field(&r, "code")?);
-                notified = true
+            let code = r["code"].as_str().unwrap_or("-");
+            if notified != code {
+                if code == "-" {
+                    println!("已有其他连接等待确认 / Another request is pending");
+                } else {
+                    println!("请返回知衍确认本机编号 / Confirm in Cogniva: {code}");
+                }
+                notified = code.to_owned();
             }
             thread::sleep(Duration::from_secs(2));
             continue;

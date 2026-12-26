@@ -46,7 +46,7 @@ def management():
         req=Request(base+"/api/"+path,None if data is None else json.dumps(data).encode(),
             headers={"Origin":base,"Cookie":auth["cookie"],"Content-Type":"application/json"},method=method)
         try:
-            with build_opener(ProxyHandler({})).open(req,timeout=18) as f:return json.load(f)
+            with build_opener(ProxyHandler({})).open(req,timeout=18) as f:return None if f.status==204 else json.load(f)
         except HTTPError as e:
             if e.code in (401,403):raise Problem("api.paperclip_auth") from None
             if e.code==409:raise Problem("api.connection_changed") from None
@@ -144,12 +144,19 @@ def handle(db,op,data):
     reusable=(until>time.time() and item.get("endpoint")==public+"/mcp/runner"
               and b.get("status")=="pairing" and (not bid or bid==b.get("id")))
     if not reusable:_pending.pop(previous[0],None)
+    if op=="disconnect":
+        if data.get("bot")!=previous[0] or not b.get("id") or b["id"]!=data.get("binding"):raise Problem("api.connection_changed")
+        if b.get("assignment") or info.get("queuedTaskCount"):raise Problem("api.wait_task")
+        call(path,None,"DELETE")
+        _pending.pop(previous[0],None)
+        if (call(path).get("binding") or {}).get("connected"):raise Problem("api.connection_changed")
+        return {"ok":True}
     if op=="guide" and reusable:
-        return dict(phase="pairing",agent=previous[0],name=previous[1],**item)
+        return dict(phase="pairing",agent=previous[0],name=previous[1],binding=b.get("id"),**item)
     if op=="invite" and (not b or b.get("status")=="pairing"):
         if not info.get("canConfigureConnection"):return {"phase":"approval"}
         pair=call(path,{"replaceBindingId":b["id"]} if b else {})
-        return dict(phase="pairing",name=previous[1],agent=previous[0],**remember(previous[0],public,pair))
+        return dict(phase="pairing",name=previous[1],agent=previous[0],binding=pair.get("bindingId"),**remember(previous[0],public,pair))
     if op=="event-test" and key=="dot":
         if not (b.get("connected") and b.get("subscriptionVerified")):raise Problem("api.dot_offline")
         if not b.get("hasPendingChallenge") and not b.get("wakeVerified"):
@@ -179,7 +186,7 @@ def handle(db,op,data):
         if key=="dot" and b.get("hasPendingChallenge"):phase="checking"
         if b.get("connected") and b.get("wakeVerified") and b["status"]=="ready" and info.get("agentLifecycleState")=="ready":phase="ready"
     elif not info.get("canConfigureConnection"):phase="approval"
-    result={"phase":phase,"hasGuide":reusable,"name":previous[1],"busy":bool(b.get("assignment")),"subscribed":bool(b.get("subscriptionVerified"))}
+    result={"phase":phase,"agent":previous[0],"binding":b.get("id"),"hasGuide":reusable,"name":previous[1],"busy":bool(b.get("assignment")),"subscribed":bool(b.get("subscriptionVerified"))}
     if key=="grok":
         routine=b.get("routine") or {}
         result.update(agent=previous[0],shared=previous[0]==shared_bot(db),bots=bots(db),binding=b.get("id"),revision=routine.get("revision",0),
