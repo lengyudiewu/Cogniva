@@ -14,9 +14,13 @@ def apply(source,root):
     # R3 introduced a package checksum on the second line.
     if version=="v0.3.0-preview.7":
         if len(release)>1:
-            if release[1]!="1fea093638e83e53ebb7ceaa45f404d9ae11ae9ddd0c7cacebc981a9b75c92f0":
+            revisions={
+                "1fea093638e83e53ebb7ceaa45f404d9ae11ae9ddd0c7cacebc981a9b75c92f0":"-r3",
+                "6d8aa4f80d12eba2d0310219343432091c963dc329786e18560258c00ce88fe0":"-r4",
+            }
+            if release[1] not in revisions:
                 raise SystemExit("Unsupported build")
-            version+="-r3"
+            version+=revisions[release[1]]
         elif (root/"web/cogniva.svg").is_file():
             version+="-r2"
     updates=updates[version]

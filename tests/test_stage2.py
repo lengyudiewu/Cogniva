@@ -10,6 +10,20 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import studio
 
 class StudioTests(unittest.TestCase):
+    def test_workbench_recent_draft(self):
+        personal=self.call("chat-new")["id"]
+        work=self.call("chat-new",persona="workbench")["id"]
+        self.call("chat-draft",id=personal,value="personal")
+        self.call("chat-draft",id=work,value="workspace"*10)
+        def recent():
+            return self.call("chat-list",persona="workbench")["items"]
+        self.assertEqual(len(recent()),1)
+        self.assertEqual(recent()[0]["preview"],("workspace"*10)[:48])
+        self.assertEqual(self.call("chat-list")["items"][0]["preview"],"")
+        self.assertEqual(self.call("chat-read",id=work,persona="workbench")["chat"]["draft"],"workspace"*10)
+        self.call("chat-archive",id=work)
+        self.assertEqual(recent()[0]["preview"],"")
+
     def test_profile_isolation_and_legacy_chat(self):
         personal=self.call("chat-new")["id"]
         self.db.execute("DELETE FROM chat_options WHERE chat=?",(personal,))

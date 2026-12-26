@@ -311,7 +311,8 @@ def chats(db,action,d):
     persona=d.get("persona","personal")
     ensure(persona in ("personal","workbench"),"api.format")
     if action=="list":
-        return {"items":[dict(r) for r in db.execute("""SELECT id,title,folder,pin,archived,created,updated
+        return {"items":[dict(r) for r in db.execute("""SELECT id,title,folder,pin,archived,created,updated,
+             CASE WHEN persona='workbench' AND NOT archived THEN substr(trim(draft),1,48) ELSE '' END AS preview
              FROM chats LEFT JOIN chat_options ON chats.id=chat_options.chat WHERE COALESCE(persona,'personal')=?
              ORDER BY pin DESC,updated DESC,chats.rowid DESC""",(persona,))],
                 "folders":[r[0] for r in db.execute("SELECT name FROM folders ORDER BY rowid")]}
@@ -357,7 +358,9 @@ def chats(db,action,d):
     elif action=="pin":
         db.execute("UPDATE chats SET pin=1-pin WHERE id=?",(cid,))
     elif action=="draft":
-        db.execute("UPDATE chats SET draft=? WHERE id=?",(d.get("value","")[:30000],cid))
+        value=d.get("value","")[:30000]
+        if value!=chat["draft"]:
+            db.execute("UPDATE chats SET draft=?,updated=? WHERE id=?",(value,now() if who=="workbench" else chat["updated"],cid))
     elif action=="choice":
         settings=config(db)
         name=d.get("model")

@@ -147,12 +147,12 @@ async function mounted(){
 }
 async function latest(){state=await api('state');if(!state)throw Error(msg('ui.please_sign_in_again'))
  if(cfg().active)names.assistant=msg('ui.assistant_channels');else delete names.assistant}
-async function setupView(which,role='main',expanded=false){
+async function setupView(which,role='main',reuseMeta=false){
  if(floating&&$('#start'))await closeFloat()
  const seq=generation
  if(which==='profile')modelInfo=studio('info').catch(()=>null)
  if(which==='model'||which==='roles'){
-  const ready=expanded?meta:await modelInfo
+  const ready=reuseMeta?meta:await modelInfo
   modelInfo=null
   meta=ready?.catalog&&Object.keys(ready.catalog).length?ready:await studio('info')
  }
@@ -171,12 +171,6 @@ async function setupView(which,role='main',expanded=false){
  </div></div></div>`,titles[which])
  const actions=$('.setup .actions')
  if(actions)actions.before($('#error'))
- if(which==='roles'){
-  const details=$('#roles details')
-  if(details)details.addEventListener('toggle',()=>{
-   if(details.open&&details.isConnected&&!expanded)$('#roles').scrollTop=details.offsetTop-8
-  })
- }
  if(which==='install')return progress()
  if(which==='profile'){renderPhoto('personal');renderPhoto('work')}
  if(which==='model'){
@@ -232,17 +226,12 @@ const roleLabel=k=>msg(`ui.role_${k}`)
 const roleModel=()=>modelRole==='main'?cfg().model:cfg().routes?.[modelRole]
 function rolePicker(){
  const roles=meta.roles||[]
-
- const selected=roles.filter(k=>cfg().routes?.[k])
  const item=k=>{
   const m=cfg().routes?.[k]
   const status=m?m.provider+' · '+m.id:k==='workbench'?msg('ui.inherit'):msg(k==='fallback'?'ui.no_backup_model':'ui.native_auto')
   return `<div class="roleItem"><div><b>${roleLabel(k)}</b><small>${esc(status)}</small></div>${act('role',msg(m?'ui.role_change':'ui.role_set'),'softBtn',k)}</div>`
  }
- const top=Array.from(new Set([...roles.slice(0,4),...selected]))
- const rest=roles.filter(k=>!top.includes(k))
- return `<div id="roles"><div class="roleItem"><div><b>${msg('ui.personal_default')}</b><small>${esc(cfg().model.provider+' · '+cfg().model.id)}</small></div>${act('edit',msg('ui.role_change'),'softBtn','model')}</div>${top.map(item).join('')}
- ${rest.length?`<details><summary>${msg('ui.more_roles')}<span>${rest.length}</span></summary>${rest.map(item).join('')}</details>`:''}</div>
+ return `<div id="roles"><div class="roleItem"><div><b>${msg('ui.personal_default')}</b><small>${esc(cfg().model.provider+' · '+cfg().model.id)}</small></div>${act('edit',msg('ui.role_change'),'softBtn','model')}</div>${roles.map(item).join('')}</div>
  <div class="row actions">${act('edit',msg('ui.back'),'softBtn','model')}${state.step==='home'?act('manage',msg('ui.done'),'primary'):act('edit',msg('ui.next'),'primary','channels')}</div>`
 }
 function chooseRole(role){
@@ -271,9 +260,8 @@ function editRole(){
 }
 async function rolesUpdated(updated){
  Object.assign(state,updated)
- const more=$('#roles details')?.open,offset=$('#roles')?.scrollTop
+ const offset=$('#roles')?.scrollTop
  await setupView('roles','main',true)
- if(more&&$('#roles details'))$('#roles details').open=true
  if(offset&&$('#roles'))$('#roles').scrollTop=offset
 }
 function modelData(f){
@@ -578,13 +566,13 @@ function groupRows(){
  for(const folder of [...(archive?[]:[null]),...allChats.folders,'']){
   const key=folder===null?'pinned':'folder:'+folder
   const label=folder===null?msg('ui.pinned'):folder||msg('ui.ungrouped')
-  const items=allChats.items.filter(c=>!!c.archived===archive&&(archive||!c.pin?c.folder:null)===folder&&c.title.toLowerCase().includes(q))
+  const items=allChats.items.filter(c=>!!c.archived===archive&&(archive||!c.pin?c.folder:null)===folder&&(c.title||c.preview||'').toLowerCase().includes(q))
   if(!items.length&&(archive||q||folder===null))continue
   parts+=`<details data-group="${esc(key)}" ${!q&&folded.has(key)?'':'open'}><summary>${icon('expand',13)}${icon(folder===null?'pin':'folder',17)}<span>${esc(label)}</span></summary>`
   for(const c of items){
-   const tip=(c.folder||msg('ui.ungrouped'))+' · '+c.title+msg('ui.created')+dateStr(c.created)
+   const tip=(c.folder||msg('ui.ungrouped'))+' · '+(c.title||c.preview||msg('ui.untitled'))+msg('ui.created')+dateStr(c.created)
    parts+=`<div class="thread ${current===c.id?'here':''}">
-   <button data-x="select" data-v="${c.id}" title="${esc(tip)}"><span>${esc(c.title)}</span>${archive?`<small>${msg('ui.archived_2')} ${dateStr(c.archived)}</small>`:''}</button>
+   <button data-x="select" data-v="${c.id}" title="${esc(tip)}"><span>${esc(c.title||c.preview||msg('ui.untitled'))}</span>${archive?`<small>${msg('ui.archived_2')} ${dateStr(c.archived)}</small>`:''}</button>
    ${archive?act('archive',msg('ui.restore'),'mini',c.id)+act('delete',msg('ui.delete'),'mini',c.id):act('archive',icon('archive',16),'mini quick',c.id)+act('more','•••','mini',c.id)}</div>`
   }
   parts+=(items.length?'':("<small>"+msg('ui.no_chats_yet')+"</small>"))+'</details>'
@@ -709,9 +697,71 @@ async function showPanel(key){
  return view===dest&&!!$('#desk')
 }
 function mountBubble(){
-  if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
-  $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${act('new','＋','toggle')}${act('expand-chat','↗','toggle')}${act('min','×','toggle')}</div></div><div id="conversation"></div></div>`
-  for(const [i,t] of [msg('ui.new_chat_2'),msg('ui.open_in_chats'),msg('ui.collapse')].entries())$('.bubble').querySelectorAll('.toggle')[i].title=t
+ if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
+ const controls=[['recentChats',icon('clock',18),'history'],['new','＋','new_chat_2'],['expand-chat','↗','open_in_chats'],['min','×','collapse']]
+ $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${controls.map(([k,mark])=>act(k,mark,'toggle')).join('')}</div></div>
+ <section id="recentChats" hidden><h2>${msg('ui.history')}</h2>
+ <div>${icon('search',16)}<input type="search" autocomplete="off" id="recentFilter" placeholder="${msg('ui.search_chats')}" aria-label="${msg('ui.search_chats')}"></div>
+ <div id="recentItems" aria-live="polite"></div></section><div id="conversation"></div></div>`
+ $('.bubble').querySelectorAll('.toggle').forEach((el,i)=>{
+  el.title=msg('ui.'+controls[i][2]);el.setAttribute('aria-label',el.title)
+ })
+ const toggle=$('[data-x=recentChats]')
+ toggle.setAttribute('aria-controls','recentChats')
+ toggle.setAttribute('aria-expanded','false')
+ $('.bubble').onkeydown=e=>{
+  if(e.key==='Escape'&&!$('#recentChats').hidden){
+   e.preventDefault();hideRecent()
+  }
+ }
+}
+function hideRecent(focus=true){
+ $('#recentChats').hidden=true
+ $('[data-x=recentChats]').setAttribute('aria-expanded','false')
+ $('#conversation').hidden=false
+ if(focus)$('.composer textarea')?.focus()
+}
+function renderRecent(items){
+ const query=$('#recentFilter').value.trim().toLowerCase()
+ const fmt=new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+ $('#recentItems').innerHTML=items.filter(c=>!c.archived&&(c.title||c.preview)&&
+   [c.title,c.preview,c.folder].some(v=>(v||'').toLowerCase().includes(query))).map(c=>{
+  const active=c.id===current,showDraft=c.preview&&sending!==c.id
+  const name=c.title||c.preview
+  const stamp=fmt.format(1000*(c.updated||c.created))
+  return `<button type="button" data-x="resumeRecent" data-v="${esc(c.id)}" aria-current="${active}" title="${esc(name)}">
+   <span>${icon(c.pin?'pin':'chat',16)}<b>${esc(name)}</b>${active?icon('check',16):''}</span>
+   <small>${showDraft?`<em>${msg('ui.draft')}</em>`:''}<span>${esc(showDraft&&c.title?c.preview:c.folder||'')}</span><time>${esc(stamp)}</time></small></button>`
+ }).join('')||`<p>${msg(query?'ui.no_matching_chats':'ui.no_chats_yet')}</p>`
+}
+async function toggleRecent(b){
+ const panel=$('#recentChats'),input=$('#recentFilter')
+ if(!panel.hidden)return hideRecent()
+ closeDial()
+ $('#conversation').hidden=true
+ panel.hidden=false
+ b.setAttribute('aria-expanded','true')
+ input.value='';input.oninput=null
+ $('#recentItems').textContent=msg('ui.loading_chat')
+ if(matchMedia('(pointer:fine)').matches)input.focus()
+ try{
+  await draft()
+  if(!panel.isConnected||panel.hidden)return
+  const {items}=await studio('chat-list',{persona:'workbench'})
+  if(!panel.isConnected||panel.hidden)return
+  input.oninput=()=>renderRecent(items)
+  renderRecent(items)
+ }catch(e){if(panel.isConnected)hideRecent();throw e}
+}
+async function resumeRecent(id){
+ if(current===id)return hideRecent()
+ const panel=$('#recentChats'),seq=++chatSeq
+ const data=await studio('chat-read',{persona:'workbench',id})
+ if(!panel.isConnected||panel.hidden||seq!==chatSeq)return
+ if(data.chat.archived){hideRecent(false);return toggleRecent($('[data-x=recentChats]'))}
+ thread=data;floatId=current=id
+ hermesChoices.set(id,data.choice||{})
+ hideRecent(false);drawChat();$('.composer textarea')?.focus()
 }
 async function navigateReply(key,id){
  if(!Object.hasOwn(pageActions(),key)||current!==id||persona()!=='workbench')return
@@ -735,6 +785,8 @@ async function chatAction(k,id,b){
   mountBubble()
   await openChat();$('.composer textarea')?.focus();return
  }
+ if(k==='recentChats')return toggleRecent(b)
+ if(k==='resumeRecent')return resumeRecent(id)
  if(k==='min')return closeFloat()
  if(k==='suggest'){$('.composer textarea').value=id;$('.composer textarea').focus();return draft()}
  if(k==='conversation'){

@@ -236,11 +236,6 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .reply button.pageAction{display:flex;margin-top:10px;white-space:normal;color:#284dbb}
 
 #roles,.homeTargets{margin:18px 0;padding:0 16px;border:1px solid var(--line);border-radius:14px;background:#fbfcff;font-size:14px}
-#roles summary{display:flex;width:100%;gap:9px;padding:0;border:0;background:none;justify-content:flex-start;cursor:pointer;min-height:46px;font-weight:600;color:#21385a}
-#roles summary:after{content:'';width:7px;height:7px;border:solid currentColor;border-width:0 1.6px 1.6px 0;transform:rotate(45deg);margin:-4px 5px 0 auto}
-#roles[open]>summary:after,#roles details[open]>summary:after{transform:rotate(225deg);margin-top:5px}
-#roles summary:hover{color:var(--blue)}#roles details{border-top:1px solid var(--line)}
-#roles summary span{float:right;font-size:13px;color:var(--secondary)}
 #roles small,.homeTargets small{display:block;font-weight:400;font-size:13px;line-height:1.6;color:var(--secondary);margin:0 0 10px;overflow-wrap:anywhere}
 .roleItem,.homeTargets label{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:11px 0;margin:0;font-size:14px}
 .roleItem>div{min-width:0}.roleItem small{margin:2px 0 0!important}.roleItem .softBtn{flex:none}
@@ -284,8 +279,30 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .photoActions button{font-size:13px;height:34px}
 }
 #roles{position:relative;max-height:clamp(216px,calc(92svh - 410px),440px);overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#b8c8e2 transparent}
-#roles details[open]>summary{position:sticky;top:0;background:#fbfcff;box-shadow:0 1px var(--line)}
-#roles .roleItem{scroll-margin-block:52px 8px}
+#roles .roleItem{scroll-margin-block:8px}
 .navResult{display:flex;align-items:center;gap:6px;font-size:13px;color:#187452;white-space:normal}
 .navResult svg{flex:none}
 .reply .navResult:not(:first-child){margin-top:7px}
+
+.bubble>.row{gap:6px}
+.bubble>.row .identity{min-width:0;gap:9px}
+.bubble>.row .identity b{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bubble>.row>div:last-child{display:flex;align-items:center}
+.bubble .toggle[aria-expanded=true]{background:#e0eafe;color:#2a56da}
+#recentChats{border:0;background:none;display:flex;flex-direction:column;flex:1;min-height:0;padding:18px 0 0}
+#recentChats h2{font-size:16px;margin:0 0 12px}
+#recentChats>div:first-of-type{position:relative}
+#recentChats>div>svg{position:absolute;left:12px;top:12px;color:var(--secondary)}
+#recentFilter{font-size:14px;min-height:40px;padding:8px 10px 8px 36px}
+#recentItems{margin-top:12px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#c8d4e6 transparent;overscroll-behavior:contain;color:var(--secondary);font-size:13px}
+#recentItems p{text-align:center;margin-top:24px}
+#recentItems button{display:block;padding:9px 12px;width:100%;margin-bottom:3px;text-align:left;color:#23395a;border-radius:12px}
+#recentItems button:hover{background:#f2f5fa}
+#recentItems button[aria-current=true]{background:#e6eeff;color:#224cc9}
+#recentItems button:focus-visible{outline-offset:-2px}
+#recentItems button>span,#recentItems small{display:flex;align-items:center;gap:8px}
+#recentItems b,#recentItems small span{white-space:nowrap;text-overflow:ellipsis;overflow:hidden;flex:1}
+#recentItems b{font-size:14px;font-weight:500}
+#recentItems small{margin:4px 0 0 24px;font-size:12px;color:var(--secondary)}
+#recentItems em{font-style:normal;color:#98510a}
+@media(max-width:400px){.bubble{padding:14px}.bubble .toggle{width:29px}.bubble>.row .identity .portrait{height:30px;width:30px}}
