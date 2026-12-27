@@ -16,7 +16,23 @@ curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh
 
 此命令用于新装和更新，默认安装最新发布的版本。
 
-安装过程显示进度和耗时。Caddy 使用 Let’s Encrypt 的短期证书提供 IP 访问并自动续签。完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
+### HTTPS
+
+新装时，基础服务就绪后选择 HTTPS 方式。升级已有实例沿用原证书。
+
+1. **自动申请**（默认）。首次安装通常选此项。Caddy 为公网 IP 申请短期证书并负责续签。
+2. **导入已有证书**。重装且地址未变时选此项。入口会等待导入，期间可把文件放到服务器上的私有目录。输入文件路径即可，请勿粘贴私钥正文。
+
+导入支持以下来源。
+
+- **Caddy 备份**。提供原知衍的 Caddy 数据目录（`/data` 或其下的 `caddy` 目录），保留原有文件层级。可用 `/run/cogniva-tls` 暂存，确保仅管理员可读。支持从默认 Let’s Encrypt 存储中恢复 IP 和域名。核对提示的域名，回车采用，输入 `-` 跳过。
+- **PEM 文件**。按提示分别输入服务器上证书全链和匹配私钥的绝对路径。全链从站点证书开始，后接中间证书。加密私钥的密码在终端输入，不回显。
+
+导入会检查地址、有效期、信任链和密钥。只有域名证书可用时，输入 `APPLY-IP` 才允许为 IP 重新申请。中断后重跑原命令会继续导入。Caddy 启动后按自身策略管理续签。导入域名证书后仍需在工作台绑定域名。
+
+On a fresh installation choose **1** to have Caddy obtain a certificate, or **2** to import an existing Cogniva Caddy data directory or PEM chain and key. Enter paths on the server, never paste private keys. Rerun the command to resume an interrupted import. Existing installations keep their certificates. Bind the domain in the workspace after signing in.
+
+安装完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
 
 The terminal shows progress, then the HTTPS address and random temporary password. Keep these private. Select a language before signing in and change the temporary password before setup.
 
@@ -26,13 +42,23 @@ Use the IP or enter a domain during setup or later in Settings → Server. Point
 
 ## 成员连接 · Member connections
 
-Windows 上点接入后，将已复制的指引粘贴到本机 Codex，核对工作台地址和全部项目的访问范围。连接后回知衍确认电脑编号。客户端未签名，无需配置开机启动。退出连接程序或电脑休眠会离线。
+Windows 上先登录本机 Codex。默认只连接当前项目，也可选择一个指定目录。先选只读或可写，再将指引交给本机 Codex 下载并核对程序，回到知衍确认电脑和授权范围。单项目可从网页直接交办。只有明确选择全部项目时才开放团队转派，自动归档另行授权。旧版电脑升级前先等原有任务结束再断开重配。客户端未签名，无需配置开机启动。退出连接程序或电脑休眠会离线。
 
 Dots 和 Grok Bot 在已登录的同一浏览器打开授权链接时，知衍可以匹配待接入的成员。检查客户端、回调地址、成员和权限后批准。也可以手动配对。Grok 例程另需填写 Webhook，保存后会发起唤醒测试。
 
-On Windows, paste the copied instructions into local Codex, review the workspace URL and access to all projects, then confirm the computer ID in Cogniva. The client is unsigned.
+Sign in to Codex on Windows. Select the current project or another directory, choose read-only or writable access and paste the instructions into Codex. Confirm the device and scope in Cogniva. All-project access is optional and is required for peer assignments. Archiving needs separate approval. The client is unsigned.
 
 For Dots or Grok Bot, open the authorization link in your signed-in browser. Check the client, callback, member and permissions before approving. Manual pairing remains available. Saving a Grok routine also tests its webhook.
+
+### 成员协作 · Delegation
+
+知衍按成员类型在 Paperclip 建立独立的工具权限和网关。工具授权、工单、评论和运行记录由 Paperclip 管理。协作显示在 Agent 动态里。Hermes 通过内网 HTTPS 接收任务，使用独立的协作会话和主模型。个人对话与工作台助手保留各自的上下文。
+
+新版 Windows 连接程序为知衍启动的 Codex 任务临时提供网关访问。其他成员派来的任务只在已接入全部项目的电脑上开独立只读会话。桌面应用独立运行的会话不自动获得工具。Dots 和 Grok Bot 沿用原生接单和派单权限。本版 Grok Bot 接单时只能使用 Paperclip 自带的工具，新增外部工具仍受其客户端能力限制。
+
+Paperclip manages tool access, issues, comments and runs. The private Hermes gateway uses a separate collaboration profile. The Windows connector grants tool access for a managed turn only. Peer requests require the updated all-projects connector and run in a new read-only session. Existing independent desktop sessions are unchanged. Dot can use assigned tools and Grok Bot uses the runner's built-in tools.
+
+此次升级包含服务编排和初始化变更，需完整部署并更新 Windows 连接程序。请保留现有数据卷。仅替换网页文件无法完成升级。
 
 ## Hermes
 
@@ -51,7 +77,7 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4、R5、R6、R7、R8 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R8 requires confirmation before the installer updates unmodified code and restarts services.
+- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4、R5、R6、R7、R8、R9 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R9 requires confirmation before the installer updates unmodified code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`
@@ -89,10 +115,62 @@ Build a code-only patch from two unpacked releases. Verify its provenance and ch
 
 ## 源码 · Source
 
-The release archive includes the Python wheels pinned in [wheels.json](wheels.json) and the Windows client. To build from a checkout, download the listed wheels into their specified paths, verify their hashes, then build the client on Windows x64 with Rust 2024 edition support using `cargo build --release --locked --manifest-path desktop/Cargo.toml`. Copy the resulting executable to `desktop/cogniva-codex.exe`. Keep build output and credentials out of Git. On a Linux Docker host run `python3 install.py` for a loopback-only instance. Without a public HTTPS address, remote cloud pairing is unavailable.
+The release archive includes the Python wheels pinned in [wheels.json](wheels.json) and the Windows client. To build from a checkout, download the listed wheels into their specified paths, verify their hashes, run `python3 -IB ops/prepare_safe.py` to stage the Linux x64 credential transfer dependencies, then build the client on Windows x64 with Rust 2024 edition support using `cargo build --release --locked --manifest-path desktop/Cargo.toml`. Copy the resulting executable to `desktop/cogniva-codex.exe`. Keep build output and credentials out of Git. On a Linux Docker host run `python3 install.py` for a loopback-only instance. Without a public HTTPS address, remote cloud pairing is unavailable.
 
-Run the tests with Python 3.13 and IANA timezone data using `python3 -m unittest discover -s tests`.
+Run the tests with Python 3.13 and IANA timezone data using `python3 -m unittest discover -s tests`. The credential migration tests also require the packaged Linux dependencies or a matching cryptography installation with Argon2id support on the test host.
+
+### 隔离验收 · Offline integration tests
+
+在开发用源码目录运行 `python3 -IB tests/run_lab.py`。需要 Python 3.13、本机 Docker Compose、`compose.yaml` 中锁定的镜像、`wheels.json` 中的依赖和 `.local/models/bge-small-zh-v1.5-f16.gguf`。运行前会校验文件摘要。命令在两个空白环境依次验证成员协作和工作空间，使用真实的框架服务，推理和消息平台使用隔离测试端点。无需提供账号或密钥。测试会等待真实定时任务触发，请预留几分钟。可在命令末尾加 `team` 或 `workspace` 单独复测。
+
+Run this command from a prepared source checkout with Python 3.13 and local Docker Compose. Cache the pinned images, wheels and embedding model first. The runner uses two disposable projects with internal networks, no published ports and no downloads. It removes its own test containers, networks and volumes after each suite. The workspace test waits for the native scheduler. It does not test public HTTPS, real cloud logins or external deliveries.
+
+升级 Hermes 或微信插件前请复测分段补发。当前固定版本的通用直发接口只返回成败，知衍对自动通知使用插件内部的文本发送和续发接口，沿用原生分段规则和消息编号。手动试发保留原生发送回执检查。
+
+Re-run the workspace suite before upgrading Hermes or the Weixin plug-in. Automated notices use the pinned adapter’s internal text and resume methods to retain the partial delivery receipt. The generic one-shot interface reports success or failure only.
 
 [个人使用许可 / Personal Use License](LICENSE) · [第三方组件 / Third-party notices](THIRD_PARTY.md)
 
 允许个人非商业自托管与修改。商业使用需另行书面授权。The source is available for non-commercial personal self-hosting and modification. Commercial use requires separate written permission.
+
+## 知识库与凭证
+
+在「知识库」中阅读原文、查看引用、检索 OpenViking 内容，在「提炼管理」为自动记忆、Wiki、关系图和跨资料分析选择模型。首次生成关系图需要联网获取固定版本的 OpenViking 示例技能。提炼会将选定资料送给选择的模型，可能产生费用。个人助手和工作台助手分别保留自己的记忆。共享后，获准的成员可以检索或读取资料，撤回会阻止后续读取，无法收回已经发送的内容。
+
+「知识库 → 成员手记」读取 OpenViking 中按网关身份分开的记录。成员可自行保存个性偏好、记忆、经验、反例和技能说明，再通过同一身份查回。手记只对本人和该身份开放。多个 Grok Bot 共用同一身份。个人助手与协作任务共用 Hermes 协作工具，个人助手和工作台助手的原生会话与私人记忆仍分开。请勿在协作工具中存放个人会话、凭证或机密。
+
+电脑重装后，重新接入同一台知衍服务器并授权任务，Codex 可查回已保存的手记。手记不包含客户端的全部设置，不会自动安装或运行技能。云端成员能否调用这些工具取决于对应客户端。导出时选择「记忆、人物、技能和成员手记」可包含手记。重装服务器前请另外保存数据卷和恢复资料。
+
+对话归档默认关闭。可以只导入选中的 Codex 历史文件，也可以在连接新版 Windows 客户端后，为当前电脑单独授权历史和后续会话同步。归档范围包括归档过的会话，仅同步用户和助手的文本。包含敏感信息的内容可能被跳过，自动过滤不能识别所有秘密。同步前请核实资料的使用权限和模型接收范围。暂停同步不会清除已入库的内容。
+
+本地索引使用随安装提供的 BGE 模型。长文优先取摘要，限制进入向量模型的片段长度。原文保留在 OpenViking，可打开阅读和查看版本。知识图谱展示原生输出的关系和方向，缺少关系数据时保留空态。
+
+「凭证」使用 OpenBao 版本化保存。只有模型凭证能单独授权成员通过受限工具调用，成员不会收到密钥。其他凭证用于私人保管。请妥善保管恢复材料。
+
+The knowledge library and credential vault use OpenViking and OpenBao. The bundled BGE embedder prefers summaries and limits the length of the text it indexes. The full document stays in OpenViking. The graph view uses the relationships emitted by its native compiler. Only compatible model entries can be granted to agents. The other entries remain private. Model-based extraction and computer sync require explicit setup. Selected text may reach the configured provider. Review the privacy scope and cost before enabling either option. Revoking future access cannot recall data already delivered.
+
+## 工作总览与模型用量
+
+首页和办公室按 Paperclip 的成员与任务展示工作进度。点击「老板」查看各成员的观察和本人的纠正记录。用量页汇集可用的模型回执，可设置汇率和共享订阅的分摊范围。缓存命中计入输入总量。Hermes 负责的协作任务优先使用其原生回执，避免与 Paperclip 重复汇总。按提供方单价估算的金额会单独标识。第三方没有提供的用量不会补算成真实账单。
+
+## 调度与内容备份
+
+- 启用 Hermes 后可在「调度」创建计划、查看助手创建的计划、调整时间或暂停。执行时间沿用工作空间时区。原生计划明确指定其他时区时保留它的设置。
+- 「调度」也能查看和暂停知识提炼。知识任务由 OpenViking 自己触发，计划只登记一次。当前打包版本按 Asia/Shanghai 确定提炼时刻，页面换算为工作空间当地时间。修改工作空间时区不改变这项原生计划的触发时刻。
+- 每日研究可选「多人协作研究报告」。周日加入周报，月末加入月报。作者提供的精华通过通知通道直接发送，全文默认存入私有知识库。在「执行记录」查看工单、刊物或备份详情。助手自己创建的原生任务可从各自计划查看触发记录及可用的原文。微信会话失效时，请先给助手发一条消息。分段投递中途明确失效时，收到新消息后只续发剩余部分。已送达或送达情况不明的内容不会自动重发。
+- 「设置 → 备份与迁移」可手动导出，未启用助手也能使用。定时备份使用 Hermes 的无模型任务。两种方式都在本机服务的数据卷生成 ZIP，知识内容由 OpenViking 导出为 OVPack。下载时需要重新验证密码。
+- **内容备份 ZIP 没有加密，可能包含私人资料和会话原文。** 备份文件和源资料在同一台服务器上，请另行安全保存到其他设备并留意磁盘容量。网页问答的敏感过滤不覆盖原生会话和文档。内容包不含凭证库、登录授权或运行环境。不能单靠它恢复整台服务器。
+
+### 迁移到另一台知衍 · Moving to another workspace
+
+在原站生成内容备份，按需选择资料、会话历史、记忆与技能、提炼结果、设置。新站完成首次设置后，在「备份与迁移」选择内容包并预览。默认保留新站设置。相同条目跳过，冲突保留本地版本。中断后重新预览，继续导入剩余内容。恢复归档原文和匹配的断点时，请选择会话历史并保持目标站归档暂停。旧包缺少断点时，重新开启归档可能从头处理。迁移不会自动恢复成员授权或启动提炼。团队技能以私人资料保存，确认内容后再决定是否注册。
+
+凭证柜另用迁移口令生成加密文件。在新站预览后确认导入，重新分配使用权。保管好独立口令。运行环境、整机备份与程序版本回退单独处理。
+
+Export a content ZIP on the source instance. In the destination's backup and migration settings, preview the selection before importing. A conflict keeps the local item. Export current cabinet records separately with a transfer passphrase. Reconnect agents and explicitly grant access on the new instance.
+
+## Overview, schedules and backups
+
+The dashboard uses Paperclip activity and available usage receipts. Cached input is part of total input. A Hermes run mirrored by Paperclip is counted once. Price estimates and allocated subscriptions may differ from the provider's invoice. Hermes runs scheduled tasks in the workspace time zone unless a job has its own zone. OpenViking schedules its own compilations using Asia/Shanghai in this release. The workspace converts the next run to your time zone. For collaborative research reports, the original brief goes to your notification channel and the full article stays private. If a Weixin session expires partway through a long message, the next inbound message lets Hermes resume the confirmed remainder. An uncertain delivery does not trigger another automatic send.
+
+Manual backups work without an assistant. Scheduled backups use Hermes without a model call. Both create a ZIP in the server's data volume and use native OpenViking OVPack exports. **These files are unencrypted and can include private conversations.** Save a protected copy off the server. Review the export receipt for missing vectors or omitted messages. Content backups exclude the credential vault and sign-in secrets. They do not replace a full system backup.

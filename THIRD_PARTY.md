@@ -4,9 +4,15 @@ The personal license applies only to original Cogniva code. Provider accounts, c
 
 ## Included files
 
+- The [OpenViking memory provider](ops/plugins/openviking/LICENSE) for Hermes is included from [OpenViking examples/hermes-plugin](https://github.com/volcengine/OpenViking/tree/69cfdc1d3f2d37791df9051e500a64a8beae72ee/examples/hermes-plugin), under its MIT license. Its [@openviking/hermes-plugin runtime](ops/plugins/openviking/node_modules/@openviking/hermes-plugin/LICENSE) is version 3.0.2 from npm, under Apache-2.0. Both original notices are included. Cogniva modifies the bundled runtime's shared/flow/capture.mjs and shared/pending-queue.mjs to scope conversation memory extraction separately from task learning.
+
 - The Hermes [Weixin](ops/plugins/weixin/LICENSE) and [Feishu](ops/plugins/feishu/LICENSE) plug-ins retain their MIT licenses. See each plug-in directory for the upstream metadata.
 - Rust client sources and dependency versions are in [desktop](desktop). The release includes an x86-64 Windows build. [License notices](desktop/THIRD-PARTY.txt) accompany it. The Windows build does not target UEFI.
-- The release includes the four unmodified Python wheels listed with their PyPI URLs and SHA-256 hashes in [wheels.json](wheels.json). Waitress 3.0.2 uses ZPL 2.1, qrcode 7.4.2 uses BSD, typing_extensions 4.15.0 uses PSF-2.0 and PyPNG 0.20220715.0 uses MIT. Notices are in the wheels, including the license in png.py.
+- The release includes the seven unmodified Python wheels listed with their PyPI URLs and SHA-256 hashes in [wheels.json](wheels.json). Waitress 3.0.2 uses ZPL 2.1, qrcode 7.4.2 uses BSD, typing_extensions 4.15.0 uses PSF-2.0 and PyPNG 0.20220715.0 uses MIT. Encrypted credential migration uses cryptography 51.0.1 (Apache-2.0 or BSD-3-Clause), cffi 2.1.1 (MIT-0) and pycparser 3.12 (BSD-3-Clause). Notices are in the wheels, including the license in png.py. The offline staging step also preserves the wheels' license directories in ops/_safe.
+
+## Optional download on first use
+
+- Creating a graph workflow requires the official [OpenViking example graph skill](https://github.com/volcengine/OpenViking/blob/v0.5.10/examples/compile/ov-compile-skills/knowledge-graph/SKILL.md). Only the pinned text is fetched, verified and registered with the local OpenViking service. Its upstream license applies.
 
 ## Acquired during installation
 

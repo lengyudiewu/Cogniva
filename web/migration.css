@@ -1,0 +1,17 @@
+#migration{margin-top:16px;overflow-wrap:anywhere}
+#migration .moveActions{display:flex;align-items:center;gap:9px;flex-wrap:wrap}
+#migration form,#migration [role=status]:not(:empty){margin-top:12px;background:white;border:1px solid var(--line);border-radius:14px;padding:18px}
+#migration h3{font-size:16px;margin:0 0 10px}
+#migration p:not(.hAlert){margin:8px 0;line-height:1.65;font-size:14px;color:var(--secondary)}
+#migration form>label{max-width:500px;display:block}
+#migration form .moveActions{margin-top:18px}
+#migration form .moveActions button:first-child{margin-right:auto}
+#migration progress{display:block;width:100%;height:9px;margin-top:10px;accent-color:var(--blue)}
+#migration [hidden]{display:none}
+#migration [role=status]{font-size:14px}
+#migration [role=alert]{margin:10px 0}
+@container calendar (max-width:500px){
+ #migration .calChecks{grid-template-columns:minmax(0,1fr)}
+ #migration .moveActions .aBtn{font-size:13px;padding-inline:9px;white-space:normal}
+ #migration form{padding:14px}
+}

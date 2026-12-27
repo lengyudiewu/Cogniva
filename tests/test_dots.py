@@ -130,13 +130,36 @@ class Dots(unittest.TestCase):
         self.handle("send",prompt="test")
         self.pc.tasks[0]["status"]="done"
         self.assertEqual(self.handle("read",id=issue)["messages"][-1]["text"],"Original summary")
+    def test_schedule_and_portal_use_paperclip_result(self):
+        import portal,team
+        self.handle("send",prompt="test")
+        self.pc.tasks[0].update(status="done",createdByAgentId="hermes")
+        actor=dict(agent="hermes",company="test")
+        with patch.object(cloud.desktop,"pc",side_effect=lambda c,path:self.pc(path.replace(
+                 "/comments?order=desc&limit=50","/comments?order=asc"))),patch.object(team,"vault",return_value=actor):
+            out=portal.details(actor,dict(id=issue))
+            self.assertEqual([r["body"] for r in out["messages"]],["Original summary"])
+            self.assertEqual(team.execute(self.db,"hermes","result",dict(issue=issue))["replies"],["Original summary"])
+            self.pc.reply("Original comment")
+            out=portal.details(actor,dict(id=issue))
+            self.assertEqual([r["body"] for r in out["messages"]],["Original comment"])
+    def test_summary_excludes_stale_or_foreign_result(self):
+        self.handle("send",prompt="test")
+        item=self.pc.tasks[0]
+        item.update(status="done")
+        self.assertIsNone(cloud.run_reply(self.pc,item,"2030-01-01T00:00:00Z"))
+        def wrong(path):
+            result=self.pc(path)
+            if path.startswith("heartbeat-runs/"):result.update(nativeIssueId=str(uuid.uuid4()))
+            return result
+        self.assertIsNone(cloud.run_reply(wrong,item,""))
     def test_notify(self):
         with patch.object(studio,"handle") as send,patch.object(studio,"report",return_value={"live":{"fake":"connected"}}) as report:
             self.assist("dots_send",prompt="test")
             cloud.deliver_ready(self.db);send.assert_not_called()
             self.pc.reply("Original 1")
             cloud.deliver_ready(self.db);cloud.deliver_ready(self.db)
-            send.assert_called_once_with(self.db,{},"deliver",{"text":"Original 1","_internal_codex":True})
+            send.assert_called_once_with(self.db,{},"deliver",{"text":"Original 1","_internal_codex":True,"_route":"fake"})
             self.assist("dots_send",id=issue,prompt="next")
             cloud.deliver_ready(self.db)
             self.pc.reply("Original 2")
@@ -146,6 +169,42 @@ class Dots(unittest.TestCase):
             cloud.deliver_ready(self.db);cloud.deliver_ready(self.db)
             self.assertEqual([a.args[3]["text"] for a in send.call_args_list],["Original 1","Original 2"])
 
+
+    def test_reviews_wait_and_blockers_keep_the_final_delivery(self):
+        with patch.object(studio,"handle") as send,patch.object(studio,"report",return_value={"live":{"fake":"connected"}}):
+            self.assist("dots_send",prompt="Check the report")
+            self.pc.reply("This draft is not final.")
+            self.pc.tasks[0]["status"]="in_review"
+            cloud.deliver_ready(self.db)
+            send.assert_not_called()
+            self.pc.reply("Which period?")
+            self.pc.tasks[0]["status"]="blocked"
+            cloud.deliver_ready(self.db)
+            cloud.deliver_ready(self.db)
+            self.pc.tasks[0]["status"]="in_progress"
+            cloud.deliver_ready(self.db)
+            self.pc.reply("Final article")
+            cloud.deliver_ready(self.db)
+            cloud.deliver_ready(self.db)
+            self.assertEqual([a.args[3]["text"] for a in send.call_args_list],["Which period?","Final article"])
+            self.assertEqual(self.db.execute("SELECT count(*) FROM dot_delivery").fetchone()[0],0)
+            self.assist("dots_send",id=issue,prompt="Further work")
+            self.pc.reply("Cancelled draft")
+            self.pc.tasks[0]["status"]="cancelled"
+            cloud.deliver_ready(self.db)
+            self.assertEqual(send.call_count,2)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM dot_delivery").fetchone()[0],0)
+
+    def test_resolution_without_a_new_answer_is_not_sent_twice(self):
+        with patch.object(studio,"handle") as send,patch.object(studio,"report",return_value={"live":{"fake":"connected"}}):
+            self.assist("dots_send",prompt="Check")
+            self.pc.reply("Already resolved")
+            self.pc.tasks[0]["status"]="blocked"
+            cloud.deliver_ready(self.db)
+            self.pc.tasks[0]["status"]="done"
+            cloud.deliver_ready(self.db)
+            self.assertEqual(send.call_count,1)
+            self.assertEqual(self.db.execute("SELECT count(*) FROM dot_delivery").fetchone()[0],0)
 
     def test_assistant_route(self):
         import app,locker,io,json

@@ -23,7 +23,7 @@ class GrokBoard:
         self.flags={}
         self.issues={}
         self.comments={}
-        self.verifies=0
+        self.verifies=self.retries=0
 
     def __call__(self,path,data=None,method=None):
         if path=="instance/settings/experimental":
@@ -35,7 +35,7 @@ class GrokBoard:
             if not data:return None
             assert self.flags["enableGrokBot"] and self.flags["enableNativeRunner"]
             agent=dict(id=uid(),**data)
-            self.bots[agent["id"]]=dict(agent=agent,binding=uid(),phase="new",revision=0)
+            self.bots[agent["id"]]=dict(agent=agent,binding=uid(),exchange=uid(),phase="new",revision=0)
             return {"agent":agent}
         if path.startswith(prefix+"agents/"):
             agent,endpoint,*action=path[len(prefix+"agents/"):].split("/")
@@ -52,17 +52,26 @@ class GrokBoard:
                 self.verifies+=1
                 b["phase"]="checking"
                 return {}
+            if action==["retry"]:
+                assert data==dict(correlationId=b["exchange"]) and b["phase"]=="rejected"
+                self.retries+=1
+                b["phase"]="checking"
+                return {}
             assert not action
             if data is not None:
                 b["phase"]="pairing"
                 return dict(instructions="Connect Grok Bot in Paperclip.",pairingCode="EXAMPLE",expiresAt="2030-01-01T09:30:00Z")
             phase=b["phase"]
             state={"checking":"accepted","rejected":"rejected","ready":"acknowledged","recovery":"unknown"}.get(phase)
-            routine=dict(configured=True,revision=b["revision"],verified=phase=="ready",
-                         lastExchange=dict(kind="verify",status=state) if state else None) if b["revision"] else None
-            binding=dict(id=b["binding"],status=phase if phase in ("ready","pairing") else "connected",
+            last=dict(id=b["exchange"],kind="verify",status=state,httpStatus=200 if state=="accepted" else None,
+                      expiresAt="2099-01-01T00:00:00Z",acknowledgedAt="2020-01-01T00:00:00Z" if phase=="ready" else None)
+            last.update(b.get("last",{}))
+            routine=dict(recoveryNeeded=phase=="recovery",bindingId=b.get("routineBinding",b["binding"]),configured=True,revision=b["revision"],
+                         verified=phase=="ready",lastExchange=last if last.get("status") else None) if b["revision"] else None
+            binding=dict(id=b["binding"],companyId="test",agentId=agent,providerKind="grok_bot",status=phase if phase in ("ready","pairing") else "connected",
                          connected=phase not in ("new","pairing"),wakeVerified=phase=="ready",routine=routine)
-            return dict(enabled=True,resourceUrl=origin+"/mcp/runner",agentLifecycleState="ready",
+            binding.update(b.get("subject",{}))
+            return dict(enabled=True,resourceUrl=origin+"/mcp/runner",agentLifecycleState=b.get("lifecycle","ready"),
                         recoveryNeeded=phase=="recovery",canConfigureConnection=True,
                         binding=binding if phase!="new" else None)
         if path==prefix+"issues":
@@ -109,18 +118,72 @@ class Grok(unittest.TestCase):
         self.a=self.web("invite",name="North")["agent"]
         self.phase=lambda p:self.pc.bots[self.a].update(phase=p)
 
+    def target(self,bot=None):
+        bot=bot or self.a
+        return dict(bot=bot,binding=self.pc.bots[bot]["binding"])
+
     def configure(self,bot):
         self.pc.bots[bot]["phase"]="routine"
-        response=self.web("routine",bot=bot,url=origin+"/mock",key="fixture-key")
+        response=self.web("routine",**self.target(bot),revision="0",url=origin+"/mock",key="fixture-key")
         self.assertNotIn("fixture-key",str(response))
         self.assertEqual(response["phase"],"verify")
-        self.assertEqual(self.web("verify",bot=bot)["phase"],"checking")
+        self.assertEqual(self.web("verify",**self.target(bot),revision=1)["phase"],"checking")
         self.pc.bots[bot]["phase"]="ready"
+
+    def test_verify_revision_required_even_for_old_dialogs(self):
+        self.configure(self.a)
+        self.phase("verify")
+        with self.assertRaisesRegex(cloud.Problem,"api.setup_changed"):
+            self.web("verify",**self.target())
+        with self.assertRaisesRegex(cloud.Problem,"api.setup_changed"):
+            self.web("routine",**self.target(),url=origin+"/mock",key="fixture-key")
+        for stale in (None,True,1.0,"","01",0,2,"0","2"):
+            with self.subTest(stale=stale),self.assertRaises(cloud.Problem):
+                self.web("verify",**self.target(),revision=stale)
+        self.assertEqual(self.pc.verifies,1)
+        self.assertEqual(self.web("verify",**self.target(),revision="1")["grokWake"],"delivered")
+        self.assertEqual(self.web("verify",**self.target(),revision=1)["phase"],"checking")
+        self.assertEqual(self.web("verify",**self.target(),revision=1)["phase"],"checking")
+        self.assertEqual(self.pc.verifies,2)
+
+    def test_same_native_verification_intent_across_dialogs(self):
+        self.configure(self.a)
+        bot=self.pc.bots[self.a]
+        posted=[]
+        def call(path,data=None,method=None):
+            if path.endswith("/verify"):
+                posted.append(data["requestId"])
+                return {}  # Both pages observed the same snapshot.
+            return self.pc(path,data,method)
+        with patch.object(cloud,"management",return_value=(prefix,call)):
+            self.phase("verify")
+            for rev in ("1",1):
+                self.web("verify",**self.target(),revision=rev)
+            self.assertEqual(posted[0],posted[1])
+            bot["last"]=dict(status="cancelled")
+            self.web("verify",**self.target(),revision=1)
+            bot.update(revision=2,last={})
+            self.web("verify",**self.target(),revision=2)
+            bot["binding"]=uid()
+            self.web("verify",**self.target(),revision=2)
+            self.assertEqual(len(set(posted)),4)
+
+    def test_busy_mutations_fail_without_queueing_or_dispatch(self):
+        self.configure(self.a)
+        self.phase("verify")
+        with cloud._grok_change:
+            with self.assertRaisesRegex(cloud.Problem,"api.connection_changed"):
+                self.web("verify",**self.target(),revision=1)
+            with self.assertRaisesRegex(cloud.Problem,"api.connection_changed"):
+                self.web("routine",**self.target(),revision=1,url=origin+"/mock",key="fixture-key")
+            self.assertEqual(self.web("state")["phase"],"verify")
+        self.assertEqual(self.pc.verifies,1)
+        self.assertEqual(self.pc.bots[self.a]["revision"],1)
 
     def test_stages(self):
         self.assertEqual(self.web("state")["phase"],"pairing")
         self.phase("routine")
-        with self.assertRaises(cloud.Problem):self.web("verify")
+        with self.assertRaises(cloud.Problem):self.web("verify",**self.target(),revision=1)
         self.configure(self.a)
         for phase in ["checking","rejected","recovery","ready"]:
             self.phase(phase)
@@ -128,12 +191,132 @@ class Grok(unittest.TestCase):
             if phase!="ready":
                 with self.assertRaises(cloud.Problem):self.web("send",prompt="Test")
         self.phase("checking")
-        self.web("verify")
+        self.web("verify",**self.target(),revision=1)
         self.assertEqual(self.pc.verifies,1)
         self.phase("recovery")
-        with self.assertRaises(cloud.Problem):self.web("verify")
+        with self.assertRaises(cloud.Problem):self.web("verify",**self.target(),revision=1)
         self.assertFalse(self.pc.issues)
         self.assertNotIn("fixture-key","".join(self.db.iterdump()))
+
+    def test_authenticated_ack_waits_for_lifecycle(self):
+        self.configure(self.a)
+        bot=self.pc.bots[self.a]
+        bot["lifecycle"]="verifying"
+        for op in ("state","verify","verify"):
+            state=self.web(op,**self.target(),revision=1)
+            self.assertEqual((state["phase"],state["grokWake"]),("checking","acknowledged"))
+            self.assertNotIn(bot["exchange"],json.dumps(state))
+        with self.assertRaises(cloud.Problem):self.web("send",prompt="Too early")
+        self.assertFalse(self.pc.issues)
+        self.assertEqual(self.pc.verifies,1)
+        bot["lifecycle"]="unknown"
+        self.assertEqual(self.web("state")["phase"],"error")
+        bot["lifecycle"]="ready"
+        self.assertEqual(self.web("state")["phase"],"ready")
+
+    def test_only_native_current_verify_reports_progress(self):
+        self.configure(self.a)
+        self.phase("checking")
+        bot=self.pc.bots[self.a]
+        for status,stage in (("prepared","sending"),("sending","sending"),("accepted","delivered")):
+            bot["last"]={"status":status,"httpStatus":200 if status=="accepted" else None}
+            s=self.web("verify",**self.target(),revision=1)
+            self.assertEqual((s["phase"],s["grokWake"]),("checking",stage))
+            with self.assertRaises(cloud.Problem):self.web("routine",**self.target(),revision="1",url=origin+"/mock",key="fixture-key")
+        for change in (dict(expiresAt="2000-01-01T00:00:00Z"),dict(expiresAt=None),dict(httpStatus=202),
+                       dict(status="unknown"),dict(kind="mailbox_updated"),dict(status="malformed")):
+            bot["last"]=change
+            s=self.web("state")
+            self.assertNotIn("grokWake",s)
+            self.assertNotEqual(s["phase"],"ready")
+            with self.assertRaises(cloud.Problem):self.web("verify",**self.target(),revision=1)
+        self.assertEqual(self.pc.verifies,1)
+
+    def test_invalid_or_recovered_ack_is_not_success(self):
+        self.configure(self.a)
+        bot=self.pc.bots[self.a]
+        for change in (dict(acknowledgedAt=None),dict(expiresAt="1999-01-01T00:00:00Z"),dict(status="rejected")):
+            bot["last"]=change
+            self.assertEqual(self.web("state")["phase"],"error")
+            self.assertNotIn("grokWake",self.web("state"))
+        bot["last"]=dict(kind="mailbox_updated")
+        self.assertEqual(self.web("state")["phase"],"ready")
+        self.assertNotIn("grokWake",self.web("state"))
+        self.phase("verify")
+        for kind,status in (("verify","cancelled"),("verify","acknowledged"),("mailbox_updated","rejected")):
+            bot["last"]=dict(status=status,kind=kind)
+            s=self.web("state")
+            self.assertEqual(s["phase"],"verify")
+            self.assertNotIn("grokWake",s)
+        self.assertEqual(self.pc.verifies,1)
+
+    def test_wrong_target_stale_and_recovery_do_not_dispatch(self):
+        self.configure(self.a)
+        self.phase("verify")
+        bot=self.pc.bots[self.a]
+        for change in (dict(agentId=uid()),dict(companyId=uid()),dict(providerKind="openai_dot")):
+            bot["subject"]=change
+            with self.assertRaises(cloud.Problem):self.web("verify",**self.target(),revision=1)
+        bot["subject"]={}
+        bot["routineBinding"]=uid()
+        with self.assertRaises(cloud.Problem):self.web("verify",**self.target(),revision=1)
+        bot.pop("routineBinding")
+        for target in ({},dict(bot=self.a),dict(bot=self.a,binding=uid())):
+            with self.assertRaises(cloud.Problem):self.web("verify",**target)
+        self.phase("recovery")
+        with self.assertRaises(cloud.Problem):self.web("verify",**self.target(),revision=1)
+        self.assertEqual(self.pc.verifies,1)
+        self.phase("rejected")
+        attempt=self.web("state")["grokAttempt"]
+        self.web("verify",**self.target(),revision=1,grokAttempt=attempt)
+        self.assertEqual(self.pc.retries,1)
+        self.assertEqual(self.pc.verifies,1)
+
+    def test_late_verify_is_not_a_retry(self):
+        self.configure(self.a)
+        self.phase("rejected")
+        bot=self.pc.bots[self.a]
+        def verify(**data):return self.web("verify",**self.target(),revision="1",**data)
+        # Another page just triggered a 403 after both pages saw verify.
+        first=verify()
+        self.assertEqual(self.pc.retries,0)
+        self.assertEqual(first["phase"],"rejected")
+        attempt=first["grokAttempt"]
+        self.assertIsInstance(attempt,str)
+        self.assertTrue(attempt)
+        self.assertNotIn(bot["exchange"],json.dumps(first))
+        for stale in (None,False,0,[],{},"",bot["exchange"],attempt+"!"):
+            self.assertEqual(verify(grokAttempt=stale)["grokAttempt"],attempt)
+        self.assertEqual(self.pc.retries,0)
+        self.assertNotIn("grokAttempt",verify(grokAttempt=attempt))
+        self.assertEqual(self.pc.retries,1)
+        # The retry itself is rejected. The other page still shows rejection one.
+        bot.update(phase="rejected",exchange=uid())
+        latest=verify(grokAttempt=attempt)["grokAttempt"]
+        self.assertNotEqual(latest,attempt)
+        self.assertEqual(verify()["grokAttempt"],latest)
+        self.assertEqual(self.pc.retries,1)
+        self.assertEqual(verify(grokAttempt=latest)["grokWake"],"delivered")
+        self.assertEqual((self.pc.verifies,self.pc.retries),(1,2))
+
+    def test_retry_cannot_turn_into_new_verification(self):
+        self.configure(self.a)
+        bot=self.pc.bots[self.a]
+        self.phase("rejected")
+        attempt=self.web("state")["grokAttempt"]
+        for change in (dict(revision=2),dict(binding=uid())):
+            bot.update(change)
+            s=self.web("verify",**self.target(),revision=bot["revision"],grokAttempt=attempt)
+            self.assertNotEqual(s["grokAttempt"],attempt)
+            attempt=s["grokAttempt"]
+        for phase in ("verify","checking","ready","recovery"):
+            self.phase(phase)
+            self.assertNotIn("grokAttempt",self.web("state"))
+            if phase!="recovery":
+                s=self.web("verify",**self.target(),revision=2,grokAttempt=attempt)
+                self.assertEqual(s["phase"],phase)
+        self.assertEqual((self.pc.verifies,self.pc.retries),(1,0))
+
 
     def test_shared_and_explicit_routing(self):
         self.configure(self.a)
@@ -165,14 +348,14 @@ class Grok(unittest.TestCase):
     def test_no_overwrite(self):
         self.configure(self.a)
         with self.assertRaises(cloud.Problem):self.web("invite",add="1",name="north")
-        with self.assertRaises(cloud.Problem):self.web("routine",url=origin+"/mock",key="fixture-key",revision="1",binding=uid())
+        with self.assertRaises(cloud.Problem):self.web("routine",bot=self.a,url=origin+"/mock",key="fixture-key",revision="1",binding=uid())
         self.assertEqual(len(self.pc.bots),1)
         self.assertEqual(self.web("state")["phase"],"ready")
 
     def test_routine_revision(self):
         self.configure(self.a)
-        with self.assertRaises(cloud.Problem):self.web("routine",url=origin+"/mock",key="fixture-key",revision="0")
-        self.assertEqual(self.web("routine",url=origin+"/mock",key="fixture-key",revision="1")["revision"],2)
+        with self.assertRaises(cloud.Problem):self.web("routine",**self.target(),url=origin+"/mock",key="fixture-key",revision="0")
+        self.assertEqual(self.web("routine",**self.target(),url=origin+"/mock",key="fixture-key",revision="1")["revision"],2)
         self.assertEqual(len(self.pc.bots),1)
 
     def test_hermes_notify(self):

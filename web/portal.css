@@ -1,0 +1,294 @@
+/* The regular workspace keeps the approved four-seat dashboard height. */
+#desk nav{margin-top:22px}
+.nav.hQuick{border:1px solid var(--line);background:white;padding:9px 11px;gap:9px;color:#50678a;font-size:14px;margin-bottom:15px}
+.nav.hQuick kbd{font:12px 'Segoe UI',sans-serif;margin-left:auto;color:#6a7f9e}
+.nav.hQuick:hover{border-color:#afc4f6}
+.hubControls,.hSplit,.hPage,.hTabs,.hDialogTop,.hSearchInput{display:flex;align-items:center;gap:9px;min-width:0}
+.hubControls,.hSplit{flex-wrap:wrap}
+.hSplit{justify-content:space-between}
+.hubControls button,.hHead button{height:36px}
+.hHead .hubControls{justify-content:flex-end}
+.hDash>section{position:relative;overflow:hidden;min-width:0}
+.hDash h2{display:flex;align-items:center;gap:7px}
+.hDash .members{grid-template-rows:repeat(var(--rows,4),minmax(58px,1fr));overflow:auto;scrollbar-width:thin}
+.hDash .members:has(:nth-child(5)){grid-auto-rows:68px;grid-template-rows:none}
+.hDash .member{min-height:56px}
+.hDash .memberLine{min-height:52px}
+.hDash .summary .aIcon,.hDash .trend .aIcon{width:28px;min-height:28px;border-color:transparent;color:var(--secondary)}
+.hNumbers{display:flex;align-items:baseline;flex-wrap:wrap;gap:6px 22px;margin-top:10px}
+.hNumbers span{font-size:12px;color:var(--secondary);display:flex;align-items:baseline;gap:6px}
+.hNumbers strong{font-size:18px;line-height:1.25;color:#203458;font-variant-numeric:tabular-nums}
+.hNumbers span:first-child strong{font-size:24px;color:var(--blue)}
+.hChart{position:relative;flex:1;min-height:60px;margin:8px 9px 0}
+.hChart svg{width:100%;position:absolute;height:100%;overflow:visible}
+.hChart button{position:absolute;left:var(--x);top:var(--y);transform:translate(-50%,-50%);min-height:0;width:28px;height:30px}
+.hChart i{height:10px;width:10px;background:#fff;border:2px solid #3864ec;border-radius:50%}
+.hChart button:is(:hover,:focus-visible) i{box-shadow:0 0 0 5px #315fef16;background:var(--blue)}
+.hChart button span{display:none;position:absolute;bottom:calc(100% + 3px);font-size:12px;background:#183354;color:#fff;border-radius:7px;padding:6px 9px;white-space:nowrap}
+.hChart button:first-of-type span{left:-10px}.hChart button:last-child span{right:-10px}
+.hChart button:is(:hover,:focus-visible) span{display:block}
+.hDays{display:flex;align-items:center;justify-content:space-between;gap:4px}
+.hDays small{font-size:12px}
+.hDash .hCost{display:flex;flex-direction:column;justify-content:center;padding:0}
+.hBillButton{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr) 16px;align-items:center;text-align:left;gap:8px;height:100%;min-height:76px;width:100%;padding:14px clamp(14px,1.45vw,24px)}
+.hBillButton:hover{background:#f9fbff}
+.hBillButton>span+span{border-left:1px solid var(--line);padding-left:15px}
+.hBillButton>span{min-width:0;overflow:hidden}
+.hBillButton small{font-size:12px;white-space:nowrap}
+.hDash .hBillButton b,.hDash .hBillButton strong{font-size:clamp(16px,1.4vw,21px);display:block;margin:4px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
+.hDash .hBillButton b{font-size:13px;font-weight:500}
+.hBars{display:flex;gap:2px;border-radius:6px;overflow:hidden;margin-top:7px;min-height:5px}
+.hBars i{background:#5277ef}.hBars i:nth-child(5n+2){background:#14a28a}.hBars i:nth-child(5n+3){background:#9571d7}.hBars i:nth-child(5n+4){background:#efa25e}.hBars i:nth-child(5n+5){background:#7fa8d8}
+.hLines{display:flex;flex-direction:column;min-height:0;min-width:0;overflow:auto;scrollbar-width:thin;margin-top:6px}
+.hLine{display:flex;gap:10px;width:100%;align-items:center;justify-content:flex-start;min-width:0;min-height:42px;flex-shrink:0;text-align:left;padding:8px 5px}
+.hLine:hover,.hHit:hover{background:#f4f7fe}
+.hLine>span:nth-child(2){flex:1;min-width:0}
+.hLine b,.hLine small{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hLine b{font-size:14px;font-weight:500;line-height:1.5}
+.hLine small{margin-top:3px;font-size:12px}
+.hLine+.hLine{border-top:1px solid #edf1f8;border-radius:0}
+.hLine .hIcon{display:grid;place-items:center;border-radius:8px;width:27px;height:27px;flex-shrink:0;background:#edf1ff;color:#3d6bed}
+.hLine .teal{color:#03816f;background:#ebf8f4}
+.hDash .hLine{min-height:37px;padding-block:5px}
+.hDash .summary:last-child .hLines{padding-right:42px}
+.hWait{min-height:60px;display:flex;gap:9px;align-items:center;justify-content:center;flex:1;color:var(--secondary);font-size:13px}
+.hWait i{width:15px;height:15px;border-radius:100%;border:2px solid #d0dcf8;border-top-color:var(--blue);animation:hRotate .9s linear infinite}
+@keyframes hRotate{to{transform:rotate(1turn)}}
+.hPill{display:inline-flex;align-items:center;gap:6px;flex:none;color:#567098;font-size:12px;padding:3px 8px;border-radius:8px;background:#f1f5fb}
+.hPill:is(.idle,.done){color:#087057;background:#e9f9f3}
+.hPill:is(.busy,.in_progress){color:#2757d5;background:#edf2ff}
+.hPill:is(.paused,.blocked,.waiting){color:#935718;background:#fff5e4}
+.hPill.offline{color:#a8443f;background:#fff3f1}
+.hDash.hCustom{grid-template-columns:repeat(2,minmax(0,1fr));grid-template-rows:none;grid-auto-flow:row;grid-auto-rows:auto;flex:none;padding-bottom:32px;min-height:auto}
+#desk main:has(.hCustom){height:auto;min-height:100svh}
+.hDash.hCustom>section{grid-column:auto;grid-row:auto;min-width:0;min-height:0}
+.hDash.hCustom>section:not(.health,.usage){min-height:210px}
+.hDash.hCustom>section[data-width=large]{grid-row:span 2;min-height:320px}
+.hDash.hCustom>section[data-width=wide],.hDash.hCustom>.health[data-width=auto]{grid-column:1/-1}
+.hDash.hCustom .health{display:flex;flex-wrap:wrap;align-content:center}
+.hCustom #health{flex-wrap:wrap;justify-content:flex-start;gap:15px;flex:1;min-width:190px}
+.hCustom .hLines,.hCustom .members{max-height:330px}
+.hCustom section[data-width=large] :is(.hLines,.members){max-height:600px}
+.hDash.hEditing section{border:1px dashed #97ade8;cursor:grab}
+.hDash.hEditing section>*:not(.hEditBar,.hResizer){opacity:.32;pointer-events:none;user-select:none}
+.hDash.hEditing section.hDrop{background:#e9f1ff;border-color:#3c61e2}
+.hEditBar{position:absolute;inset:0;margin:auto;width:max-content;max-width:100%;height:40px;display:flex;align-items:center;gap:7px;padding:4px 5px 4px 10px;background:white;border:1px solid var(--line);border-radius:10px;box-shadow:0 4px 16px #30447614}
+.hEditBar b{font-size:13px}.hEditBar i{display:flex}
+.hEditBar .aIcon{border:0;min-height:28px}
+.hResizer{position:absolute;bottom:2px;right:2px;width:24px;height:24px;min-height:0;cursor:nwse-resize;touch-action:none}
+.hResizer:after{content:"";width:10px;height:10px;border-right:3px double #5882de;border-bottom:3px double #5882de;border-radius:0 0 3px 0}
+.hDialog{border:1px solid var(--line);border-radius:18px;width:min(690px,calc(100vw - 34px));padding:0;color:inherit;background:#fff;box-shadow:0 22px 70px #152e5a33;max-height:88svh;overflow:hidden;flex-direction:column}
+.hDialog[open]{display:flex}
+.hDialog::backdrop{background:#14295047;backdrop-filter:blur(4px)}
+.hDialog.hSmall{width:min(410px,calc(100vw - 24px))}
+.hDialog.hWide{width:min(880px,calc(100vw - 24px))}
+.hDialog.hProfile{width:min(750px,calc(100vw - 24px))}
+.hDialogTop{padding:16px 22px;border-bottom:1px solid var(--line)}
+.hDialogTop h2{flex:1}
+.hDialogTop .aIcon{border-color:transparent}
+.hDialogBody{padding:20px 24px;min-height:100px;overflow-y:auto;scrollbar-width:thin;overscroll-behavior:contain}
+.hDialog select{width:auto;max-width:100%;min-height:36px;padding-block:6px;font-size:14px}
+.hDialog .hTabs{display:flex;gap:3px;background:#edf2fb;padding:4px;border-radius:10px;width:max-content;max-width:100%;overflow:auto;scrollbar-width:thin}
+.hDialog .hTabs .aBtn,.hActivity .aBtn{padding:0 12px;min-height:30px;font-size:13px}
+.hTabs .aBtn{border-color:transparent;color:var(--secondary);background:transparent}
+.hTabs .aBtn[aria-pressed=true]{background:white;box-shadow:0 1px 5px #15367918;color:var(--blue)}
+.hDialog .hEditor{display:grid;gap:18px}
+.hDialog .hEditor label{margin:0;color:#304461;font-weight:600;font-size:14px}
+.hEditor input,.hEditor select,.hEditor textarea{border:1px solid #ccd8ed;width:100%;border-radius:9px;margin-top:6px;font-weight:400;min-height:40px;font-size:14px}
+.hEditor textarea{display:block;font:inherit;resize:vertical;min-height:116px;padding:12px}
+.hEditor .hubControls{justify-content:flex-end}
+.hEditor .hubControls>button:last-child{margin-left:auto}
+.hFields{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.hChecks{display:flex;flex-wrap:wrap;gap:8px 14px}
+.hEditor .hChecks label{display:flex;align-items:center;gap:6px;cursor:pointer;font-weight:400}
+.hEditor .hChecks input{width:16px;min-height:16px;height:16px;margin:0;accent-color:var(--blue)}
+.hPlan{border:1px solid var(--line);display:grid;gap:14px;border-radius:12px;padding:16px;min-width:0;margin:0}
+.hPlan+.hPlan{margin-top:14px}
+.hPlan .hSplit b{font-size:14px}.hPlan .aIcon:hover{color:#af312d}
+.hTotals{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:20px 0}
+.hTotals>div{background:#f5f8ff;border-radius:10px;padding:15px;min-width:0}
+.hTotals b{display:block;font-size:19px;margin-top:4px;overflow-wrap:anywhere;font-variant-numeric:tabular-nums}
+.hScroll{overflow:auto;scrollbar-width:thin}
+.hDialog table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums;font-size:14px}
+.hDialog td,.hDialog th{font-weight:400;padding:14px 10px;text-align:right;white-space:nowrap;border-bottom:1px solid var(--line)}
+.hDialog th{padding-block:10px;background:#f8faff;color:#566c8b}
+.hDialog :is(td,th):first-child{text-align:left}
+.hDialog td:first-child{font-weight:500;white-space:normal;overflow-wrap:anywhere;min-width:105px}
+.hDialog td small{display:inline;margin-left:10px}
+.hDialog td .hCached{display:block;margin:3px 0 0;font-size:11px;color:var(--secondary)}
+.hDialog tr:last-child td{border:0}
+.hNotice,.hEvidence{font-size:13px;color:var(--secondary);line-height:1.7}
+.hAlert{padding:12px 24px;background:#fff3f1;color:#9f3731;font-size:14px}
+.hPage{font-size:13px;color:var(--secondary);justify-content:center;margin-top:13px}
+.hText h2,.hText h3{margin:18px 0 10px}
+.hText p,.hPoint p,.hEditor p{overflow-wrap:anywhere;line-height:1.85;font-size:15px;white-space:pre-wrap;margin:6px 0 14px;color:#344a68}
+.hText h2,.hEditor b{overflow-wrap:anywhere}
+.hSwaps{display:flex;gap:10px;flex-wrap:wrap}
+.hOffice{display:grid;gap:18px;grid-template-columns:minmax(0,1.95fr) minmax(300px,1fr)}
+.hOffice section{padding:18px;display:flex;flex-direction:column;gap:15px;min-width:0;min-height:0}
+.hOffice section:first-child{container-type:inline-size}
+.hFloor{min-height:170px;overflow:auto;scrollbar-width:thin;display:flex;flex:1;align-items:flex-start}
+#hScene{position:relative;width:100%;margin:auto;overflow:hidden;border-radius:11px;isolation:isolate;background:#e9eff9}
+#hScene canvas{display:block;width:100%;height:auto;image-rendering:pixelated}
+#hRoomHead h2{font-size:16px}
+#hRoomHead button{font-size:13px}
+.hSeat{position:absolute;transform:translate(-50%,-100%);align-items:flex-end;min-height:0;cursor:pointer;border-radius:20px;touch-action:pan-y}
+.hSeat[draggable=true]{cursor:grab}
+.hSeat span{display:flex;align-items:center;gap:5px;max-width:100%;border-radius:7px;font-size:clamp(10px,1.8cqw,14px);padding:3px 8px;background:#fff;box-shadow:0 2px 8px #1635692b;border:1px solid #c6d5ee}
+.hSeat b{font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.hSeat small{color:#536a8c;font-size:.91em;white-space:nowrap}
+.hSeat i{display:block;width:7px;height:7px;flex-shrink:0;border-radius:50%;background:#249c75}
+.hSeat.busy i{background:#375eee}.hSeat.waiting i{background:#dc9d3b}
+.hSeat:is(.offline,.unknown,.paused) i{background:#94a0b7}
+.hSeat:is(:hover,:focus-visible,.hDrop,[aria-pressed=true]) span{border-color:#315ae8;color:#1a4add;box-shadow:0 0 0 3px #5072e640}
+.hSeat.hBoss span{background:#203c65;color:#fff;border-color:#173456}
+.hSeat.hDrop{background:#edf5ff88;outline:2px dashed var(--blue)}
+#hActivity{overflow:hidden;padding-bottom:28px}
+#hActivity h2{overflow-wrap:anywhere;font-size:17px}
+#hActivity .hTabs{border-bottom:1px solid var(--line)}
+#hActivity .hTabs .aBtn{border-radius:0;white-space:normal;padding:8px 6px;border-width:0 0 2px}
+#hActivity .hTabs .aBtn[aria-pressed=true]{border-bottom:2px solid var(--blue);box-shadow:none}
+#hActivity .hFeed{flex:1;overflow:auto;margin-top:0}
+#hActivity .hLine{min-height:58px;padding:10px 4px}
+#hActivity .hLine .hIcon{display:none}
+#hActivity .hLine b{font-weight:600}
+.hMemberStatus{border-bottom:1px solid var(--line);padding-bottom:12px}
+.hDialog .hSearchInput{gap:12px;padding-bottom:16px;border-bottom:1px solid var(--line)}
+.hSearchInput>svg{color:#52698b;flex:none}
+.hSearchInput input{flex:1;min-width:0;border:0;padding:0;min-height:38px;font-size:16px}
+.hSearchInput input:focus{box-shadow:none}
+.hSearchInput button[aria-pressed=true],.hSearchInput button[aria-pressed=true]:hover{background:#3159d9;color:white;border-color:#3159d9}
+.hSearchInput button[aria-pressed=true] svg{fill:white}
+.hFound{min-height:80px;max-height:57svh;overflow-y:auto;scrollbar-width:thin;margin-top:10px}
+.hFound h3{display:flex;align-items:center;justify-content:space-between;font-size:13px;font-weight:500;color:#536b89;margin:14px 8px 6px}
+.hFound .hShowAll{font-size:12px;min-height:30px;padding:3px 9px;color:#3256c5;background:#f7f9ff;border:1px solid #dce4fa}
+.hFound .hShowAll:hover{background:#eaf0ff}
+.hHit{border:0;display:flex;justify-content:flex-start;gap:12px;text-align:left;flex-shrink:0;width:100%;min-height:40px;white-space:normal;overflow-wrap:anywhere}
+.hHit svg{flex:none;color:#55739b}
+.hHit:focus-visible{outline-offset:-3px}
+.hProfileList{margin:10px 0}
+.hPoint{position:relative;padding:19px 0;border-bottom:1px solid #ebf0fa}
+.hPoint:last-child{border-bottom:0}
+.hPoint small{margin-right:75px}
+.hPoint small b{font-weight:500;color:#3555a2}
+.hPoint h3{margin:9px 0 7px;font-size:17px;line-height:1.5;overflow-wrap:anywhere}
+.hPoint p{margin:0 0 5px}
+.hEvidence{overflow-wrap:anywhere}
+.hProfile select{margin-top:16px}
+.hCorrect{position:absolute;right:3px;top:16px;min-height:29px;font-size:12px;padding:0 9px}
+.hTimeline{border-left:1px solid #d1def6;padding-left:21px;margin-left:6px}
+.hTimeline .hPoint:before{content:"";position:absolute;left:-26px;top:25px;border-radius:50%;box-shadow:0 0 0 4px #ecf1ff;width:9px;height:9px;background:#5077ed}
+.hTimeline .hPoint{border:0}
+.hCentered{margin:auto;display:flex}
+@media(min-width:851px){
+ .compact .hQuick kbd{display:none}
+ main:has(.hOffice){max-width:1650px;height:100svh;display:flex;flex-direction:column;padding:clamp(16px,2.8vh,36px) clamp(20px,3vw,58px)}
+ main:has(.hOffice) .hOffice{flex:1;min-height:0;grid-template-rows:minmax(0,1fr)}
+ .hOffice #hScene{max-width:min(100%,calc((100svh - 183px)*1.62))}
+}
+@media(max-width:1180px){
+ .hOffice{grid-template-columns:minmax(0,1fr) minmax(255px,.85fr);gap:12px}
+ .hOffice section{padding:13px;gap:12px}
+ .hBillButton{gap:4px;padding:12px}
+ .hBillButton>span+span{padding-left:8px}
+ .hDash .hBillButton b{font-size:12px}
+ .hNumbers{gap:6px 13px}
+ .hDash .hLine .hIcon{display:none}
+ .hDash .hLine small{font-size:11px}
+}
+@media(max-height:720px) and (min-width:851px){
+ .hDash .members{grid-template-rows:repeat(var(--rows,4),minmax(49px,1fr));gap:6px}
+ .hDash .memberLine,.hDash .member{min-height:46px}
+ .hDash .hBillButton{padding-block:7px;min-height:66px}
+ .hDash .hNumbers{margin-top:5px}
+ .hDash .hChart{margin-top:4px}
+}
+@media(max-width:850px){
+ .hDash.hCustom,.hOffice{display:flex;flex-direction:column}
+ .hDash .members{display:flex;max-height:346px;flex-direction:column}
+ .hDash>section{padding:16px}
+ .hDash .trend{display:flex;flex-direction:column}
+ .hDash .hChart{min-height:138px}
+ .hDash .hLines{max-height:245px}
+ #hActivity{min-height:208px;padding-bottom:20px}
+ .hOffice .hFeed{max-height:350px}
+ .hOffice section{padding:14px}
+ .hFloor{max-height:76svh}
+ .hDash.hCustom [data-width=large]{min-height:315px}
+}
+@media(max-width:600px){
+ .hHead{padding:0 0 0 41px;flex-wrap:wrap;gap:9px}
+ .hHead .hubControls{gap:6px}
+ .hHead h1{white-space:nowrap;font-size:21px}
+ .hHead .aBtn,.roster>.head .hubControls button{padding:0 8px;font-size:13px;min-height:32px;gap:5px;flex-shrink:0}
+ .hDialogBody{padding:16px}
+ .hDialogTop{padding:12px 15px}
+ .hTabs{max-width:100%;overflow:auto;scrollbar-width:thin}
+ .hOffice section{padding:11px;gap:10px}
+ .hTotals{grid-template-columns:1fr 1fr}
+ .hTotals b{font-size:16px}
+ .hForm .hFields,.hFields{grid-template-columns:1fr}
+ .hDash .hBillButton strong{font-size:15px}
+ .hBillButton{grid-template-columns:1fr 1fr 1fr 10px}
+ .hBillButton small,.hDash .hBillButton b{font-size:11px}
+ .hQuick kbd{display:none}
+ .hSearchInput .aBtn{padding:0 8px}
+ .hPoint p{font-size:14px}
+}
+@container(max-width:390px){.hSeat span{padding:2px 5px;font-size:10px;gap:3px}.hSeat small{display:none}.hSeat i{width:6px;height:6px}}
+.hOffice section:first-child{align-self:start;max-height:100%;width:100%}.hOffice .hFloor{flex:auto}.hOffice #hScene{margin:0 auto}
+@media(min-width:851px){.hOffice{align-content:start;flex:0 1 auto!important;grid-template-rows:minmax(0,auto)!important}.hOffice #hActivity{max-height:100%;contain:size;min-height:300px}.hOffice #hScene{max-width:100%}}
+
+.recentWork{scroll-margin-top:16px;min-width:0}
+.recentWork>.row{flex-wrap:wrap;padding:6px 0 14px}
+.recentWork .hActor:empty{display:none}
+.recentWork .hubControls select{margin:0;min-height:36px;width:auto;max-width:190px;font-size:14px;padding-block:6px}
+.recentWork .hLine{padding-block:12px}
+.recentWork .hLine b{font-weight:550;font-size:15px}
+.recentWork .hLine .hIcon{width:33px;height:33px}
+.recentWork .aPager,.hChildren .aPager{margin-top:10px;border-width:1px 0 0;padding-inline:0}
+.hBatches{justify-content:center;margin-top:6px}
+.hHand{display:flex;gap:14px;align-items:center;flex-wrap:wrap;margin:8px 0 18px;padding:12px 16px;border-radius:12px;background:#f5f8ff;font-size:14px}
+.hHand span{display:flex;flex-wrap:wrap;align-items:center;gap:6px;overflow-wrap:anywhere}
+.hHand small{font-size:13px}
+.hHand b{display:flex;color:#8699bc}
+.hChildren .aPager{gap:6px}
+.hChildren .aPager small{margin-right:auto}
+.hChildren .aPager .aJump{display:none}
+@media(max-width:640px){
+ .recentWork>.row{align-items:flex-start}
+ .recentWork>.row .hubControls{gap:6px;width:100%;display:grid;grid-template-columns:repeat(3,minmax(0,1fr))}
+ .recentWork .hubControls select{padding-inline:7px;gap:4px;white-space:nowrap;text-overflow:ellipsis;width:100%}
+ .recentWork .hubControls:lang(en){grid-template-columns:repeat(2,minmax(0,1fr))}
+ .recentWork .hActor:lang(en){grid-column:1/-1}
+ .recentWork .hubControls select,.recentWork .hActor{font-size:13px;max-width:100%;flex:1;min-width:0}
+ .recentWork .hActor select{width:100%}
+ .recentWork .hLine .hIcon{display:none}
+ .recentWork .hLine b{font-size:14px}
+ .hHand{padding:12px 10px;gap:8px;display:grid;grid-template-columns:1fr auto 1fr}
+ .hHand span{display:grid;gap:3px}
+ .hHand.hSolo{display:flex}
+ .hHand.hSolo span{display:flex}
+ .hChildren .aPager{flex-wrap:wrap}
+ .recentWork .aPager{padding-bottom:64px}
+}
+
+/* Keep the model and its total in view together on phones. */
+@media(max-width:720px){
+ .hScroll,.hScroll table,.hScroll tbody{display:block}
+ .hScroll thead{position:absolute;overflow:hidden;clip-path:inset(50%);width:1px;height:1px}
+ .hScroll tr{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,.95fr) minmax(0,1fr) minmax(0,.95fr);align-items:start;gap:9px 7px;padding:13px 0;border-top:1px solid var(--line)}
+ .hScroll tr td{display:block;border:0;padding:0;white-space:normal;overflow-wrap:anywhere;text-align:left;font-size:13px}
+ .hScroll tr td:first-child{grid-column:1/4;font-weight:600;font-size:14px}
+ .hScroll tr td:last-child{grid-area:1/4/2/5;text-align:right;font-weight:600;color:#203764}
+ .hScroll [data-caption]::before{display:block;content:attr(data-caption);color:var(--secondary);font-size:11px;margin-bottom:3px}
+ .hScroll tr td:nth-child(4),.hScroll tr td:nth-child(5){text-align:right}
+ .hScroll tr td .hCached{font-size:10px}
+}
+@media(max-width:375px){
+ .hScroll tr{grid-template-columns:repeat(2,minmax(0,1fr))}
+ .hScroll tr td:first-child{grid-column:1}
+ .hScroll tr td:last-child{grid-area:1/2/2/3}
+ .hScroll tr td:nth-child(3){text-align:right}
+ .hScroll tr td:nth-child(4){text-align:left}
+}

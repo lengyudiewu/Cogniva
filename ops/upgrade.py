@@ -6,6 +6,8 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 def apply(source,root):
+    source=source.absolute()
+    root=root.absolute()
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
     release=(root/".release").read_text("ascii").splitlines()
     version=release[0].split()[0]
@@ -21,19 +23,29 @@ def apply(source,root):
                 "87614b52f7b7829326364d2fbd4b837d961c42e8b7da2575bae9b6c9c7527deb":"-r6",
                 "c5e0ba4431791bed5247b25f8fe895608cc3b0142f9ea17153b60c0c10599cf3":"-r7",
                 "b6a8de9300b432d1a1302ab0f73a175c70326dcf12e866ccf612cd9d142b2a30":"-r8",
+                "cad5833b97a07bdb28d3d33ba6932b6914750d022c2151b6f27577eae34254b4":"-r9",
             }
             if release[1] not in revisions:
                 raise SystemExit("Unsupported build")
             version+=revisions[release[1]]
         elif (root/"web/cogniva.svg").is_file():
             version+="-r2"
+    if version not in updates:raise SystemExit("No verified upgrade path from "+version)
     updates=updates[version]
     backup=root/".local"/(version.split("-",1)[1]+"-original")
-    for name,expected in updates.items():
+    if ".release" in updates:raise SystemExit("Invalid release manifest")
+    for name,expected in [*updates.items(),(".release",digest(root/".release"))]:
         dest=root/name
-        if dest.is_symlink() or dest.resolve()!=dest:
+        package=source/name
+        saved=backup/name
+        if (not name or ".." in Path(name).parts or Path(name).is_absolute() or ".local" in Path(name).parts
+            or dest.resolve()!=dest or not dest.is_relative_to(root)
+            or package.resolve()!=package or not package.is_relative_to(source) or not package.is_file()
+            or saved.resolve()!=saved or not saved.is_relative_to(backup)
+            or any(x.exists() and not x.is_dir() for x in dest.parents if x.is_relative_to(root))
+            or dest.with_name(dest.name+".cogniva-next").exists()):
             raise SystemExit("Unexpected path: "+name)
-        if dest.exists() and digest(dest) not in (expected,digest(source/name)):
+        if dest.exists() and digest(dest) not in (expected,digest(package)):
             raise SystemExit("Local changes, nothing replaced: "+name)
         if not dest.exists() and expected:
             raise SystemExit("Missing original file: "+name)
@@ -46,6 +58,7 @@ def apply(source,root):
         if dest.exists() and not saved.exists():
             saved.parent.mkdir(parents=True,exist_ok=True)
             shutil.copy2(dest,saved)
+        dest.parent.mkdir(parents=True,exist_ok=True)
         tmp=dest.with_name(dest.name+".cogniva-next")
         with tmp.open("xb") as out:
             out.write((source/name).read_bytes())

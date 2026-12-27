@@ -43,6 +43,12 @@ class AccountTests(unittest.TestCase):
                     install.login_info()
                 self.assertEqual(secret in out.getvalue(),tty and mode=="initial")
 
+    def test_scoped_actions_and_reauthentication(self):
+        self.login()
+        self.call("plans/list/not-an-action",{},404)
+        self.call("cabinet/reveal",{},400)
+        self.call("plans/download",{},400)
+        self.call("knowledge/sync-device",{"enable":"1"},400)
     def test_first_sign_in(self):
         # Exercise a genuine blank database independently of the configured user.
         with tempfile.TemporaryDirectory() as tmp,patch.object(app,"STATE",Path(tmp)):

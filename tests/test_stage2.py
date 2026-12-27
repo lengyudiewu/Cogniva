@@ -10,6 +10,47 @@ sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import studio
 
 class StudioTests(unittest.TestCase):
+    def test_native_append_context_paging_and_offline(self):
+        cid=self.call("chat-new",persona="workbench")["id"]
+        sid="cogniva-"+cid
+        self.db.execute("UPDATE chats SET session=?,updated=1 WHERE id=?",(sid,cid))
+        def page(rows):return dict(session_id=sid,data=rows)
+        def row(role,text,**extra):return dict(role=role,content=text,session_id=sid,timestamp=42,**extra)
+        first=page([row("user",studio.question_with_page("first","page metadata")),
+                    row("assistant","hidden",tool_calls=[{"name":"tool"}],finish_reason="stop")]+
+                   [row("tool","internal")]*498)
+        second=page([row("assistant","ok",finish_reason="stop",reasoning="hidden"),
+                    row("user","second"),row("assistant","ok2",finish_reason="length"),
+                    row("user","unfinished")])
+        expected=[dict(question="first",answer="ok"),dict(question="second",answer="ok2")]
+        with patch.object(studio,"config",return_value=dict(active=True)):
+            self.gateway.side_effect=[first,second,first,second,TimeoutError()]
+            for _ in range(3):
+                current=self.call("chat-read",id=cid)
+                self.assertEqual(current["messages"],expected)
+                self.assertEqual(current["chat"]["updated"],42)
+            self.assertIn("offset=500",self.gateway.call_args_list[1].args[0])
+            for call in self.gateway.call_args_list:
+                self.assertTrue(call.args[0].startswith("/p/workbench/api/sessions/"+sid+"/messages?"))
+
+    def test_native_divergence_never_rewrites_history(self):
+        cid=self.call("chat-new")["id"]
+        sid="cogniva-"+cid
+        self.db.execute("UPDATE chats SET session=? WHERE id=?",(sid,cid))
+        self.db.execute("INSERT INTO turns(chat,question,answer,ts) VALUES(?,?,?,?)",(cid,"a","b",1))
+        pair=[dict(role="user",session_id=sid,content="a"),
+              dict(role="assistant",session_id=sid,content="b",finish_reason="stop")]
+        with patch.object(studio,"config",return_value=dict(active=True)):
+            for data in [[dict(pair[0],content="other"),pair[1],*pair],
+                         [*pair,pair[0],dict(pair[1],session_id="other")],
+                         [*pair,pair[0],dict(pair[1],finish_reason="error")]]:
+                self.gateway.return_value=dict(session_id=sid,data=data)
+                self.assertEqual(self.call("chat-read",id=cid)["messages"],[dict(question="a",answer="b")])
+            self.db.execute("UPDATE chats SET session='legacy' WHERE id=?",(cid,))
+            self.gateway.reset_mock()
+            self.call("chat-read",id=cid)
+            self.gateway.assert_not_called()
+
     def test_only_sent_history_and_legacy_empty_chats(self):
         self.db.execute("ALTER TABLE chats ADD COLUMN draft TEXT")
         self.gateway.return_value=({"choices":[{"message":{"content":"ok"}}]}, {})

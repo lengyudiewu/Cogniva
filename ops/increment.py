@@ -12,12 +12,12 @@ import zipfile
 
 # These are bind-mounted program files. Database migrations and new dependencies
 # need a reviewed release. Never archive the whole installation or .local.
-WEB = {"studio.py","app.py","ops/cloud.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
-ENGINE = {"ops/engine.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
-SHARED = {"ops/locker.py"}
+WEB = {"studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
+ENGINE = {"ops/engine.py","ops/plan_fire.py","ops/plan_native.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
+SHARED = {"ops/locker.py","ops/meter.py"}
 STATIC = {"desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}
 FIXED = ("compose.yaml","edge.yaml","Caddyfile","wheels.json","ops/bao.hcl","ops/site.mjs",
-         "ops/prepare.py","ops/board.py","paperclip/package.json","paperclip/package-lock.json",
+         "ops/prepare.py","ops/prepare_safe.py","ops/tls_import.py","ops/vector_worker.py","ops/board.py","ops/team_setup.py","ops/knowledge_setup.py","ops/ingest.py","paperclip/package.json","paperclip/package-lock.json",
          "paperclip/Dockerfile")
 
 def targets(name):
@@ -58,8 +58,8 @@ def build(old,new,out):
     old,new=old.resolve(),new.resolve()
     fixed=set(FIXED)
     for base in (old,new):
-        fixed.update(p.relative_to(base).as_posix() for p in (base/"ops/plugins").rglob("*.py"))
-        fixed.update(p.relative_to(base).as_posix() for p in (base/"ops").glob("*.whl"))
+        fixed.update(p.relative_to(base).as_posix() for p in (base/"ops/plugins").rglob("*") if p.is_file())
+        fixed.update(p.relative_to(base).as_posix() for folder in ("ops","ops/wheels") for p in (base/folder).glob("*.whl"))
         if not (base/"app.py").is_file():raise ValueError("无效的源码目录")
     changed=[n for n in sorted(fixed) if fingerprint(old,n)!=fingerprint(new,n)]
     if changed:
@@ -146,7 +146,7 @@ def apply(root,archive,mode,connect=docker):
         manifest=json.loads(z.read("manifest.json"))
         diff=manifest["files"]
         for n,v in manifest["base"].items():
-            if not (n in FIXED or re.fullmatch(r"ops/(?:[\w.-]+\.whl|plugins/(?:[\w-]+/)*[\w-]+\.py)",n)) or fingerprint(root,n)!=v:raise ValueError("环境版本不一致 "+n)
+            if not (n in FIXED or re.fullmatch(r"ops/(?:(?:wheels/)?[\w.-]+\.whl|plugins/(?:@?[\w-]+/)*[\w-]+(?:\.(?:py|json|md|ya?ml|toml|mjs|js))?)",n)) or fingerprint(root,n)!=v:raise ValueError("环境版本不一致 "+n)
         services=set()
         new={}
         for name,(before,after) in diff.items():

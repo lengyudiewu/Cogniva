@@ -135,6 +135,10 @@ function error(e){
  if(bar){bar.classList.remove('success');bar.textContent=e instanceof TypeError?msg('ui.something_went_wrong_refresh_the_page'):e.message;bar.hidden=false;bar.scrollIntoView({block:'nearest'})}
 }
 function page(html,title){
+ window.clearQuote?.()
+ window.Library?.leave()
+ window.Portal?.leave()
+ window.Planner?.leave()
  closeDial()
  generation++;document.title=title+' · 知衍 Cogniva'
  root.innerHTML=html
@@ -285,6 +289,7 @@ function choose(){
  if(state.site&&!state.zone)return siteSetup()
  frame(`<p class="lead">${state.site?msg('ui.site_choose_assistant'):msg('ui.choose_your_time_zone_and_whether_to')}</p>${state.site?'':zonePicker()}
  <h3>${msg('ui.server_assistant')}</h3>${assistantCard()}
+ ${vectorRow()}
  <div class="row actions"><button class="link" data-x="skip">${msg('ui.skip_for_now')}</button><button data-x="install" class="primary">${msg('ui.enable_hermes')} ${icon('arrow',16)}</button></div>`,msg('ui.set_up_your_workspace'),1)
  clock()
 }
@@ -314,35 +319,50 @@ async function check(refreshing=false){
  if(pending)display.assistant=s.online?true:s.failed?false:null
  for(const k of channels)display['channel.'+k]=!pending||s.live?.[k]==='connected'?true:channelFailed(s.live?.[k])?false:null
  $('#services').innerHTML=serviceRows(display)
- let device,request
+ let device,request,cloudReady=false
  if($('#finish')){
   const validZone=state.zones.includes(state.zone)
   result.timezone=validZone
   $('#services').insertAdjacentHTML('beforeend',`<div class="service"><span>${msg('ui.time_zone')} <small>${esc(zoneLabel(state.zone))}</small></span><span class="state ${validZone?'good':'bad'}">${validZone?msg('ui.ready'):msg('ui.unavailable')}</span></div>`)
   ;({device,request}=await desktopApi('status'))
   if(seq!==generation||!$('#finish'))return
-  if(device&&seq===generation){
-   result.desktop=device.online
-   $('#services').insertAdjacentHTML('beforeend','<div class="service"><span class="identity">'+cxMark+(msg('ui.local_codex')+"</span><span class=\"state ")+(device.online?'good">'+msg('ui.ready'):'bad">'+msg('ui.reconnect_member'))+'</span></div>')
+  const rows=$('#services')
+  function member(label,pill,note,agent){
+   rows.insertAdjacentHTML('beforeend',`<div class="service joinCheck"><div>${label}<small>${note}</small></div>${pill}</div>`)
+   if(agent)rows.lastElementChild.dataset.receipt=agent
   }
- }
- if($('#finish')&&!device){
-   const text=msg(request?'ui.cx_pending':waitingForPC?'ui.cx_no_signal':'ui.not_connected')
-   $('#services').insertAdjacentHTML('beforeend',`<div class="service"><span class="identity">${cxMark}${msg('ui.local_codex')}</span><span class="state">${text}</span></div>`)
- }
- if($('#finish')){
+  if(device){
+   result.desktop=device.online
+   const badge=livePill(msg(device.online?'ui.connected':'ui.offline_2'),device.online?'good':'bad')
+   const disconnect=device.online?'':deskButton('forget',msg('ui.disconnect_2'),'link',device.code)
+   member(`<span class="identity">${cxMark}${esc(device.machine)}</span>`,badge,pcScope(device)+disconnect+waitingDevice(request),':codex')
+  }else if(request||waitingForPC){
+   member(msg('ui.local_codex'),livePill(msg(request?'ui.cx_pending':'ui.cx_no_signal'),'pending'),request?esc(request.machine)+' · '+esc(request.code)+'<br>'+pcScope(request)+deskButton('members',msg('ui.connect_members'),'link'):'')
+  }
   const clouds=await Promise.all(Object.keys(providers).map(detect))
   if(seq!==generation||!$('#finish'))return
+  cloudReady=clouds.some(item=>item.phase==='ready')
   clouds.forEach((item,i)=>{
-   if(!['local','new','disabled'].includes(item.phase)){
-    const k=Object.keys(providers)[i]
-    $('#services').insertAdjacentHTML('beforeend',`<div class="service">${providers[k].name}${item.phase==='ready'?("<span class=\"state good\">"+msg('ui.ready')+"</span>"):cloudPill(item.phase)}</div>`)
-   }
+   if(['local','new','disabled'].includes(item.phase))return
+   const k=Object.keys(providers)[i]
+   const note=item.phase!=='ready'?msg('join.pending'):k==='dot'?msg(item.offerDotTools?'join.offered':'join.dotReady'):msg('join.botReady')
+   member(esc(item.name||providers[k].name),cloudPill(item.phase),note,item.agent)
   })
+  if(rows.querySelector('[data-receipt]')){
+   const button=document.createElement('button')
+   button.type='button';button.className='link';button.textContent=msg('join.receipts')
+   button.onclick=()=>checkReceipts(button)
+   rows.append(button)
+  }
  }
  const passed=Object.values(result).every(Boolean)
  $('#checkText').textContent=passed?'':msg('ui.some_services_are_not_ready_retry_later')
- if($('#finish'))$('#finish').disabled=!passed
+ if($('#finish')){
+  $('#finish').disabled=!passed
+  const choice=$('#reportSetup')
+  choice.hidden=!(passed&&active()&&(device?.online&&device.allProjects&&device.team||cloudReady))
+  if(choice.hidden)choice.querySelector('input').checked=false
+ }
  if(pending){
   const waiting=channels.filter(k=>s.live?.[k]!=='connected').map(k=>platforms[k]||k)
   const failed=channels.filter(k=>display['channel.'+k]===false).map(k=>platforms[k]||k)
@@ -351,41 +371,50 @@ async function check(refreshing=false){
   if(!s.failed&&!failed.length)tick(()=>check(true),s.online&&!waiting.length?100:1200)
  }
 }
+async function checkReceipts(button){
+ button.disabled=true
+ const rows=button.parentElement.querySelectorAll('[data-receipt]')
+ try{
+  const {items,people}=await api('portal/activity',{scope:'team',page:'1',size:'20'})
+  if(!button.isConnected)return
+  const pcs=people.filter(p=>p.name==='Codex')
+  for(const row of rows){
+   const id=row.dataset.receipt===':codex'?(pcs.length===1?pcs[0].id:null):row.dataset.receipt
+   const task=id&&items.find(t=>t.agent===id)
+   const result=task?msg('join.last',{number:task.number,status:issueStates()[task.status]||task.status}):msg(id?'join.noReceipt':'join.unverified')
+   let line=row.querySelector('.joinReceipt')
+   if(!line){
+    line=document.createElement('small');line.className='joinReceipt'
+    row.firstElementChild.append(line)
+   }
+   line.textContent=result
+  }
+  button.remove()
+ }catch(e){if(button.isConnected){button.disabled=false;error(e)}}
+}
 function verify(){
  frame(`<p class="lead" id="checkText">${msg('ui.checking_your_workspace_and_services')}</p>
  <div id="services">${serviceRows()}</div>
+ <small class="joinNote">${msg('join.noSend')}</small>
+ <label id="reportSetup" hidden><input type="checkbox">${msg('cal.setupEdition')}</label>
  <div class="row retry"><button data-act="retry" class="link">${msg('ui.check_again')}</button></div>
  <div class="row actions"><button class="link" data-desk="members">${msg('ui.back')}</button><button id="finish" class="primary" data-act="finish" disabled>${msg('ui.enter_workspace')} ${icon('arrow',16)}</button></div>`,msg('ui.check_settings'),6)
  return check()
 }
-function overview(){
- const fmt=new Intl.DateTimeFormat(locale,{timeZone:'UTC',month:'numeric',day:'numeric'})
- const today=new Date(new Intl.DateTimeFormat('sv-SE',{timeZone:state.zone}).format()+'T12:00:00Z')
- const days=Array.from({length:7},(_,j)=>fmt.format(today.getTime()-(6-j)*86400000))
- return `<div class="head"><h1>${msg('ui.overview')}</h1></div>
- <div class="grid dashboard">
- ${healthCard()}
- <section class="trend"><div class="row"><h2>${msg('ui.last_7_days')}</h2><div class="count"><strong>0</strong> ${msg('ui.results')}</div></div>
- <div class="plot"><div>${msg('ui.no_results_yet')}</div>${days.map(x=>'<small>'+x+'</small>').join('')}</div></section>
- ${teamCard()}
- <section class="usage"><div><small>${msg('ui.cost_over_7_days')}</small><strong>${active()?'—':'¥0.00'}</strong></div><div><small>Token ${msg('ui.total')}</small><strong>${active()?'—':'0'}</strong></div><div><small>${msg('ui.tokens_by_model')}</small><p>${active()?msg('ui.channel_usage_unavailable'):msg('ui.no_model_calls_in_the_last_week')}</p></div></section>
- <section class="summary"><h2>${msg('ui.recent_results')}</h2><div class="empty">${icon('library',27)}${msg('ui.results_will_appear_here_as_tasks_finish')}</div></section>
- <section class="summary"><h2>${msg('ui.needs_attention')}</h2><div class="empty">${icon('check',27)}${msg('ui.youre_all_caught_up')}</div></section>
- </div>`
-}
+function overview(){return Portal.dashboard()}
 function settings(){
- return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs"><button data-act="settings" aria-pressed="${view==='settings'}">${msg('ui.profile_assistant')}</button><button data-act="server" aria-pressed="${view==='server'}">${msg('ui.server')}</button></div>`+
- (view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
- `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
+ return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs"><button data-act="settings" aria-pressed="${view==='settings'}">${msg('ui.profile_assistant')}</button><button data-act="server" aria-pressed="${view==='server'}">${msg('ui.server')}</button><button data-act="backups" aria-pressed="${view==='backups'}">${msg('cal.backups')}</button></div>`+
+ (view==='backups'?Planner.page():view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
+ `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}${vectorRow()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
  ${studioSettings()}`)
 }
 function workspace(){
  const choices={home:msg('ui.home'),chat:msg('ui.chats'),team:'Agent',schedule:msg('ui.schedules'),library:msg('ui.knowledge'),lock:msg('ui.credentials')}
- const nav=Object.entries(choices).map(([k,v])=>`<button title="${v}${['home','chat','team'].includes(k)?'':msg('ui.coming_soon')}" ${k==='team'?'data-act="team"':k==='home'?'data-act="home"':k==='chat'?'data-x="conversation"':'disabled'} class="nav ${k===view?'selected':''}">${icon(k)}<span>${v}</span></button>`).join('')
+ const nav=Object.entries(choices).map(([k,v])=>`<button title="${v}" ${k==='team'?'data-act="team"':k==='home'?'data-act="home"':k==='chat'?'data-x="conversation"':'data-act="'+k+'"'} class="nav ${k===view||k==='home'&&view==='office'?'selected':''}">${icon(k)}<span>${v}</span></button>`).join('')
  page(`<div id="desk" class="${state.collapsed?'compact':''}"><button class="veil" data-act="menu" aria-label="${msg('ui.close_menu')}"></button><aside><div class="row">${brand}<button class="toggle" data-act="collapse" aria-label="${msg('ui.toggle_navigation')}">${icon('collapse')}</button></div>
- <nav>${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${msg('ui.settings')}</button>${logout}</div>
+ <nav>${Portal.searchButton()}${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${msg('ui.settings')}</button>${logout}</div>
  <button aria-expanded="false" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
- <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${view==='home'?overview():view==='chat'?chatPage():view==='team'?teamPage():settings()}</main></div>`,view==='home'?msg('ui.overview'):view==='chat'?msg('ui.chats'):view==='team'?'Agent':msg('ui.settings'))
+ <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${view==='home'?overview():view==='office'?Portal.office():view==='schedule'?Planner.page():view==='chat'?chatPage():view==='team'?teamPage():['library','lock'].includes(view)?Library.page():settings()}</main></div>`,view==='home'?msg('ui.overview'):view==='office'?msg('hub.office'):view==='chat'?msg('ui.chats'):view==='team'?'Agent':choices[view]||msg('ui.settings'))
  clock()
  return mounted()
 }
@@ -439,7 +468,13 @@ root.onchange=e=>{
  if(e.target.id!=='zone')return
  const zone=e.target.value,active=state;clock()
  if($('#siteSetup'))return
- zoneQueue=zoneQueue.then(()=>api('zone',{zone})).then(()=>{active.zone=zone;clock()}).catch(e=>{error(e);if($('#zone')){$('#zone').value=active.zone||local;clock()}})
+ zoneQueue=zoneQueue.then(async()=>{
+  if(view==='settings'&&active.assistant?.active&&zone!==active.zone&&!(await askConfirm(msg('cal.zoneChange'),msg('cal.zoneHint')))){
+   if($('#zone')){$('#zone').value=active.zone||local;clock()}
+   return
+  }
+  await api('zone',{zone});active.zone=zone;clock()
+ }).catch(e=>{error(e);if($('#zone')){$('#zone').value=active.zone||local;clock()}})
 }
 root.onclick=e=>{
  const b=e.target.closest('[data-act]'),act=b?.dataset.act
@@ -454,7 +489,7 @@ root.onclick=e=>{
  perform(b,async()=>{
   await zoneQueue
   if(act==='out'){await choiceQueue;await api('logout',{});login();return}
-  if(['home','team','settings','server'].includes(act)){if(floating)await closeFloat();else await choiceQueue;view=act;await workspace();return}
+  if(['home','team','settings','server','schedule','backups','library','lock'].includes(act)){if(floating)await closeFloat();else await choiceQueue;view=act;await workspace();return}
   if(act==='collapse'){
    if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return
@@ -462,7 +497,11 @@ root.onclick=e=>{
   if(act==='back'&&cfg().active)return go('channels')
   if(act==='retry'){await check();return}
   if(act==='defer')await api('zone',{zone:$('#zone').value})
-  await api(act,{});await load()
+  const report=act==='finish'&&$('#reportSetup:not([hidden]) input:checked')
+  await api(act,{})
+  if(report)view='schedule'
+  await load()
+  if(report&&view==='schedule'&&$('#planner'))Planner.openReport()
  })
 }
 function closeMenu(){if($('#popup')){$('#popup').hidden=true;$('[data-act=account]').setAttribute('aria-expanded','false')}}
@@ -481,3 +520,97 @@ function askConfirm(title,detail='',label=msg('ui.confirm')){
  })
 }
 const secretAttrs=`type="${CSS.supports('-webkit-text-security','disc')?'text':'password'}" class="secretField" autocomplete="new-password" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore`
+
+// The same control is available before assistant setup and in Settings.
+const vText=(key,args)=>msg('vector.'+key,args)
+const vectorPending=s=>['queued','prepare','index','verify','starting'].includes(s.stage)
+const vectorApi=(action,args={})=>api('knowledge/vector',{action,...args})
+function vectorRow(){
+ return `<div class="vectorRow"><span><b>${vText('title')}</b><small>${vText('hint')}</small></span><button type="button" class="aBtn" data-vector-open>${icon('sliders',16)} ${vText('setup')}</button></div>`
+}
+document.addEventListener('click',e=>{
+ if(!e.target.closest('[data-vector-open]'))return
+ const box=document.createElement('dialog')
+ box.className='aModal vectorDialog'
+ box.setAttribute('aria-labelledby','vectorHeading')
+ box.innerHTML=`<header><h2 id="vectorHeading">${vText('title')}</h2><button class="aBtn" type="button" aria-label="${msg('ui.close')}">${icon('close')}</button></header><div class="aModalBody"><progress></progress></div><div class="aError" role="alert" hidden></div>`
+ const body=box.querySelector('.aModalBody'),alert=box.querySelector('.aError')
+ let timer
+ box.querySelector('header button').onclick=()=>box.close()
+ box.onclose=()=>{clearTimeout(timer);box.remove()}
+ document.body.append(box)
+ box.showModal()
+ function fail(e){
+  if(!box.open)return
+  body.querySelector('progress')?.remove()
+  alert.textContent=e.message;alert.hidden=false
+ }
+ async function show(s){
+  if(!box.open)return
+  const running=vectorPending(s)
+  if(!running&&!s.models)s=await vectorApi('options')
+  if(!box.open)return
+  const active=s.model?`<div class="vectorCurrent"><small>${vText('current')}</small><strong>${esc(s.model)} · ${vText('dim',{n:s.dim})}</strong></div>`:''
+  if(running){
+   body.innerHTML=active+`<div role="status"><b>${vText(s.stage)} ${s.stage==='index'?s.count+' / '+s.total:''}</b><progress ${s.stage==='index'?'value="'+s.count+'" max="'+s.total+'"':''}></progress><small>${vText('background')}</small></div>`
+   timer=setTimeout(()=>vectorApi('status').then(show).catch(fail),2200)
+   return
+  }
+  body.innerHTML=active+(s.stage!=='ready'?`<p class="vectorNote" role="status">${vText(s.stage)}</p>`:'')
+  if(s.stage==='unavailable')return
+  body.insertAdjacentHTML('beforeend',`<form autocomplete="off">
+  <label>${vText('model')}<select name="pick"><option value="local">${vText('local')}</option>
+  ${s.models.map(m=>`<option value="${esc(m.key)}">${esc(m.name===m.id?m.id:m.name+' · '+m.id)}</option>`).join('')}
+  <option value="new">${vText('other')}</option></select></label>
+  <div data-entry hidden>
+   <label>${vText('url')}<input name="endpoint" type="url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
+   <label>${vText('id')}<input name="model" maxlength="90" autocomplete="off"></label>
+   <label>${msg('ui.api_key')}<input name="secret" ${secretAttrs}></label><small>${vText('store')}</small>
+  </div>
+  <div data-switch hidden>
+   <p class="vectorNote"><span data-estimate></span>${vText('preview')}</p>
+   <div data-remote><small>${vText('notify')}</small><label class="aCheck"><input type="checkbox" name="allow" value="1">${vText('grant')}</label></div>
+   <label>${msg('ui.current_password')}<input name="password" ${secretAttrs}></label>
+  </div>
+  <footer><button type="button" class="aBtn">${msg('ui.close')}</button><button type="submit" class="aBtn isBlue">${vText('accept')}</button></footer></form>`)
+  const form=body.querySelector('form'),pick=form.elements.pick,apply=form.querySelector('[type=submit]')
+  if(!s.local){
+   const m=s.models.find(m=>m.key===s.key)
+   if(m)pick.value=m.key
+   else {pick.add(new Option(s.model,'current',true,true),0);pick.value='current'}
+  }
+  const initial=pick.value
+  let estimate
+  function toggle(){
+   if(!estimate&&pick.value!==initial){
+    const hint=form.querySelector('[data-estimate]')
+    hint.textContent=msg('ui.checking_2')+' '
+    estimate=vectorApi('estimate').then(r=>{
+     hint.textContent=vText('estimate',{n:(r.more?'≥ ':'')+r.count})+' · '
+    }).catch(()=>{hint.textContent=''})
+   }
+   const changed=pick.value!==initial
+   for(const [id,visible] of [['switch',changed],['entry',pick.value==='new'],['remote',changed&&pick.value!=='local']]){
+    const area=form.querySelector('[data-'+id+']')
+    area.hidden=!visible
+    for(const input of area.querySelectorAll('input')){input.required=visible;input.disabled=!visible}
+   }
+   apply.hidden=!changed
+   form.elements.allow.checked=false
+   alert.hidden=true
+  }
+  pick.onchange=toggle
+  toggle()
+  form.querySelector('footer [type=button]').onclick=()=>box.close()
+  form.onsubmit=async ev=>{
+   ev.preventDefault()
+   if(apply.disabled||apply.hidden)return
+   const data=Object.fromEntries(new FormData(form))
+   apply.disabled=pick.disabled=true
+   apply.textContent=vText('testing')
+   try{await show(await vectorApi('change',data))}
+   catch(e){fail(e);apply.disabled=pick.disabled=false;apply.textContent=vText('accept')}
+  }
+ }
+ vectorApi('options').then(show).catch(fail)
+})

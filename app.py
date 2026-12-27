@@ -12,6 +12,7 @@ import sqlite3
 import sys
 import time
 import urllib.request
+from urllib.error import HTTPError
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from http import HTTPStatus
@@ -26,7 +27,18 @@ ORIGIN = os.environ.get("PUBLIC_ORIGIN", "").rstrip("/")
 ZONES = sorted(available_timezones() - {"localtime","Factory"})
 TTL = 12 * 3600
 IDLE_MINUTES = (5,15,30,60,120,240,720)
-ASSETS = {"/cogniva.svg":("cogniva.svg","image/svg+xml"),
+ASSETS = {"/library.js":("library.js","text/javascript; charset=utf-8"),
+          "/map.js":("map.js","text/javascript; charset=utf-8"),
+          "/portal.css":("portal.css","text/css; charset=utf-8"),
+          "/office.js":("office.js","text/javascript; charset=utf-8"),
+          "/migration.js":("migration.js","text/javascript; charset=utf-8"),
+          "/migration.css":("migration.css","text/css; charset=utf-8"),
+          "/planner.js":("planner.js","text/javascript; charset=utf-8"),
+          "/planner.css":("planner.css","text/css; charset=utf-8"),
+          "/portal.js":("portal.js","text/javascript; charset=utf-8"),
+          "/library.css":("library.css","text/css; charset=utf-8"),
+          "/cogniva.svg":("cogniva.svg","image/svg+xml"),
+          "/cogniva-3126ce85dab1.png":("cogniva-3126ce85dab1.png","image/png"),
           "/favicon.ico":("favicon.ico","image/x-icon"),
           "/openai.svg":("openai.svg","image/svg+xml"),
           "/grok.svg":("grok.svg","image/svg+xml"),
@@ -134,18 +146,22 @@ class Failure(Exception):
         self.params=params
         self.status,self.message=status,message
 
-def login(db,form,now):
+def verify_owner(db,password,now,username="admin",*,reauth=False):
     db.execute("BEGIN IMMEDIATE")
     owner=db.execute("SELECT * FROM owner").fetchone()
     if owner["until"]>now:
         raise Failure(429,"api.too_many_attempts")
-    match=hmac.compare_digest(owner["digest"],encode(form.get("password",""),owner["salt"]))
-    if not match or form.get("username")!="admin":
+    match=hmac.compare_digest(owner["digest"],encode(password,owner["salt"]))
+    if not match or username!="admin":
         fails=owner["failures"]+1
         db.execute("UPDATE owner SET failures=?,until=?",(fails%6,now+60 if fails>=6 else 0))
         db.commit()
+        if reauth:raise Failure(400,"api.password_wrong")
         raise Failure(401,"api.login_invalid")
     db.execute("UPDATE owner SET failures=0,until=0")
+
+def login(db,form,now):
+    verify_owner(db,form.get("password",""),now,form.get("username",""))
     return new_session(db,now)
 
 def new_session(db,now):
@@ -180,14 +196,27 @@ def api(env,path):
     if method not in ("GET","POST"):
         raise Failure(405,"api.method")
     form={}
-    if change:
+    if change and path=="/api/migration/chunk":
+        if env.get("HTTP_X_COGNIVA")!="1" or env.get("CONTENT_TYPE")!="application/octet-stream":
+            raise Failure(403,"api.submit")
+    elif change:
         if env.get("HTTP_X_COGNIVA")!="1" or env.get("CONTENT_TYPE","").split(";")[0]!="application/json":
             raise Failure(403,"api.submit")
         n=int(env.get("CONTENT_LENGTH") or 0)
-        if path=="/api/desktop/poll":
+        if path in ("/api/desktop/poll","/api/desktop/archive"):
             if not 0<n<=4000000:raise Failure(413,"api.too_long")
             with connect() as db:
-                return desktop.poll(db,json.loads(env["wsgi.input"].read(n)),env.get("HTTP_X_DEVICE","")),[]
+                payload=json.loads(env["wsgi.input"].read(n))
+                secret=env.get("HTTP_X_DEVICE","")
+                if path=="/api/desktop/archive":
+                    import archive
+                    try:return archive.receive(db,payload,secret),[]
+                    except studio.Issue as e:raise Failure(400,*e.args)
+                result=desktop.poll(db,payload,secret)
+                if payload.get("transcripts") and not result.get("waiting") and not result.get("unbound"):
+                    import archive
+                    result["capture"]=archive.poll(db,payload["transcripts"],secret)
+                return result,[]
         if not 0<n<=(540000 if path=="/api/studio/profile" else 300000):
             raise Failure(400,"api.length")
         form=json.loads(env["wsgi.input"].read(n))
@@ -222,9 +251,65 @@ def api(env,path):
                 return {"mustChangePassword":True},[]
             if not (change and path=="/api/password"):
                 raise Failure(403,"api.first_password")
+        # All workspace actions have exactly one verb after their module.
+        if change and path.count("/")>3:raise Failure(404,"api.page_missing")
         if change and path=="/api/site":
             try:return public_site.apply(form.get("domain","")),[]
             except public_site.Problem as exc:raise Failure(400,str(exc))
+        if change and path.startswith("/api/migration/"):
+            import migration
+            if row["step"]!="home":raise Failure(403,"api.not_ready")
+            action=path.split("/")[-1]
+            if action in ("apply","export"):
+                verify_owner(db,form.pop("password",""),int(time.time()),reauth=True)
+                db.commit()
+                current(db,sid)
+            try:return migration.handle(db,STATE,sid,action,form,env),[]
+            except studio.Issue as e:raise Failure(400,*e.args)
+            except (KeyError,TypeError,ValueError):raise Failure(400,"api.invalid")
+            except OSError:raise Failure(503,"api.operation_failed")
+        if change and path.startswith("/api/plans/"):
+            import plans
+            try:
+                if path=="/api/plans/download":
+                    import parcels
+                    verify_owner(db,form.get("password",""),int(time.time()),reauth=True)
+                    db.commit()  # Release the login counter lock before hashing a large export.
+                    return parcels.download(db,form),[]
+                return plans.handle(db,path.split("/")[-1],form),[]
+            except studio.Issue as e:raise Failure(400,*e.args)
+            except (KeyError,TypeError,ValueError):raise Failure(400,"api.plan_input")
+            except OSError:raise Failure(503,"api.plan_native")
+        if change and path.startswith("/api/portal/"):
+            import portal
+            try:return portal.handle(db,path.split("/")[-1],form),[]
+            except studio.Issue as e:raise Failure(400,*e.args)
+            except (KeyError,TypeError,ValueError):raise Failure(400,"api.invalid")
+            except OSError:raise Failure(503,"api.operation_failed")
+        if change and (path.startswith("/api/knowledge/") or path.startswith("/api/cabinet/")):
+            import knowledge,cabinet
+            feature=knowledge if path.startswith("/api/knowledge/") else cabinet
+            try:
+                if path=="/api/knowledge/vector":
+                    import vector_api
+                    if form.get("action")=="change":
+                        verify_owner(db,form.get("password",""),int(time.time()),reauth=True)
+                        db.commit()  # Release the login counter before contacting the provider.
+                        if not vector_api.GUARD.acquire(False):raise studio.Issue("api.vector_busy")
+                        try:return vector_api.select(db,form),[]
+                        finally:vector_api.GUARD.release()
+                    return vector_api.select(db,form),[]
+                if path=="/api/knowledge/sync-device" and form.get("enable")=="1":
+                    verify_owner(db,form.get("password",""),int(time.time()),reauth=True)
+                if path=="/api/cabinet/reveal":
+                    verify_owner(db,form.get("password",""),int(time.time()),reauth=True)
+                    return cabinet.reveal(form),[]
+                return feature.handle(db,path.split("/")[-1],form),[]
+            except studio.Issue as e:
+                raise Failure(400,*e.args)
+            except HTTPError as e:
+                messages={403:"api.object_denied",404:"api.object_missing",409:"api.object_conflict",412:"api.object_conflict"}
+                raise Failure(e.code if e.code in messages else 503,messages.get(e.code,"api.operation_failed"))
         if change and path.startswith("/api/members/"):
             try:return cloud.handle(db,path.split("/")[-1],form),[]
             except cloud.Problem as e:raise Failure(400,str(e))
@@ -306,6 +391,15 @@ def app(env,start):
     kind="application/json; charset=utf-8"
     try:
         host=env.get("HTTP_HOST","")
+        if host=="web:8080" and path=="/internal/knowledge/v1/embeddings":
+            import vector_api
+            return vector_api.relay(env,start,connect)
+        if host=="web:8080" and path=="/internal/knowledge/v1/chat/completions":
+            import knowledge
+            return knowledge.inference(env,start,connect)
+        if host=="web:8080" and path.startswith("/internal/team/"):
+            import team
+            return team.upstream(env,start,connect)
         if path=="/internal/certificate" and host=="web:8080":
             name=parse_qs(env.get("QUERY_STRING","")).get("domain",[""])[0]
             start("200 OK" if public_site.authorized(name) else "403 Forbidden",headers)
@@ -319,7 +413,11 @@ def app(env,start):
             args=json.loads(env["wsgi.input"].read(size))
             with connect() as db:
                 action=args.pop("action","")
-                if action in ("dots_list","dots_send","dots_read","grok_list","grok_send","grok_read"):
+                if action=="cron_fire":
+                    import plans
+                    try:data=plans.fire(db,args.get("ref",""))
+                    except studio.Issue:raise Failure(409,"api.plan_proof")
+                elif action in ("dots_list","dots_send","dots_read","grok_list","grok_send","grok_read"):
                     try:data=cloud.for_assistant(db,action,args)
                     except cloud.Problem as exc:raise Failure(400,str(exc))
                 else:data=desktop.handle(db,action,args,"hermes")
@@ -335,6 +433,9 @@ def app(env,start):
                 raise Failure(403,"api.host")
         elif host.split(":")[0] not in ("127.0.0.1","localhost"):
             raise Failure(403,"api.host")
+        if path=="/api/desktop/tools":
+            import team
+            return team.desktop_gateway(env,start,connect)
         expected=("https://" if ORIGIN else "http://")+host
         if env.get("HTTP_ORIGIN",expected)!=expected:
             raise Failure(403,"api.origin")
@@ -350,6 +451,9 @@ def app(env,start):
         else:
             result,extra=api(env,path)
             headers.extend(extra)
+            if path in ('/api/plans/download','/api/migration/export'):
+                start('200 OK',headers+result.headers)
+                return result
             payload=json.dumps(i18n.present(lang,path,result),ensure_ascii=False).encode()
     except desktop.Problem as e:
         status,payload=409,i18n.failure(lang,str(e))
@@ -387,8 +491,12 @@ if __name__=="__main__":
         print(json.dumps(checks()))
     elif action=="serve":
         from waitress import serve
-        with connect() as db:session_schema(db)
-        if cloud.allowed():cloud.watch_results(connect)
+        with connect() as db:
+            session_schema(db)
+            desktop.init(db)
+        import plans
+        cloud.watch_results(connect)
+        plans.launch(connect)
         serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=4000000,
               max_request_header_size=16384,expose_tracebacks=False)
 

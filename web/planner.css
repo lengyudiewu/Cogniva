@@ -1,0 +1,149 @@
+#desk main:has(#planner:not(.calBackups)){max-width:1620px;padding:28px clamp(24px,3vw,56px) 76px}
+#planner,.calForm section{border:0;background:transparent;padding:0}
+#planner{container:calendar / inline-size}
+.calHead,.calControls,.calTools,.calTabs,.calFoot,.calBlurb,.calActions,.calNotice,.calNative>div{display:flex;align-items:center;gap:9px}
+.calHead,.calNotice,.calBlurb,.calNative>div{justify-content:space-between}
+.calHead{gap:12px;flex-wrap:wrap}
+.calHead .aBtn{min-height:40px;padding:0 16px}
+.calControls,.calFoot{justify-content:flex-end}
+.calNotice,.calNote{background:#fff6e8;border:1px solid #f5e6cb;color:#8c520f;font-size:14px;border-radius:11px;padding:13px 16px;margin-top:18px}
+.calTools{margin:25px 0 14px}
+.calTabs{margin-right:auto;align-self:stretch}
+.calTabs .aBtn{border-color:transparent;background:none;color:var(--secondary);padding:0 15px;height:100%}
+.calTabs .aBtn[aria-pressed=true]{background:#e3ecff;color:#2853d6;font-weight:600}
+.calTools select{min-height:36px;width:auto;padding:5px 13px;font-size:14px;background:#fff;border:1px solid var(--line)}
+.calTools>p{color:var(--secondary);font-size:14px;margin-right:auto;max-width:92ch}
+.calBackups .calTools{margin:13px 0 21px}
+.calBackups h2{font-size:20px}
+.calTable,.calEmpty{border:1px solid var(--line);background:#fff;border-radius:15px;overflow:hidden}
+.calEmpty{display:grid;place-content:center;justify-items:center;gap:12px;padding:30px;min-height:270px;color:var(--secondary)}
+.calEmpty svg{color:#6280cd}
+.calGrid{display:grid;align-items:center;gap:14px;grid-template-columns:minmax(0,1.42fr) minmax(0,1fr) minmax(0,.87fr) 200px;padding:0 clamp(15px,1.6vw,28px)}
+.calWhen small:empty{display:none}
+.calTitles{height:46px;font-size:13px;color:var(--secondary);background:#fbfcff}
+.calTitles>span:last-child{text-align:right;padding-right:12px}
+.calRow{min-height:88px;border-top:1px solid #e7edf7;font-size:14px;line-height:1.5;padding-block:15px}
+.calRow:focus-within,.calRow:hover{background:#fafcff}
+.calSign.compile{background:#e8ecff;color:#465ad1}
+.calName{justify-content:flex-start;gap:14px;text-align:left;min-width:0}
+.calName span,.calRow>div{min-width:0;overflow-wrap:anywhere}
+.calName b,.calWhen span,.calName small{display:block;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+.calName b{font-size:15px;font-weight:600}
+.calName:hover b{color:var(--blue)}
+.calWhen{font-variant-numeric:tabular-nums}
+.calSign{display:grid;place-items:center;flex:none;border-radius:11px;height:40px;width:40px;color:#4168d4;background:#eaf1ff}
+.calSign.native{color:#875cd0;background:#f3efff}
+.calSign.edition{color:#ca721a;background:#fff3e5}
+.calSign.backup{color:#12846b;background:#e3f6f1}
+.calRow small{margin-top:4px;line-height:1.5}
+.calRow .aBtn{font-size:13px;padding-inline:11px}
+.calRow .aIcon{border-color:transparent;background:transparent;width:32px;min-height:32px;padding:0}
+.calRow .calControls{flex-wrap:wrap;gap:6px}
+.calStatus{display:inline-flex;align-items:center;gap:7px;font-size:13.5px;color:var(--secondary);white-space:nowrap}
+.calStatus:before{content:'';border-radius:50%;background:currentColor;width:7px;height:7px;flex:none}
+.calStatus.ok{color:#108260}
+.calStatus.red{color:#ba402e}
+.calStatus.active{color:#355bd8}
+.calStatus.active:before{background:none;border:2px solid #ccd9ff;border-top-color:var(--blue);width:9px;height:9px;animation:hRotate 1s linear infinite}
+.calRow .calAttention{color:#955a15;font-size:12px}
+.calDialog{width:min(600px,calc(100vw - 26px))}
+.calDialog h3{font-size:17px;overflow-wrap:anywhere;margin:0 0 8px}
+.calDialog dl{margin:18px 0 0}
+.calDialog dl>div{display:grid;grid-template-columns:minmax(90px,24%) 1fr;gap:14px;border-top:1px solid #e7edf7;font-size:14px;padding:11px 0}
+.calDialog dd,.calDialog dt{margin:0;color:var(--secondary);overflow-wrap:anywhere}
+.calDialog dd{color:#142946;white-space:pre-wrap}
+.calDialog p{font-size:14px;line-height:1.65}
+.calNative>div{padding:12px 0;border-bottom:1px solid var(--line);font-size:14px}
+.calNative .aBtn{margin-top:13px}
+.calActions,.calFoot{flex-wrap:wrap}
+.calActions{margin-top:16px}
+.calFoot:not(:empty){border-top:1px solid var(--line);padding:15px 24px 18px;position:sticky;bottom:-20px;background:#fff;margin:22px -24px -20px;z-index:2}
+.calFoot .aIcon[data-plan=remove]{margin-right:auto;color:#bc4134}
+.calDanger{background:#b73b35;color:white}
+.calForm>label,.calForm section>label,.calForm legend,.calForm .calDuo label{margin:15px 0 0}
+.calForm .calDuo label,.calForm [data-repeat]>label{margin-top:15px}
+.calForm input[type=time],.calForm select{height:42px}
+.calForm fieldset{border:0;padding:0;min-width:0;margin:16px 0 0}
+.calForm legend{font-size:14px;font-weight:600;margin:0 0 8px;padding:0}
+.calForm input:not([type=radio],[type=checkbox]),.calForm textarea,.calForm select{width:100%;min-height:41px;margin-top:7px;font-size:14px;line-height:1.55;font-weight:400;padding:9px 12px;color:#162d4a}
+.calForm textarea{display:block;font:400 14px/1.6 "Segoe UI","Microsoft YaHei UI",sans-serif;resize:vertical;border-radius:10px;border:1px solid #cfdaee;min-height:88px}
+.calForm textarea:focus{outline:3px solid #d9e6ff;border-color:var(--blue)}
+.calForm small{margin-top:10px;line-height:1.65}
+.calForm section>.calNote,.calForm section>label{margin-top:15px!important}
+.calDuo,.calChecks,.calTypes,.calWeek{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:10px 16px}
+.calDuo label{min-width:0}
+.calTypes label,.calForm .calCheck{cursor:pointer;margin:0;font-weight:400;overflow-wrap:anywhere;position:relative}
+.calTypes input,.calWeek input{position:absolute;inset:0;opacity:0;min-height:0;cursor:pointer;margin:0;height:100%}
+.calTypes span,.calWeek .calCheck{min-height:40px;display:flex;gap:9px;align-items:center;justify-content:center;background:#fff;border:1px solid var(--line);border-radius:9px;color:var(--secondary)}
+.calTypes input:checked+span,.calWeek label:has(:checked){background:#eef3ff;color:#2e55c7;border-color:#a7bdfb;font-weight:600}
+.calTypes input:focus-visible+span,.calWeek label:has(:focus-visible){outline:2px solid var(--blue)}
+.calWeek{grid-template-columns:repeat(7,minmax(0,1fr));gap:5px}
+.calCheck{display:flex;align-items:center;gap:9px}
+.calChecks input,.calEdition input{appearance:auto;accent-color:var(--blue);min-height:0;width:16px;height:16px;flex:none;padding:0;margin:0;cursor:pointer}
+.calEdition{margin-top:18px}
+.calEdition small{display:block;margin-top:4px;line-height:1.6}
+.calForm .calTypes{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.calForm .calTypes span{padding:5px;text-align:center;font-size:14px;line-height:1.25}
+.calForm .calTypes svg{flex-shrink:0}
+.calDuo:has(label[hidden]){grid-template-columns:1fr}
+@media(max-width:520px){.calForm .calTypes span{flex-direction:column;min-height:72px}}
+#planner [hidden],.calDialog [hidden]{display:none!important}
+@container calendar (max-width:940px){
+ .calGrid{grid-template-columns:1.15fr 1fr .8fr minmax(140px,auto);gap:10px}
+ .calName{gap:10px}.calSign{width:34px;height:34px}
+ .calControls .aBtn{padding:0 8px}
+}
+@container calendar (max-width:740px){
+ .calTitles{display:none}
+ .calGrid{grid-template-columns:minmax(0,1fr) auto;gap:12px 10px}
+ .calRow{padding:16px 15px}
+ .calRow:first-of-type{border:0}
+ .calRow>:nth-child(3){grid-column:2;grid-row:1;text-align:right;max-width:150px}
+ .calWhen{grid-column:1;grid-row:2;font-size:13px}
+ .calWhen span{white-space:normal}
+ .calRow small{font-size:12px}
+ .calRow .calControls{gap:2px}
+ .calTools{margin:16px 0 12px;flex-wrap:wrap}
+ .calTabs{gap:3px}
+ .calTabs .aBtn{padding:0 10px}
+}
+@container calendar (max-width:465px){
+ .calHead .aBtn{font-size:13px;min-height:35px;padding:0 10px}
+ .calHead h1{font-size:24px}
+ .calTools{gap:6px}
+ .calRow .calControls{justify-content:flex-end}
+ .calRow>:nth-child(3){max-width:121px}
+ .calName span b{font-size:14px;white-space:normal}
+ .calSign{display:none}
+ .calTabs{width:100%;margin-bottom:5px}
+ .calFilter,.calKind{margin-right:auto}
+ .calBackups .calTools{align-items:flex-start;flex-wrap:nowrap}
+ .calBackups .calTools>p{font-size:13px}
+}
+@media(max-width:850px){
+ #desk main:has(#planner:not(.calBackups)){padding:23px 16px 86px}
+ #planner:not(.calBackups) .calHead{padding-left:46px}
+}
+@media(max-width:530px){
+ .calDialog .hDialogBody{padding:16px}
+ .calDialog .calFoot:not(:empty){margin:16px -16px -16px;bottom:-16px;padding:12px 16px}
+ .calWeek{grid-template-columns:repeat(auto-fit,minmax(34px,1fr))}
+ .calWeek .calCheck{font-size:12px}
+ .calDialog .calFoot .aBtn{font-size:13px;padding:0 8px}
+ .calDialog .calDuo{gap:10px}
+ .calForm .calTypes{gap:8px}
+ .calForm .calTypes span{font-size:13px;gap:5px}
+ .calDialog .calChecks{grid-template-columns:1fr}
+ .calDialog .calActions{gap:5px}
+ .calDialog .calActions button{padding:0 9px}
+}
+.calLogRow{flex-wrap:wrap}
+.calNative .calLogRow .aBtn{margin:0}
+.calLogRow .calStatus{margin-left:auto}
+.calReply{flex-basis:100%;padding:14px 16px;background:#f4f7fc;border-radius:10px;white-space:pre-wrap;line-height:1.85;overflow-wrap:anywhere}
+
+.calReceive{margin:16px 0 0;font-size:13px;color:var(--secondary);font-variant-numeric:tabular-nums}
+.calReceive progress{display:block;width:100%;height:7px;margin:8px 0 0;accent-color:#365bea;border-radius:5px;overflow:hidden;border:0;background:#e8efff}
+.calReceive progress::-webkit-progress-bar{background:#e8efff}
+.calReceive progress::-webkit-progress-value{background:#365bea;border-radius:5px}
+.calDialog form .hAlert{margin:10px 0 0}

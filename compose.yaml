@@ -23,9 +23,11 @@ services:
       - link:/link
       - recovery:/recovery
       - archive:/archive
+      - feed:/feed
+      - ingest:/ingest
     command: ["python", "ops/prepare.py"]
   web:
-    labels: {"io.cogniva.release": "preview.7-r8"}
+    labels: {"io.cogniva.release": "preview.10"}
     <<: *python
     user: "10001:10001"
     init: true
@@ -39,16 +41,18 @@ services:
       - ./web:/app/web:ro
       - ./desktop:/app/desktop:ro
       - link:/link
+      - feed:/feed
       - ./studio.py:/app/studio.py:ro
       - ./app.py:/app/app.py:ro
       - ./ops:/app/ops:ro
       - accounts:/state
+      - vector-jobs:/vectors
       - site:/site
     command: ["python", "app.py", "serve"]
     ports:
       - "127.0.0.1:${COGNIVA_PORT:-18231}:8080"
   assistant:
-    labels: {"io.cogniva.release": "preview.7-r8"}
+    labels: {"io.cogniva.release": "preview.10"}
     image: nousresearch/hermes-agent:v1.1.0@sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e
     entrypoint: ["/opt/hermes/.venv/bin/python","-B","/bundle/engine.py"]
     working_dir: /opt/hermes
@@ -57,8 +61,10 @@ services:
     init: true
     restart: unless-stopped
     stop_grace_period: 22s
+    tmpfs: ["/opt/data/profiles/team:rw,noexec,nosuid,size=64m,mode=0700"]
     volumes:
       - ./ops:/bundle:ro
+      - ./ops/plugins/openviking:/opt/hermes/plugins/memory/openviking:ro
       - link:/link
       - hermes:/opt/data
     networks: [edge, private]
@@ -72,7 +78,37 @@ services:
       - ./ops/bao.hcl:/etc/bao.hcl:ro
       - seal:/seal:ro
       - bao:/openbao/file
+  team-tls:
+    image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    networks: [private]
+    restart: unless-stopped
+    volumes:
+      - team-ca:/data
+      - team-trust:/trust
+    configs:
+      - source: team-proxy
+        target: /etc/caddy/Caddyfile
+    entrypoint: ["/bin/sh","-ec"]
+    command:
+      - |
+        caddy run --config /etc/caddy/Caddyfile &
+        pid=$$!
+        trap 'kill -TERM "$$pid"' TERM INT
+        root=/data/caddy/pki/authorities/local/root.crt
+        until test -s "$$root"; do kill -0 "$$pid"; sleep .2; done
+        cp "$$root" /trust/root.tmp
+        chmod 0444 /trust/root.tmp
+        mv /trust/root.tmp /trust/root.crt
+        wait "$$pid"
+    healthcheck:
+      test: ["CMD","test","-s","/trust/root.crt"]
+      interval: 2s
+      retries: 15
   paperclip:
+    labels: {"io.cogniva.release": "preview.10"}
+    depends_on:
+      team-tls:
+        condition: service_healthy
     image: cogniva/paperclip:2026.1221.0-r1
     pull_policy: never
     init: true
@@ -94,6 +130,7 @@ services:
       HOST: 0.0.0.0
       PORT: "3100"
       NODE_ENV: production
+      NODE_EXTRA_CA_CERTS: /trust/root.crt
       SERVE_UI: "true"
       DATABASE_IDLE_TIMEOUT_SECONDS: "10"
       PAPERCLIP_PUBLIC_URL: ${COGNIVA_PAPERCLIP_ORIGIN:-}
@@ -107,6 +144,7 @@ services:
       PAPERCLIP_TELEMETRY_DISABLED: "true"
     volumes:
       - paper:/paperclip
+      - team-trust:/trust:ro
       - site:/site:ro
       - ./ops/site.mjs:/site.mjs:ro
   indexer:
@@ -121,7 +159,34 @@ services:
     command: ["--embedding","--pooling","cls","--threads","2","--parallel","1","--ctx-size","512","--alias","bge-small-zh-v1.5","--model","/models/bge-small-zh-v1.5-f16.gguf"]
     volumes:
       - ./.local/models:/models:ro
+  archive-import:
+    labels: {"io.cogniva.release": "preview.10"}
+    image: ghcr.io/volcengine/openviking:v0.5.10@sha256:d445cd6d5216f3a06b193128464cc326575dc456568ccb2ef97bdf8476c46285
+    entrypoint: ["/app/.venv/bin/python","-IB","/bundle/ingest.py"]
+    healthcheck:
+      test: ["CMD","/app/.venv/bin/python","-IB","/bundle/ingest.py","health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+    environment:
+      HOME: /tmp
+      DO_NOT_TRACK: "1"
+      LITELLM_LOCAL_MODEL_COST_MAP: "True"
+    init: true
+    user: "10001:10001"
+    networks: [private]
+    read_only: true
+    tmpfs: ["/tmp:rw,nosuid,size=48m,mode=1777"]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    restart: unless-stopped
+    volumes:
+      - ./ops/ingest.py:/bundle/ingest.py:ro
+      - ./ops/locker.py:/bundle/locker.py:ro
+      - feed:/feed
+      - ingest:/ingest
   openviking:
+    labels: {"io.cogniva.release": "preview.10"}
     depends_on:
       indexer:
         condition: service_started
@@ -130,17 +195,41 @@ services:
     restart: unless-stopped
     environment:
       LITELLM_LOCAL_MODEL_COST_MAP: "True"
-      OPENVIKING_WITH_BOT: "0"
+      OPENVIKING_WITH_BOT: "1"
       OPENVIKING_SERVER_PORT: "1933"
       OPENVIKING_CONFIG_FILE: /app/.openviking/ov.conf
     volumes:
       - archive:/app/.openviking
+      - vector-jobs:/vectors
+      - ./ops/vector_worker.py:/worker/index.py:ro
+    entrypoint: ["/app/.venv/bin/python", "-Bu", "/worker/index.py"]
+    stop_grace_period: 90s
 
 networks:
   edge: {}
   private:
     internal: true
+configs:
+  team-proxy:
+    content: |
+      {
+        admin off
+        auto_https disable_redirects
+        skip_install_trust
+      }
+      https://team-tls {
+        tls internal
+        @runs path /v1/runs /v1/runs/* /v1/models /health /health/*
+        handle @runs {
+          rewrite * /p/team{uri}
+          reverse_proxy assistant:8642
+        }
+        respond 404
+      }
+
 volumes:
+  team-ca: {}
+  team-trust: {}
   link: {}
   hermes: {}
   seal: {}
@@ -150,4 +239,7 @@ volumes:
   bao: {}
   paper: {}
   archive: {}
+  vector-jobs: {}
+  feed: {}
+  ingest: {}
 

@@ -1,0 +1,308 @@
+"""Deterministic accounting, owner profile boundaries and current-state rollups."""
+from pathlib import Path
+import calendar, json, sqlite3, sys, unittest, time, tempfile
+from unittest.mock import patch
+ROOT=Path(__file__).resolve().parents[1]
+sys.path[:0]=[str(ROOT),str(ROOT/"ops")]
+import app, studio, desktop, meter, portal, viking
+
+class Workspace(unittest.TestCase):
+    def setUp(self):
+        self.db=sqlite3.connect(":memory:")
+        self.db.row_factory=sqlite3.Row
+        self.addCleanup(self.db.close)
+
+    def test_daily_fen_and_shared_plan(self):
+        for month in ["2024-02","2026-02","2026-04","2026-07"]:
+            n=calendar.monthrange(*map(int,month.split("-")))[1]
+            dates=meter.days("Asia/Shanghai",n,month+"-"+str(n))
+            rates=dict(exchange=7,plans=[dict(fee=128.31,members=["codex","dot"],label="Shared",start=dates[0],end="")])
+            rows=[dict(day=dates[0],input=amt,output=0,usd=1,agent=role)
+                  for role,amt in [("codex",20),("dot",80),("hermes",40)]]
+            result=meter.allocate(rows,dates,rates)
+            self.assertEqual(meter.allocate(rows,dates,rates),result)
+            self.assertIn('usd',rows[0])
+            self.assertAlmostEqual(sum(r["share"] for r in result),128.31)
+            self.assertAlmostEqual(sum(r["metered"] for r in result),7)
+            self.assertAlmostEqual(result[0]["share"],128.31/n*.2,delta=.01)
+            self.assertEqual(len(result),n+2)
+            rows[0]['billed']=True
+            self.assertEqual(meter.allocate(rows,dates,rates)[0]['metered'],7)
+
+    def test_conflicting_fee_periods(self):
+        a=dict(fee=45,members=["codex","dot"],label="A",start="2026-11-01",end="2026-12-02")
+        b=dict(fee=10,members=["dot"],label="B",start="2026-12-02",end="")
+        change=lambda items:meter.change_prices(self.db,{"value":json.dumps(dict(exchange=7,plans=items))})
+        self.assertRaises(studio.Issue,change,[a,b])
+        self.assertFalse(meter.prices(self.db)["plans"])
+        b["start"]="2026-12-03"
+        self.assertEqual(len(change([a,b])["plans"]),2)
+
+    def test_dst(self):
+        for day,n in (("2026-03-08",23),("2026-11-01",25)):
+            lo,hi=meter.bounds(day,"America/New_York")
+            self.assertEqual(hi-lo,n*3600)
+        self.assertEqual(meter.date_of(0,"America/New_York"),"1969-12-31")
+
+    def test_zone_roundtrip_with_increment_and_legacy_day(self):
+        ts=meter.bounds("2026-12-27","UTC")[0]
+        self.db.execute("CREATE TABLE owner(zone)")
+        self.db.execute("INSERT INTO owner VALUES('UTC')")
+        with tempfile.TemporaryDirectory() as d,patch("locker.LINK",Path(d)),\
+             patch.object(portal,"identities",return_value=({},None)),patch("time.time",return_value=ts+60):
+            home=Path(d)
+            db=sqlite3.connect(home/"state.db")
+            db.execute("""CREATE TABLE session_model_usage(session_id,model,billing_provider,task,
+                input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
+                actual_cost_usd,estimated_cost_usd,last_seen,api_call_count,billing_base_url,billing_mode)""")
+            db.execute("INSERT INTO session_model_usage VALUES('s','A','stub','',640,72,0,0,.07,0,?,1,'','')",(ts-60,))
+            db.commit()
+            meter.mirror(home,"Asia/Shanghai")
+            db.execute("UPDATE session_model_usage SET last_seen=?,input_tokens=700,actual_cost_usd=.10,api_call_count=2",(ts,))
+            db.commit()
+            db.close()
+            meter.mirror(home,"Asia/Shanghai")
+            for zone in ("UTC","Asia/Shanghai","UTC","Asia/Shanghai"):
+                self.db.execute("UPDATE owner SET zone=?",(zone,))
+                for n in (1,7,30):
+                    # Web may read the new owner zone before Hermes refreshes.
+                    result=portal.handle(self.db,"usage",dict(days=str(n)))
+                    meter.mirror(home,zone)
+                    self.assertEqual(result,portal.handle(self.db,"usage",dict(days=str(n))))
+                    rows=result["rows"]
+                    today=zone=="UTC" and n==1
+                    self.assertFalse(result["legacyDays"])
+                    self.assertEqual(sum(r["input"] for r in rows),60 if today else 700)
+                    self.assertEqual(sum(r["calls"] for r in rows),1 if today else 2)
+                    self.assertAlmostEqual(sum(r["metered"] for r in rows),.21 if today else .70)
+            # A v2 ledger with no event timestamps cannot be rebucketed.
+            old={json.dumps(["2026-12-27","A","reported"]):[700,72,.10,2,0]}
+            saved=meter.read("usage.json")
+            saved["personal"].pop("samples")
+            saved["personal"]["totals"]=old
+            meter.write("usage.json",saved)
+            for zone in ("UTC","Asia/Shanghai","UTC"):
+                meter.mirror(home,zone)
+                self.assertEqual(meter.read("usage.json")["personal"]["totals"],old)
+                result=meter.report(self.db,zone,7,{},None)
+                self.assertTrue(result["legacyDays"])
+                self.assertEqual([(r["day"],r["input"]) for r in result["rows"]],[("2026-12-27",700)])
+            db=sqlite3.connect(home/"state.db")
+            db.execute("UPDATE session_model_usage SET last_seen=?,input_tokens=705,api_call_count=3",(ts+30,))
+            db.commit()
+            db.close()
+            meter.mirror(home,"UTC")
+            self.assertEqual(meter.read("usage.json")["personal"]["totals"],old)
+            self.assertEqual([r["input"] for r in meter.report(self.db,"UTC",1,{},None)["rows"]],[705])
+
+    def test_legacy_outside_window_is_not_moved(self):
+        old={json.dumps(["2026-12-27","A","reported"]):[640,72,.07,1,0]}
+        saved=dict(schema=2,zone="UTC",personal=dict(totals=old))
+        with patch("meter.read",return_value=saved),patch("time.time",return_value=meter.bounds("2026-12-26","UTC")[0]):
+            report=meter.report(self.db,"UTC",30,{},None)
+            self.assertTrue(report["legacyDays"])
+            self.assertEqual(report["rows"],[])
+        with patch("meter.read",return_value=saved),patch("time.time",return_value=meter.bounds("2027-01-02","UTC")[0]):
+            self.assertFalse(meter.report(self.db,"UTC",1,{},None)["legacyDays"])
+
+    def test_plan_only_when_paperclip_missing(self):
+        with patch("meter.read",return_value={}):
+            meter.save(self.db,"prices",dict(exchange=7,plans=[dict(label="Test",start="2026-12-01",
+                end="",fee=31,members=["codex"])]))
+            with patch("time.time",return_value=meter.bounds("2026-12-27","UTC")[0]):
+                result=meter.report(self.db,"UTC",7,{},None)
+            self.assertEqual(result["missing"],["Paperclip"])
+            self.assertEqual(sum(r["share"] for r in result["rows"]),7)
+            self.assertEqual(sum(r["input"] for r in result["rows"]),0)
+
+    def test_restart_snapshot_delta(self):
+        with tempfile.TemporaryDirectory() as d,patch("locker.LINK",Path(d)):
+            db=sqlite3.connect(Path(d)/"state.db")
+            self.addCleanup(db.close)
+            db.execute("""CREATE TABLE session_model_usage(session_id,model,billing_provider,task,
+                         input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
+                         actual_cost_usd REAL NOT NULL DEFAULT 0,estimated_cost_usd,last_seen,api_call_count,
+                         billing_base_url,billing_mode)""")
+            ts=time.time()
+            db.execute("INSERT INTO session_model_usage VALUES('session','A','API','',120,9,34,4,0,0.1,?,1,'https://route.invalid','')",(ts-86400,))
+            db.execute("INSERT INTO session_model_usage VALUES('other','B','API','',0,0,0,0,0,0,?,0,'','')",(ts-90,))
+            db.commit()
+            meter.mirror(Path(d),"Asia/Shanghai")
+            meter.mirror(Path(d),"Asia/Shanghai")
+            db.execute("""UPDATE session_model_usage SET input_tokens=200,output_tokens=10,
+                            last_seen=?,api_call_count=2,estimated_cost_usd=0.3 WHERE session_id='session'""",(ts,))
+            db.commit();db.close()
+            meter.mirror(Path(d),"Asia/Shanghai")
+            meter.mirror(Path(d),"Asia/Shanghai")
+            rows=meter.report(self.db,"Asia/Shanghai",7,{},None)["rows"]
+            self.assertEqual([(r["input"],r["output"]) for r in rows if r['input']],[(158,9),(80,1)])
+            self.assertAlmostEqual(sum(r["metered"] for r in rows),2.1)
+            self.assertEqual(sum(r['cached'] for r in rows),34)
+            self.assertNotIn("route.invalid",(Path(d)/"usage.json").read_text())
+            self.assertFalse(any(r["billed"] for r in rows))
+            self.assertTrue(all(r["estimated"] for r in rows if r["metered"]))
+
+    def test_same_session_two_routes_and_included_subscription(self):
+        # Native rows are unique per endpoint AND billing mode. The image
+        # records zero for an unavailable actual bill, including on estimates.
+        with tempfile.TemporaryDirectory() as d,patch("locker.LINK",Path(d)):
+            db=sqlite3.connect(Path(d)/"state.db")
+            db.execute("""CREATE TABLE session_model_usage(session_id,model,billing_provider,task,
+                         input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
+                         actual_cost_usd,estimated_cost_usd,last_seen,api_call_count,billing_base_url,billing_mode)""")
+            stamp=time.time()
+            for address,mode,actual,estimated in [("route-a","",.2,.6),("route-b","",0,.4),
+                                                   ("route-b","subscription_included",0,0)]:
+                db.execute("""INSERT INTO session_model_usage VALUES
+                   ('session','A','API','',10,6,7,3,?,?,?,1,?,?)""",(actual,estimated,stamp,address,mode))
+            db.commit()
+            db.close()
+            for _ in range(2):meter.mirror(Path(d),"UTC")
+            rows=meter.report(self.db,"UTC",1,{},None)["rows"]
+            self.assertEqual(sum(r["input"] for r in rows),60)
+            self.assertEqual(sum(r["output"] for r in rows),18)
+            self.assertAlmostEqual(sum(r["metered"] for r in rows),4.2)
+            self.assertEqual(sum(r["calls"] for r in rows),3)
+            self.assertFalse(any(r["unpriced"] for r in rows))
+            self.assertEqual(sum(r["cached"] for r in rows),21)
+            self.assertNotIn("route-b",(Path(d)/"usage.json").read_text())
+
+    def test_knowledge_cost_on_native_routes_only(self):
+        # Local offline schedule fixture. No HTTP requests, no provider key.
+        rates={"deepseek":{"example":[1,2,.1]}}
+        usage=dict(prompt_tokens=1000,completion_tokens=20,prompt_cache_hit_tokens=800)
+        with patch("meter.read",side_effect=lambda name,default: rates if name=="unit-rates.json" else default):
+            for url in ("https://api.deepseek.com/v1","https://custom.invalid"):
+                meter.record(self.db,"knowledge","example",usage,endpoint=url)
+            meter.record(self.db,"knowledge","example",dict(usage,cost=.20),endpoint="https://api.deepseek.com")
+            excluded=dict(usage,cost=0)
+            meter.record(self.db,"knowledge","free",excluded,endpoint="https://api.deepseek.com")
+            rows=meter.report(self.db,"UTC",1,{},None)["rows"]
+            self.assertEqual(sum(r["input"] for r in rows),4000)
+            self.assertEqual(sum(r["cached"] for r in rows),3200)
+            self.assertAlmostEqual(sum(r["metered"] for r in rows),(.2+.00032)*7)
+            self.assertEqual(sum(r["calls"] for r in rows if r["unpriced"]),1)
+            self.assertEqual(sum(r["calls"] for r in rows if r["estimated"]),1)
+            self.assertFalse(any(r["unpriced"] for r in rows if r["model"]=="free"))
+            self.assertFalse(any('invalid' in str(tuple(r)) for r in self.db.execute('SELECT * FROM measured_calls')))
+
+    def test_unpriced_events_are_not_free_models(self):
+        day="2026-12-27"
+        raw=[dict(agentId=k,model="unknown",billingType="unknown",inputTokens=0,cachedInputTokens=0,
+                  outputTokens=0,costCentsExact="0",costCents=0,eventCount=n,estimatedEventCount=0,
+                  unpricedEventCount=n) for k,n in (("dot",7),("grok",5))]
+        with patch.object(desktop,"pc",return_value=raw),patch.dict(meter.CACHE,{},clear=True):
+            rows=meter.paperclip({"dot":"dot","grok":"grok"},{"company":"example"},day,"UTC")
+        self.assertEqual([(r["agent"],r["calls"]) for r in rows],[("dot",7),("grok",5)])
+        self.assertTrue(all(r["unpriced"] and not r["priced"] and r["usageUnknown"] and not r["model"] for r in rows))
+        rates=dict(exchange=7,plans=[dict(fee=31,members=["dot","grok"],label="Team",start=day,end="")])
+        result=meter.allocate(rows,[day],rates)
+        self.assertTrue(all(r["unpriced"] for r in result[:2]))
+        self.assertEqual([(r["agent"],r["share"]) for r in result if r["share"]],[("plan",1)])
+        self.assertEqual(result,meter.allocate(rows,[day],rates))
+
+    def test_paperclip_mixed_zero_estimate_and_overage(self):
+        day="2026-12-27"
+        base=dict(agentId="dot",model="M",billingType="metered_api",inputTokens=8,cachedInputTokens=2,
+                  outputTokens=0,costCentsExact="0",eventCount=1,estimatedEventCount=0,unpricedEventCount=0)
+        raw=[base,dict(base,eventCount=2,unpricedEventCount=1),dict(base,model=" UNKNOWN ",unpricedEventCount=1),
+             dict(base,billingType="subscription_overage",costCentsExact="7"),
+             dict(base,billingType="unknown",costCentsExact="3.5",estimatedEventCount=1),
+             dict(base,billingType="subscription_included")]
+        with patch.object(desktop,"pc",return_value=raw),patch.dict(meter.CACHE,{},clear=True):
+            rows=meter.paperclip({"dot":"dot"},{"company":"example"},day,"UTC")
+        self.assertTrue(rows[0]["priced"] and not rows[0]["unpriced"])
+        self.assertTrue(rows[1]["priced"] and rows[1]["unpriced"])
+        self.assertFalse(rows[2]["model"])
+        self.assertFalse(rows[2]["usageUnknown"])
+        self.assertEqual(rows[2]["input"],10)
+        rates=dict(exchange=7,plans=[dict(fee=31,members=["dot"],label="Team",start=day,end="")])
+        result=meter.allocate(rows,[day],rates)
+        self.assertAlmostEqual(sum(r["metered"] for r in result),.735)
+        self.assertTrue(result[4]["estimated"])
+        self.assertTrue(result[5]["included"])
+        self.assertAlmostEqual(sum(r["share"] for r in result),1)
+
+    def test_paperclip_gateway_copy_is_not_a_second_model_call(self):
+        # Hermes already accounts for a delegated run in the team profile.
+        duplicate=dict(agentId="assistant",provider="hermes_gateway",biller="hermes_gateway",
+                       model="unknown",billingType="unknown",inputTokens=60,outputTokens=10,eventCount=1)
+        other=dict(duplicate,agentId="elsewhere")
+        direct=dict(duplicate,provider="direct",biller="direct",billingType="metered_api",costCents=7)
+        with patch.object(desktop,"pc",return_value=[duplicate,other,direct]),patch.dict(meter.CACHE,{},clear=True):
+            rows=meter.paperclip({"assistant":"hermes"},{"company":"example"},"2026-05-13","UTC")
+            self.assertEqual(sum(r["input"] for r in rows),120)
+            self.assertAlmostEqual(sum(r["usd"] for r in rows),.07)
+            self.assertEqual(sum(r["calls"] for r in rows),2)
+            self.assertEqual(sum(r["billed"] for r in rows),1)
+
+    def test_usage_replay_does_not_charge_twice(self):
+        for _ in range(3):
+            meter.record(self.db,"codex","A",dict(inputTokens=40,cachedInputTokens=5,outputTokens=6),"receipt1")
+        with patch("meter.read",return_value={}):
+            rows=meter.report(self.db,"UTC",1,{},None)
+        self.assertEqual(rows["rows"][0]["input"],40)
+        self.assertEqual(rows["rows"][0]["calls"],1)
+        self.assertEqual(rows["missing"],["Paperclip"])
+
+    def test_cross_week_task_and_subissues(self):
+        t="2026-12-01T13:40:00Z"
+        fresh="2026-12-26T23:05:00Z"
+        items=[portal.issue(dict(id="1",title="Work",status="in_progress",assigneeAgentId="a",assigneeUserId="me",createdAt=t)),
+               portal.issue(dict(id="2",parentId="1",status="done",assigneeAgentId="b",createdByAgentId="a",completedAt=fresh)),
+               portal.issue(dict(id="3",parentId="2",status="done",assigneeAgentId="b",createdByAgentId="c",completedAt=fresh))]
+        result=portal.project(items+items,meter.days("Asia/Shanghai",7,"2026-12-27"),"Asia/Shanghai")
+        self.assertEqual((result["running"],result["open"],result["joint"]),(1,1,1))
+        self.assertEqual(result["trend"],[0,0,0,0,0,0,2])
+        self.assertEqual(result["attention"][0]["at"],t)
+
+    def test_swap_does_not_undo_layout(self):
+        d=portal.prefs(self.db)
+        d["cards"].reverse()
+        d["counts"]={"team":5}
+        portal.update(self.db,{"value":json.dumps(d)})
+        x=portal.update(self.db,{"value":json.dumps(dict(seats=["b","a"],paused=True)),"scope":"seats"})
+        self.assertEqual(x["cards"],d["cards"])
+        self.assertEqual(x["counts"],d["counts"])
+        self.assertTrue(x["paused"])
+        self.assertRaises(studio.Issue,portal.update,self.db,{"value":json.dumps(dict(seats=["a","a"])),"scope":"seats"})
+
+    def test_profile_cursor_keeps_same_identity_and_does_not_prefetch_bodies(self):
+        reads=[]
+        class Client:
+            def __init__(self,role):self.role=role
+            def ls(self,root,offset,limit,**kw):
+                if self.role=="personal":raise TimeoutError()
+                shift={"dot":0,"grok":1}.get(self.role)
+                if shift is None:return {"result":[]}
+                assert root.startswith("viking://user/"+self.role+"/")
+                entries=[dict(uri=root+"/m"+str(i)+".md",modTime="2026-12-01T00:00:%02dZ"%(50-2*i-shift))
+                         for i in range(18)]
+                return {"result":entries[offset:offset+limit]}
+            def read(self,uri):
+                assert uri.startswith("viking://user/"+self.role+"/")
+                reads.append(uri)
+                return "Observation"
+        with patch.object(viking,"Client",Client):
+            page=portal.memories({})
+            self.assertEqual((len(reads),page["missing"]),(16,["personal"]))
+            self.assertEqual([r["role"] for r in page["items"]],["dot","grok"]*8)
+            self.assertTrue(page["more"])
+            page=portal.memories(dict(cursors=page["cursors"]))
+            self.assertEqual(len(reads),32)
+            page=portal.memories(dict(cursors=page["cursors"]))
+            self.assertEqual((len(reads),len(set(reads)),page["more"]),(36,36,False))
+            self.assertRaises(studio.Issue,portal.memories,dict(role=".."))
+            self.assertRaises(studio.Issue,portal.memories,dict(cursors='{"grok":-1}'))
+
+    def test_owner_correction_cannot_be_impersonated(self):
+        payload=dict(topic="Updates",text="Day",evidence="Lab",view="correction")
+        self.assertRaises(studio.Issue,portal.observe,"dot",payload)
+        self.assertRaises(studio.Issue,portal.observe,"grok",dict(payload,view="observation",evidence="password: example"))
+        with patch.object(viking,"Client") as client:
+            client.return_value.side_effect=lambda path,data,**kw:dict(uri=data["uri"])
+            result=portal.observe("owner",payload)
+            self.assertIn("viking://user/owner/memories/preferences/",result["uri"])
+            self.assertNotIn("Updates",result["uri"])
+
+if __name__=="__main__":unittest.main()

@@ -316,7 +316,7 @@ def prepare_services(images, fresh):
         log("4/6　并行启动协作、知识与凭证服务")
         # Start heavy services as soon as their own assets are verified.
         # Compose calls stay serialized. Never expose the HTTPS listener here.
-        groups={"paperclip":("cogniva/paperclip:",),"openbao":("ghcr.io/openbao/",),
+        groups={"paperclip":("cogniva/paperclip:","caddy:"),"openbao":("ghcr.io/openbao/",),
                 "indexer":("ghcr.io/ggml-org/",),"openviking":("ghcr.io/volcengine/",)}
         if fresh:
             groups.update(web=("python:",),assistant=("nousresearch/",))
@@ -336,6 +336,7 @@ def prepare_services(images, fresh):
             dc("up","-d",*ready_now)
         for future in jobs.values():future.result()
         dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","bootstrap" if fresh else "vault")
+        dc("up","-d","archive-import")
         if not fresh:
             dc("up","-d","assistant","web")
 
@@ -344,8 +345,9 @@ def install():
     if marker.is_file():
         volumes=run("docker","volume","ls","--format","{{.Name}}",capture=True).splitlines()
         required=["accounts","bao","seal","recovery","archive","paper"]
-        if marker.read_text().strip()=="2":
+        if marker.read_text().strip() in ("2","3"):
             required.extend(["link","hermes"])
+        if marker.read_text().strip()=="3":required.extend(["feed","ingest"])
         missing=[name for name in required if project+"_"+name not in volumes]
         if missing:
             raise RuntimeError("已有安装缺少数据卷，请先核对备份　"+", ".join(missing))
@@ -361,7 +363,7 @@ def install():
     if not fresh:
         progress("Paperclip · 初始化 / Setup",97)
         dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
-    marker.write_text("2\n",encoding="ascii")
+    marker.write_text("3\n",encoding="ascii")
     if not instance.exists():
         with instance.open("x",encoding="utf8") as f:
             json.dump(dict(project=project,port=port,origin=origin),f)
@@ -401,7 +403,7 @@ def main():
     elif action=="status":
         ready(0)
     elif action=="stop":
-        dc("stop","assistant","web","paperclip","openviking","indexer","openbao")
+        dc("stop","archive-import","assistant","web","paperclip","team-tls","openviking","indexer","openbao")
     else:
         if not sys.stdin.isatty():
             raise RuntimeError("请在本机交互终端设置新密码。")

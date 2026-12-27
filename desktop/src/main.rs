@@ -1,5 +1,8 @@
 //! Local connector. No inbound listener. Discover this machine's projects with the native thread index.
 mod sidebar;
+#[cfg(test)]
+mod tests;
+mod transcripts;
 use anyhow::{Context, Result, bail, ensure};
 use serde_json::{Value as V, json};
 use std::{
@@ -67,6 +70,9 @@ fn field<'a>(v: &'a V, k: &str) -> Result<&'a str> {
     v[k].as_str().context("响应格式无效")
 }
 fn post(url: &str, key: &str, data: &V) -> Result<V> {
+    post_to(url, key, data, "poll")
+}
+fn post_to(url: &str, key: &str, data: &V, resource: &str) -> Result<V> {
     let mut proc = Command::new(
         PathBuf::from(env::var_os("SystemRoot").context("Windows")?).join("System32/curl.exe"),
     )
@@ -88,7 +94,7 @@ fn post(url: &str, key: &str, data: &V) -> Result<V> {
     let text = serde_json::to_string(data)?;
     let body = serde_json::to_string(&text)?;
     let cfg = format!(
-        "url = \"{url}/api/desktop/poll\"\nheader = \"X-Device: {key}\"\nheader = \"X-Cogniva: 1\"\nheader = \"Content-Type: application/json\"\ndata-binary = {body}\n"
+        "url = \"{url}/api/desktop/{resource}\"\nheader = \"X-Device: {key}\"\nheader = \"X-Cogniva: 1\"\nheader = \"Content-Type: application/json\"\ndata-binary = {body}\n"
     );
     proc.stdin.take().unwrap().write_all(cfg.as_bytes())?;
     let o = proc.wait_with_output()?;
@@ -119,19 +125,38 @@ impl Drop for Codex {
 }
 impl Codex {
     fn new(root: &str) -> Result<Self> {
+        Self::worker(root, None)
+    }
+    fn worker(root: &str, gateway: Option<(&str, &str)>) -> Result<Self> {
         let exe = env::split_paths(&env::var_os("PATH").context("PATH")?)
             .filter(|d| d.is_absolute())
             .map(|d| d.join("codex.exe"))
             .find(|p| p.is_file())
             .context("未找到 Codex，请先安装并登录")?;
-        let mut child = Command::new(exe)
-            .args(["app-server", "--forced-login-method", "chatgpt"])
+        let mut cmd = Command::new(exe);
+        cmd.args(["app-server", "--forced-login-method", "chatgpt"]);
+        if let Some((base, token)) = gateway {
+            // Only the current App Server worker receives a turn-scoped credential.
+            // Never write to the user's Codex configuration or persist the token.
+            let endpoint = serde_json::to_string(&format!("{base}/api/desktop/tools"))?;
+            cmd.arg("-c")
+                .arg(format!("mcp_servers.cogniva_team.url={endpoint}"))
+                .args([
+                    "-c",
+                    r#"mcp_servers.cogniva_team.bearer_token_env_var="COGNIVA_TURN_TOKEN""#,
+                ])
+                .env("COGNIVA_TURN_TOKEN", token);
+        }
+        let child = cmd
             .current_dir(root)
             .creation_flags(HIDDEN)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()?;
+        Self::from_child(child)
+    }
+    fn from_child(mut child: Child) -> Result<Self> {
         let output = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -265,17 +290,12 @@ impl Codex {
         let mut cursor = V::Null;
         let mut seen = std::collections::HashMap::<String, usize>::new();
         loop {
-            let r = self.call(
-                "thread/list",
-                json!({"cursor":cursor,"limit":100,"archived":false,
-               "sortKey":"recency_at","sortDirection":"desc","useStateDbOnly":true,
-               "sourceKinds":["vscode","cli","appServer"],"includeAttachedThreads":false}),
-            )?;
+            let r = self.call("thread/list", index_query(roots, &cursor))?;
             for t in r["data"].as_array().context("读取会话失败")? {
                 let (Some(cwd), Some(id)) = (t["cwd"].as_str(), t["id"].as_str()) else {
                     continue;
                 };
-                if !t["attachedToThreadId"].is_null() || t["ephemeral"] == true {
+                if !listed(t) {
                     continue;
                 }
                 let cwd = cwd.trim_start_matches(r"\\?\");
@@ -285,7 +305,7 @@ impl Codex {
                     }
                     cwd
                 } else {
-                    let Some(matched) = roots.iter().find(|r| same(&t["cwd"], r)) else {
+                    let Some(matched) = roots.iter().find(|r| matches_root(&t["cwd"], r)) else {
                         continue;
                     };
                     matched
@@ -309,7 +329,7 @@ impl Codex {
                     .filter(|x| !x.is_empty())
                     .or(t["preview"].as_str())
                     .unwrap_or("未命名会话");
-                let owned = desktop_owned(t);
+                let owned = roots == ["*"] && desktop_owned(t);
                 let mut status = t["status"]["type"].clone();
                 if owned && status != "active" {
                     if let Ok(last) = self.call(
@@ -324,7 +344,7 @@ impl Codex {
                         }
                     }
                 }
-                let row = json!({"id":id,"name":title.chars().take(90).collect::<String>(),"root":root,"archived":false,"desktop":owned,"pinned":t["section"]["id"]==PINNED,"effort":t["reasoningEffort"],"updated":updated,"status":status,"model":t["model"],"group":project.map(|p|&p["path"]),"unread":!r["readStates"][id]["firstUnread"].is_null()});
+                let row = json!({"id":id,"name":title.chars().take(90).collect::<String>(),"root":root,"archived":false,"desktop":owned,"pinned":roots==["*"] && t["section"]["id"]==PINNED,"effort":t["reasoningEffort"],"updated":updated,"status":status,"model":t["model"],"group":project.map(|p|&p["path"]),"unread":!r["readStates"][id]["firstUnread"].is_null()});
                 if let Some(&i) = seen.get(id) {
                     all[i] = row
                 } else {
@@ -337,7 +357,7 @@ impl Codex {
                 break;
             }
         }
-        if all.iter().any(|t| t["pinned"] == true) {
+        if roots == ["*"] && all.iter().any(|t| t["pinned"] == true) {
             let mut order = std::collections::HashMap::new();
             let mut next = V::Null;
             loop {
@@ -484,34 +504,62 @@ impl Codex {
             local_path(root) && (roots == ["*"] || roots.iter().any(|x| x == root)),
             "未授权项目"
         );
-        if job["kind"] == "send" {
+        if job["kind"] == "send" && roots == ["*"] {
             let dir = Path::new(root);
             ensure!(
                 dir.is_dir() && dir.parent().is_some(),
                 "电脑上找不到该项目目录，请检查路径。"
             );
-            let target = dir.canonicalize()?;
-            ensure!(
-                local_path(target.to_string_lossy().trim_start_matches(r"\\?\")),
-                "请使用本机项目目录"
-            );
+            project_path(root)?;
         }
         let tid = field(job, "thread")?;
+        let scoped = roots != ["*"];
+        if scoped {
+            ensure!(project_path(root)? == root, "授权目录已变化，请重新确认");
+            ensure!(
+                matches!(field(job, "kind")?, "send" | "read" | "history"),
+                "不支持的任务"
+            );
+            ensure!(!tid.is_empty() || job["kind"] == "send", "读取需要指定会话");
+            ensure!(
+                (job["project"].is_null() || job["project"] == "") && job["delegated"] != true,
+                "单目录不接受其他项目"
+            );
+        }
         let chosen = job["model"].as_str().filter(|x| !x.is_empty());
         let effort = job["effort"].as_str().filter(|v| !v.is_empty());
         let speed = job["speed"].as_str().filter(|v| !v.is_empty());
         let customized = chosen.is_some() || effort.is_some() || speed.is_some();
         let mut opts = json!({"cwd":root,"sandbox":if readonly{"read-only"}else{"workspace-write"},"approvalPolicy":"on-request","historyMode":"paginated"});
-        if let Some(pid) = job["project"].as_str().filter(|s| !s.is_empty()) {
+        if scoped {
+            opts["runtimeWorkspaceRoots"] = json!([root]);
+        } else if let Some(pid) = job["project"].as_str().filter(|s| !s.is_empty()) {
             opts["projectId"] = json!(pid);
         }
         let mut method = "thread/start";
         if !tid.is_empty() {
             let read = job["kind"] != "send";
+            if scoped {
+                // Check the active index before requesting any thread by ID.
+                let mut query = index_query(&[root.to_owned()], &V::Null);
+                query["includedThreadIds"] = json!([tid]);
+                let page = self.call("thread/list", query)?;
+                ensure!(
+                    page["data"].as_array().is_some_and(|rows| rows
+                        .iter()
+                        .any(|t| listed(t) && t["id"] == tid && matches_root(&t["cwd"], root))),
+                    "原会话未在授权项目中，未发送"
+                );
+            }
             let check = self.call("thread/read", json!({"threadId":tid,"includeTurns":false}))?;
             let t = &check["thread"];
             ensure!(
-                t["id"] == tid && same(&t["cwd"], root),
+                t["id"] == tid
+                    && if scoped {
+                        listed(t) && matches_root(&t["cwd"], root)
+                    } else {
+                        same(&t["cwd"], root)
+                    },
                 "会话不属于已选项目"
             );
             let recent = if read {
@@ -558,14 +606,24 @@ impl Codex {
             }
             if t["status"]["type"] == "active" {
                 ensure!(
+                    !scoped && !readonly,
+                    "桌面正在使用原会话，无法确认权限，未发送。"
+                );
+                ensure!(
                     !customized,
                     "桌面正在使用原会话，无法覆盖模型、思考或速度。本条未发送，请使用桌面设置再发。"
                 );
                 return self.enqueue(tid, job, stop, progress);
             }
-            // Resumption keeps the original session's sandbox and approval policy.
-            opts = json!({"threadId":tid,"excludeTurns":true});
-            if readonly {
+            // A scoped resume must reapply local permissions, never inherit a broader session.
+            if scoped {
+                opts.as_object_mut().unwrap().remove("historyMode");
+                opts["threadId"] = json!(tid);
+                opts["excludeTurns"] = json!(true);
+            } else {
+                opts = json!({"threadId":tid,"excludeTurns":true});
+            }
+            if !scoped && readonly {
                 opts["sandbox"] = json!("read-only");
                 opts["approvalPolicy"] = json!("on-request")
             }
@@ -576,6 +634,7 @@ impl Codex {
         }
         let opened = self.call(method, opts)?;
         if opened["occupied"] == true {
+            ensure!(!scoped && !readonly, "原会话被占用，无法确认权限，未发送。");
             ensure!(
                 !customized,
                 "桌面正在使用原会话，无法覆盖模型、思考或速度。本条未发送，请使用桌面设置再发。"
@@ -586,6 +645,28 @@ impl Codex {
             ensure!(
                 opened["model"] == model,
                 "Codex 返回的模型与选择不符，消息未发送。"
+            );
+        }
+        if readonly {
+            ensure!(
+                opened["sandbox"]["type"] == "readOnly",
+                "Codex 未确认项目范围或权限，未发送。"
+            );
+        }
+        if scoped {
+            let sandbox = &opened["sandbox"];
+            ensure!(
+                matches_root(&opened["cwd"], root)
+                    && matches_root(&opened["thread"]["cwd"], root)
+                    && extra_roots_ok(&opened["runtimeWorkspaceRoots"], root)
+                    && sandbox["type"]
+                        == if readonly {
+                            "readOnly"
+                        } else {
+                            "workspaceWrite"
+                        }
+                    && extra_roots_ok(&sandbox["writableRoots"], root),
+                "Codex 未确认项目范围或权限，未发送。"
             );
         }
         let t = &opened["thread"];
@@ -609,6 +690,17 @@ impl Codex {
         if let Some(tier) = speed {
             options["serviceTierForTurn"] = json!(tier)
         }
+        if scoped {
+            options["runtimeWorkspaceRoots"] = json!([root]);
+        }
+        if scoped || readonly {
+            options["sandboxPolicy"] = if readonly {
+                json!({"type":"readOnly","networkAccess":false})
+            } else {
+                json!({"type":"workspaceWrite","writableRoots":[root],"networkAccess":false,
+                    "excludeTmpdirEnvVar":true,"excludeSlashTmp":true})
+            };
+        }
         let started = self.call("turn/start", options)?;
         let turn = field(&started["turn"], "id")?;
         progress["turn"] = json!(turn);
@@ -617,6 +709,8 @@ impl Codex {
         let mut interrupted = false;
         let mut last = None;
         let mut steering: Option<(u64, V)> = None;
+        let mut counted = None;
+        progress["actualModel"] = opened["model"].clone();
         loop {
             if steering.is_none() {
                 let msg = live.lock().unwrap()["pending"].take();
@@ -648,6 +742,19 @@ impl Codex {
             let p = &e["params"];
             if p["threadId"] != id {
                 continue;
+            }
+            if e["method"] == "thread/tokenUsage/updated" && p["turnId"] == turn {
+                let report = &p["tokenUsage"];
+                if let Some(total) = report["total"]["totalTokens"].as_u64() {
+                    if counted != Some(total) && report["last"].is_object() {
+                        counted = Some(total);
+                        for name in ["inputTokens", "cachedInputTokens", "outputTokens"] {
+                            let before = progress["usage"][name].as_u64().unwrap_or(0);
+                            let extra = report["last"][name].as_u64().unwrap_or(0);
+                            progress["usage"][name] = json!(before.saturating_add(extra));
+                        }
+                    }
+                }
             }
             if e["method"] == "item/completed"
                 && p["turnId"] == turn
@@ -715,6 +822,111 @@ fn answer(t: &V) -> Option<String> {
         .map(String::from)
 }
 
+fn project_path(name: &str) -> Result<String> {
+    let path = Path::new(name);
+    if path.is_absolute() {
+        use std::os::windows::fs::MetadataExt;
+        for part in path.ancestors().collect::<Vec<_>>().into_iter().rev() {
+            ensure!(
+                part.symlink_metadata()?.file_attributes() & 0x400 == 0,
+                "请选择项目实际路径，不经过目录链接"
+            );
+        }
+    }
+    let dir = path.canonicalize()?;
+    ensure!(dir.is_dir() && dir.parent().is_some(), "请选择有效项目目录");
+    let path = dir
+        .to_str()
+        .context("无效项目路径")?
+        .trim_start_matches(r"\\?\");
+    ensure!(local_path(path), "请使用本机目录");
+    Ok(path.to_owned())
+}
+fn parse_scope(args: &[String]) -> Result<(Vec<String>, bool)> {
+    let explicit = args.first().is_some_and(|s| s == "--project");
+    let mut roots = vec![];
+    let mut readonly = None;
+    for arg in &args[usize::from(explicit)..] {
+        match arg.as_str() {
+            "--read-only" | "--writable" => {
+                ensure!(readonly.is_none(), "只能指定一种权限");
+                readonly = Some(arg == "--read-only")
+            }
+            "--all-projects" if !explicit && roots.is_empty() => roots.push("*".to_owned()),
+            path => {
+                ensure!(!path.starts_with("--"), "未知参数");
+                if explicit {
+                    ensure!(
+                        local_path(path) && roots.is_empty(),
+                        "请指定一个本机项目绝对路径"
+                    )
+                }
+                let root = project_path(path)?;
+                if !roots.contains(&root) {
+                    roots.push(root)
+                }
+            }
+        }
+    }
+    ensure!(
+        !roots.is_empty() && roots.len() <= 32 && (roots[0] != "*" || roots.len() == 1),
+        "需要 1 到 32 个项目"
+    );
+    Ok((roots, readonly.unwrap_or(explicit)))
+}
+fn matches_root(value: &V, root: &str) -> bool {
+    value
+        .as_str()
+        .is_some_and(|p| p.trim_start_matches(r"\\?\").replace('/', r"\") == root)
+}
+fn extra_roots_ok(paths: &V, root: &str) -> bool {
+    paths.is_null()
+        || paths
+            .as_array()
+            .is_some_and(|paths| paths.iter().all(|p| matches_root(p, root)))
+}
+fn listed(t: &V) -> bool {
+    t["attachedToThreadId"].is_null() && t["ephemeral"] != true && t["archived"] != true
+}
+fn index_query(roots: &[String], cursor: &V) -> V {
+    let mut query = json!({"cursor":cursor,"limit":100,"archived":false,
+       "sortKey":"recency_at","sortDirection":"desc","useStateDbOnly":true,
+       "sourceKinds":["vscode","cli","appServer"],"includeAttachedThreads":false});
+    if roots != ["*"] {
+        query["cwd"] = if roots.len() == 1 {
+            json!(roots[0])
+        } else {
+            json!(roots)
+        };
+        query["currentAccountOnly"] = json!(true);
+    }
+    query
+}
+fn registration(roots: &[String], readonly: bool) -> V {
+    json!({"roots":roots,"readOnly":readonly,"team":roots==["*"]})
+}
+// A queued job is only an offer. Re-poll with its ID until the server owns
+// the transition to working. On restart, no unconfirmed turn is replayed.
+fn accepted_job(pending: &mut Option<V>, reply: &V) -> Result<Option<V>> {
+    if let Some(job) = pending.as_ref() {
+        // The server may settle a withdrawn model assignment before acceptance.
+        if reply["ack"] == job["id"] || reply["syncing"] == job["id"] {
+            *pending = None;
+            return Ok(None);
+        }
+        if reply["busy"] == job["id"] || reply["stop"] == job["id"] {
+            return Ok(pending.take());
+        }
+        ensure!(
+            reply.get("job") == Some(job),
+            "接单状态未确认，请核对原任务"
+        );
+    } else if let Some(job) = reply.get("job") {
+        ensure!(!field(job, "id")?.is_empty(), "任务编号无效");
+        *pending = Some(job.clone());
+    }
+    Ok(None)
+}
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let dir = env::current_exe()?.parent().unwrap().to_path_buf();
@@ -727,7 +939,11 @@ fn main() -> Result<()> {
         .open(dir.join("desktop.lock"))?;
     lock.try_lock().context("本机连接已经启动")?;
     let mut join = false;
-    if args.first().is_some_and(|s| s == "--connect") {
+    if !args.is_empty() {
+        ensure!(
+            args[0] == "--connect",
+            "请使用 --connect 或无参数恢复原连接"
+        );
         ensure!(args.len() >= 3, "需要工作台地址和项目目录");
         let base = args[1].trim_end_matches('/');
         let host = base
@@ -744,28 +960,7 @@ fn main() -> Result<()> {
                     .all(|c| c.is_ascii_alphanumeric() || b".-:".contains(&c)),
             "地址无效"
         );
-        let mut roots = Vec::new();
-        if args[2] == "--all-projects" {
-            roots.push("*".to_owned());
-        }
-        for name in args
-            .iter()
-            .skip(2)
-            .filter(|s| *s != "--read-only" && *s != "--all-projects")
-        {
-            let d = Path::new(name).canonicalize()?;
-            ensure!(d.is_dir() && d.parent().is_some(), "请选择有效项目目录");
-            let path = d.to_string_lossy().trim_start_matches(r"\\?\").to_string();
-            ensure!(path.as_bytes().get(1) == Some(&b':'), "请使用本机目录");
-            if !roots.contains(&path) {
-                roots.push(path)
-            }
-        }
-        ensure!(
-            !roots.is_empty() && roots.len() <= 32 && (roots[0] != "*" || roots.len() == 1),
-            "需要 1 到 32 个项目"
-        );
-        let readonly = args.iter().any(|s| s == "--read-only");
+        let (roots, readonly) = parse_scope(&args[2..])?;
         let mut bytes = [0u8; 32];
         getrandom::fill(&mut bytes).map_err(|_| anyhow::anyhow!("无法生成连接身份"))?;
         let key = bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
@@ -787,7 +982,14 @@ fn main() -> Result<()> {
     let url = field(&config, "server")?;
     let key = field(&config, "key")?;
     let roots: Vec<String> = serde_json::from_value(config["roots"].clone())?;
-    let readonly = config["readonly"] == true;
+    let readonly = config["readonly"].as_bool().context("缺少本机权限")?;
+    let team = roots == ["*"];
+    if !team {
+        ensure!(!roots.is_empty(), "缺少项目");
+        for root in &roots {
+            ensure!(project_path(root)? == *root, "授权目录已变化")
+        }
+    }
     let machine = env::var("COMPUTERNAME").unwrap_or("Windows".into());
     let working_dir = if roots == ["*"] {
         dir.to_string_lossy().into_owned()
@@ -805,6 +1007,7 @@ fn main() -> Result<()> {
     let mut updated = Instant::now();
     type Task = (String, Arc<AtomicBool>, thread::JoinHandle<V>);
     let mut current: Option<Task> = None;
+    let mut pending: Option<V> = None;
     let mut outcome = if receipt.exists() {
         Some(load(&receipt)?)
     } else {
@@ -813,6 +1016,7 @@ fn main() -> Result<()> {
     let mut connected = false;
     let mut notified = String::new();
     let mut last_error = String::new();
+    let capture = (roots == ["*"] && !readonly).then(|| transcripts::Capture::start(url, key));
     let mut refresh = true;
     loop {
         if current.as_ref().is_some_and(|c| c.2.is_finished()) {
@@ -823,6 +1027,8 @@ fn main() -> Result<()> {
         }
         if connected
             && current.is_none()
+            && pending.is_none()
+            && outcome.is_none()
             && (refresh || updated.elapsed() > Duration::from_secs(12))
         {
             if model_check.is_none_or(|t| {
@@ -852,7 +1058,22 @@ fn main() -> Result<()> {
         }
         let mut pulse = live.lock().unwrap().clone();
         pulse["pending"] = V::Null;
-        let body = json!({"live":pulse,"groups":if connected&&catalog.is_some(){groups.as_ref()}else{None},"join":join,"machine":machine,"roots":roots,"threads":catalog,"models":if connected && catalog.is_some(){Some(&models)}else{None},"result":outcome,"accepted":current.as_ref().map(|c|&c.0)});
+        let accepted = current
+            .as_ref()
+            .map(|c| c.0.as_str())
+            .or_else(|| pending.as_ref()?.get("id")?.as_str());
+        let mut body = registration(&roots, readonly);
+        body["transcripts"] = capture.as_ref().map(|c| c.report()).unwrap_or(V::Null);
+        body["live"] = pulse;
+        if connected && catalog.is_some() {
+            body["groups"] = json!(groups);
+            body["models"] = json!(models);
+        }
+        body["join"] = json!(join);
+        body["machine"] = json!(machine);
+        body["threads"] = json!(catalog);
+        body["result"] = json!(outcome);
+        body["accepted"] = json!(accepted);
         let r = match post(url, key, &body) {
             Ok(r) => {
                 last_error.clear();
@@ -864,12 +1085,18 @@ fn main() -> Result<()> {
                     eprintln!("{message}，3 秒后重试 / Retrying in 3s. Ctrl+C 退出");
                     last_error = message;
                 }
+                if let Some(worker) = &capture {
+                    worker.set(false)
+                }
                 connected = false;
                 notified.clear();
                 thread::sleep(Duration::from_secs(3));
                 continue;
             }
         };
+        if let Some(worker) = &capture {
+            worker.set(r["capture"] == true)
+        }
         if r["waiting"] == true {
             let code = r["code"].as_str().unwrap_or("-");
             if notified != code {
@@ -909,8 +1136,15 @@ fn main() -> Result<()> {
             if r["stop"] == *id {
                 flag.store(true, Ordering::Relaxed)
             }
-        } else if let Some(job) = r.get("job") {
-            let job = job.clone();
+        } else if outcome.is_none()
+            && let Some(job) = accepted_job(&mut pending, &r)?
+        {
+            if r["stop"] == job["id"] {
+                let stopped = json!({"id":job["id"],"state":"stopped","text":"发送前已取消"});
+                save(&receipt, &stopped)?;
+                outcome = Some(stopped);
+                continue;
+            }
             let id = field(&job, "id")?.to_owned();
             let flag = Arc::new(AtomicBool::new(false));
             let stop = flag.clone();
@@ -918,9 +1152,15 @@ fn main() -> Result<()> {
             let home = working_dir.clone();
             *live.lock().unwrap() = json!({});
             let channel = live.clone();
+            let base = url.to_owned();
+            let readonly = readonly || job["delegated"] == true;
             let worker = thread::spawn(move || {
                 let mut result = json!({"id":job["id"],"state":"done"});
-                let action = Codex::new(&home).and_then(|mut c| {
+                let gateway = job["gateway"]
+                    .as_str()
+                    .filter(|_| team)
+                    .map(|token| (base.as_str(), token));
+                let action = Codex::worker(&home, gateway).and_then(|mut c| {
                     c.perform(&channel, &job, &projects, readonly, &stop, &mut result)
                 });
                 result["text"] = match action {
@@ -934,11 +1174,13 @@ fn main() -> Result<()> {
             });
             current = Some((id, flag, worker))
         }
-        thread::sleep(Duration::from_millis(if current.is_some() {
-            600
-        } else {
-            1800
-        }));
+        thread::sleep(Duration::from_millis(
+            if current.is_some() || pending.is_some() {
+                600
+            } else {
+                1800
+            },
+        ));
     }
     Ok(())
 }

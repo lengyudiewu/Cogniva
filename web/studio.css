@@ -305,3 +305,6 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 #recentItems b{font-size:14px;font-weight:500}
 #recentItems small{margin:4px 0 0 24px;font-size:12px;color:var(--secondary)}
 @media(max-width:400px){.bubble{padding:14px}.bubble .toggle{width:29px}.bubble>.row .identity .portrait{height:30px;width:30px}}
+
+.quoteHandle{position:fixed;z-index:10000;font-size:13px;line-height:1.35;font-weight:550;display:flex;align-items:center;gap:6px;max-width:min(260px,calc(100vw - 16px));padding:8px 13px;border:1px solid #294ad4;border-radius:10px;background:#3058ea;color:#fff;box-shadow:0 5px 18px #182e6740}
+.quoteHandle:is(:hover,:focus-visible){background:#2447ce;color:#fff}

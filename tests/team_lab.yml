@@ -1,0 +1,36 @@
+# For a fresh disposable compose project only, after compose.yaml and tests/lab.yml.
+networks:
+  edge:
+    internal: true
+services:
+  lab:
+    image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+  openviking:
+    restart: "no"
+    environment:
+      DO_NOT_TRACK: "1"
+  assistant:
+    restart: "no"
+  indexer:
+    restart: "no"
+  archive-import:
+    restart: "no"
+  openbao:
+    restart: "no"
+  team-tls:
+    restart: "no"
+  web:
+    restart: "no"
+    ports: !reset []
+    environment:
+      COGNIVA_PAPERCLIP_ORIGIN: https://audit.invalid
+      COGNIVA_TEAM_LAB: "1"
+    volumes:
+      - ./tests:/audit:ro
+  prepare:
+    environment:
+      COGNIVA_PAPERCLIP_ORIGIN: https://audit.invalid
+  paperclip:
+    restart: "no"
+    environment:
+      PAPERCLIP_PUBLIC_URL: https://audit.invalid

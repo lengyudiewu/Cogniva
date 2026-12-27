@@ -56,10 +56,32 @@ class Members(unittest.TestCase):
             with self.db:self.db.execute("insert into external_members values(?,?,?)",(provider,'00000000-0000-0000-0000-000000000001','Test'))
             for verified in (False,True):
                 def call(path):
-                    return dict(enabled=True,resourceUrl="https://example.invalid/mcp/runner",agentLifecycleState="ready",binding=dict(status='ready',connected=True,wakeVerified=verified))
+                    binding=dict(status='ready',connected=True,wakeVerified=verified,subscriptionVerified=True,subscriptionExpired=False)
+                    if provider=="grok":
+                        binding.update(id="binding",providerKind="grok_bot",companyId="test",agentId="00000000-0000-0000-0000-000000000001",
+                            routine=dict(bindingId="binding",configured=True,revision=1,verified=verified))
+                    return dict(enabled=True,resourceUrl="https://example.invalid/mcp/runner",agentLifecycleState="ready",binding=binding)
                 with patch.object(cloud,"ORIGIN","https://example.invalid"),patch.object(cloud,"management",return_value=('companies/test/',call)):
                     status=cloud.handle(self.db,"state",dict(provider=provider))
                     self.assertEqual(status["phase"]=="ready",verified)
+    def test_dot_waits_for_lifecycle_without_resubscribing(self):
+        agent="00000000-0000-0000-0000-000000000002"
+        self.db.execute("insert into external_members values('dot',?,'Test')",(agent,))
+        ready=dict(status="ready",connected=True,wakeVerified=True,subscriptionVerified=True,subscriptionExpired=False)
+        def state(lifecycle="verifying",**kw):
+            def call(path):
+                return dict(enabled=True,resourceUrl="https://example.invalid/mcp/runner",
+                    agentLifecycleState=lifecycle,binding=dict(ready,**kw))
+            with patch.object(cloud,"ORIGIN","https://example.invalid"),patch.object(cloud,"management",return_value=("companies/test/",call)):
+                return cloud.handle(self.db,"state",dict(provider="dot"))["phase"]
+        self.assertEqual(state(),"checking")
+        self.assertEqual(state("ready"),"ready")
+        self.assertEqual(state(subscriptionExpired=True),"expired")
+        self.assertNotEqual(state("ready",subscriptionExpired=True),"ready")
+        self.assertNotIn(state("unknown"),("checking","ready"))
+        for key in ("connected","wakeVerified","subscriptionVerified","subscriptionExpired","status"):
+            self.assertNotIn(state(**{key:None}),("checking","ready"))
+
     def test_activity_excludes_direct_chat(self):
         with self.db:self.db.execute("insert into jobs(id,issue) values('j','issue')")
         agents=[dict(id='a',name='Codex'),dict(id='b',name='Grok Bot')]

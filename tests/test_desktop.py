@@ -67,7 +67,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIsNone(desktop.device(self.db))
         self.action("approve", **self.request)
         self.assertTrue(self.poll()["online"])
-        self.action("forget")
+        self.action("forget",code=self.request["code"])
         self.assertTrue(self.poll()["unbound"])
 
     def test_only_bound_roots(self):
@@ -89,7 +89,7 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(self.poll()["job"]["id"], job)
         self.assertEqual(self.poll(accepted=job)["busy"], job)
         with self.assertRaises(desktop.Problem):
-            self.action("forget")
+            self.action("forget",code=self.request["code"])
         result = dict(id=job, state="done", text="original")
         self.assertEqual(self.poll(result=result)["ack"], job)
         self.assertEqual(self.poll(result=result | {"text":"second"})["ack"], job)
@@ -139,9 +139,9 @@ class DesktopTests(unittest.TestCase):
             self.db.execute("update jobs set state='working',run='r' where id=?",(job,))
             self.db.commit()
             pc.side_effect=RuntimeError("409")
-            self.assertEqual(self.poll(result=dict(id=job,state="failed",text="failure"))["ack"],job)
-            self.assertEqual(pc.call_args.args[2]["status"],"cancelled")
-            self.assertEqual(self.action("status")["tasks"][0]["state"],"failed")
+            self.assertEqual(self.poll(result=dict(id=job,state="failed",text="failure")),{"syncing":job})
+            self.assertEqual(self.action("status")["tasks"][0]["state"],"syncing")
+            self.assertEqual(self.db.execute("SELECT terminal FROM job_receipts").fetchone()[0],"failed")
             self.assertNotIn("job",self.poll())
 
     def test_history_is_not_a_task_or_a_hermes_result(self):

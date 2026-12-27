@@ -27,13 +27,14 @@ def setup():
         state={"email":"cogniva-"+secrets.token_hex(8)+"@owner.invalid","password":secrets.token_urlsafe(36)}
         save()
     import cloud
-    if state.get("ready") and not cloud.allowed():return
+    import team_setup
     auth={k:state[k] for k in ("email","password")}
     try:call("auth/sign-in/email",auth)
     except HTTPError as e:
         if e.code not in (401,403):raise
         call("auth/sign-up/email",dict(auth,name="Cogniva"))
     if state.get("ready"):
+        team_setup.setup(call,state,save)
         cloud.operator_session(jar,state["company"])
         return
     if not state.get("owner"):
@@ -58,6 +59,7 @@ def setup():
     cloud.operator_session(jar,state["company"])
     state["ready"]=True
     save()
+    team_setup.setup(call,state,save)
 
 if __name__=="__main__":
     try:setup()

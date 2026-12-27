@@ -9,6 +9,7 @@ const act=(x,label,cls='link',value='')=>`<button type="button" class="${cls}" d
 const field=(label,k,v='',ph='',type='text',required=true)=>`<label>${label}<input ${type==='password'?secretAttrs:`type="${type}" autocomplete="off"`} name="${k}"  value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''}></label>`
 const portrait=(p=cfg().profile)=>`<img class="portrait" alt="" src="${esc(p?.avatar||'/hermes.png')}">`
 const workPortrait=(src=cfg().workAvatar)=>`<span class="workPortrait${src?' customPhoto':''}">${portrait({avatar:src})}<i>${icon('settings',12)}</i></span>`
+const workLauncher=()=>`<button type="button" class="orb" data-x="float" aria-label="${esc(cfg().workName||msg('ui.role_workbench'))}">${workPortrait()}</button>`
 const persona=()=>floating||chatMode==='workbench'?'workbench':'personal'
 const chatPortrait=()=>persona()==='workbench'?workPortrait():portrait()
 const chatName=()=>persona()==='workbench'?(cfg().workName||msg('ui.role_workbench')):(cfg().profile?.name||msg('ui.assistant'))
@@ -28,6 +29,7 @@ function healthCard(){
 }
 let memberPage=0
 function teamRoster(){
+ if(view==='home'&&Portal.members())return Portal.members()
  const people=Array.isArray(state?.members)?state.members.slice():[]
  people.push(...(state?.cloudMembers||[]))
  if(active())people.unshift({assistant:true,name:cfg().profile.name,avatar:cfg().profile.avatar,platform:'Hermes',model:cfg().model.id})
@@ -37,8 +39,8 @@ function memberTile(item){
  const name=esc(item.name),platform=item.platform==='本地'?msg('ui.local'):esc(item.platform)
  const photo=item.name==="Codex"&&item.platform==='本地'&&!item.assistant?cxMark:item.avatar||item.assistant?portrait(item):item.platform==='Grok Bot'?memberMark('grok'):item.platform==='Dots'?memberMark('dot'):`<span class="portrait monogram" >${esc(item.name?.[0]||'A')}</span>`
  const detail=esc(item.task||item.model||msg('ui.no_tasks'))
- const status=item.assistant?("<span id=\"connection\" class=\"state wait\">"+msg('ui.checking')+"</span>"):
-   `<span class="state ${item.status==='offline'?'bad':item.status==='busy'?'doing':item.status==='idle'?'idle':''}">${({busy:msg('ui.working'),idle:msg('ui.idle'),offline:msg('ui.offline')})[item.status]||msg('ui.unknown')}</span>`
+ const status=item.assistant&&!item.status?("<span id=\"connection\" class=\"state wait\">"+msg('ui.checking')+"</span>"):
+   `<span class="state ${item.status==='offline'?'bad':item.status==='busy'?'doing':item.status==='idle'?'idle':''}">${({busy:msg('ui.working'),idle:msg('ui.idle'),paused:msg('hub.paused'),waiting:msg('hub.waiting'),offline:msg('ui.offline')})[item.status]||msg('ui.unknown')}</span>`
  const content=`${photo}<span class="memberInfo">
  <span class="memberName"><b title="${name}">${name}</b><small>${platform}</small></span>
  <span class="memberDetail" title="${detail}">${detail}</span></span>${status}`
@@ -64,7 +66,8 @@ function drawMembers(delta=0){
  const list=$('.team .members')
  if(!list)return
  const people=teamRoster(),n=people.length
- const size=4
+ const size=Portal.limit('team')
+ list.style.setProperty('--rows',size)
  const pages=Math.ceil(n/size)
  memberPage=Math.min(pages-1,Math.max(0,memberPage+delta))
  const start=memberPage*size
@@ -96,38 +99,7 @@ function tick(fn,delay=1700){
  const seq=generation
  ticker=setTimeout(()=>{if(seq===generation)fn().catch(error)},delay)
 }
-async function refresh(){
- const seq=generation
- const result=await api('checks')
- if(seq===generation&&$('#health'))$('#health').innerHTML=healthItems(result)
- if(seq===generation&&active()&&$('.team')){
-  const s=await studio('status')
-  if(seq===generation){connectionState=s;paintConnection()}
- }
- if(seq===generation&&$('#health')){
-  const data=await api('state')
-  if(data&&seq===generation&&$('.team')){
-   if(JSON.stringify(data.members)!==JSON.stringify(state.members)){
-    state.members=data.members;$('.team').outerHTML=teamCard();drawMembers()
-   }
-   const remote=await Promise.all(Object.keys(providers).map(async k=>{
-    const item=await detect(k)
-    const all=[item]
-    if(k==='grok'&&item.bots?.length>1){
-     const others=item.bots.filter(b=>b.id!==item.agent)
-     all.push(...await Promise.all(others.map(b=>cloudApi('state',k,{bot:b.id}).catch(()=>null))))
-    }
-    return all.filter(s=>s?.phase==='ready').map(s=>({name:s.name||providers[k].name,platform:providers[k].name,status:s.busy?'busy':'idle'}))
-   }))
-   if(seq!==generation||!$('.team'))return
-   const connected=remote.flat()
-   if(JSON.stringify(connected)!==JSON.stringify(state.cloudMembers||[])){
-    state.cloudMembers=connected;$('.team').outerHTML=teamCard();drawMembers()
-   }
-   tick(refresh,12000)
-  }
- }
-}
+async function refresh(){return Portal.refresh()}
 async function mounted(){
  clearTimeout(ticker)
  if(view==='chat'){
@@ -136,10 +108,12 @@ async function mounted(){
   if(active())await openChat()
   return
  }
- if(active())root.insertAdjacentHTML('beforeend',`<div id="float">${act('float',workPortrait(),'orb')}</div>`)
+ if(active())root.insertAdjacentHTML('beforeend',`<div id="float">${workLauncher()}</div>`)
+ if(view==='library'||view==='lock')return Library.mount()
+ if(view==='schedule'||view==='backups')return Planner.mount()
  if(view==='team')return syncDesk()
  if(view==='server')return check()
- if(view==='home'){memberPage=0;connectionState=null;drawMembers();return refresh()}
+ if(view==='home'||view==='office'){memberPage=0;connectionState=null;return Portal.mount()}
  if($('#connection')){
   const s=await studio('status')
   if($('#connection'))$('#connection').textContent=s.online?msg('ui.hermes_connected'):s.stage
@@ -454,8 +428,67 @@ async function bind(k){
  setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),200)
 }
 async function showChannels(){await latest();return setupView('channels')}
+// Only an explicit text selection can cross from a reader into the composer.
+// The inserted quote stays editable and is never submitted automatically.
+let quoteHandle=null
+function clearQuote(){
+ quoteHandle?.remove()
+ quoteHandle=null
+}
+function offerQuote(){
+ clearQuote()
+ const selection=getSelection()
+ if(!active()||!selection||selection.isCollapsed||!selection.rangeCount||!$('#float'))return
+ const element=node=>node?.nodeType===1?node:node?.parentElement
+ const source=element(selection.anchorNode)?.closest('#assetDesk .aBody,.hDialog .hTaskText')
+ if(!source||!source.contains(selection.focusNode)||source.closest('dialog:not([open])')||
+   source.matches('.aBody')&&view!=='library')return
+ const range=selection.getRangeAt(0),rect=range.getBoundingClientRect()
+ const text=selection.toString().trim()
+ if(!text||rect.bottom<0||rect.top>innerHeight||!(rect.width&&rect.height))return
+ const dialog=source.closest('dialog')
+ const button=quoteHandle=document.createElement('button')
+ button.type='button';button.className='quoteHandle'
+ button.innerHTML=icon('chat',15)+esc(msg('lib.quote'))
+ ;(dialog||document.body).append(button)
+ button.style.left=Math.round(Math.max(8,Math.min(innerWidth-button.offsetWidth-8,(rect.left+rect.right-button.offsetWidth)/2)))+'px'
+ button.style.top=Math.round(rect.top>button.offsetHeight+10?rect.top-button.offsetHeight-6:Math.min(innerHeight-button.offsetHeight-6,rect.bottom+6))+'px'
+ button.onpointerdown=e=>e.preventDefault()
+ button.onclick=async()=>{
+  try{
+   if(!source.isConnected)return
+   const quote=text.split(/\r?\n/).map(line=>'> '+line).join('\n')+'\n\n'
+   const box=$('.bubble .composer textarea')
+   if(quote.length+(box?.value.length||0)+2>30000){
+    button.textContent=msg('lib.quoteLong')
+    button.style.left=Math.min(button.offsetLeft,innerWidth-button.offsetWidth-8)+'px'
+    return
+   }
+   clearQuote();selection.removeAllRanges()
+   if(dialog)dialog.close()
+   if(!floating)await chatAction('float')
+   if(floating)hideRecent(false)
+   const input=$('.bubble .composer textarea')
+   if(!input)return
+   input.value+=(input.value.trim()?'\n\n':'')+quote
+   input.dispatchEvent(new Event('input',{bubbles:true}))
+   input.focus()
+   input.setSelectionRange(input.value.length,input.value.length)
+   input.scrollTop=input.scrollHeight
+  }catch(e){error(e)}
+ }
+}
+document.addEventListener('selectionchange',offerQuote)
+document.addEventListener('scroll',clearQuote,true)
+document.addEventListener('keydown',e=>{if(e.key==='Escape')clearQuote()})
+window.addEventListener('resize',clearQuote)
 function assistantPage(){
  const page={
+   office:[msg('hub.office'),'',msg('hub.qOffice'),msg('hub.qPortrait')],
+   library:[msg('ui.knowledge'),'',msg('lib.qSource'),msg('lib.qKnowledge')],
+   lock:[msg('ui.credentials'),'',msg('lib.qSave'),msg('lib.qRevoke')],
+   schedule:[msg('ui.schedules'),'',msg('cal.helpPlan'),msg('cal.helpPast')],
+   backups:[msg('cal.backups'),'',msg('cal.helpBackup'),msg('cal.helpTimed')],
    chat:[msg('ui.chats')],
    home:[msg('ui.home_overview'),msg('ui.agent_activity_services_and_weekly_usage'),msg('ui.how_do_i_see_agent_activity'),msg('ui.where_can_i_check_services')],
    server:[msg('ui.settings_server'),msg('ui.service_connectivity_and_status'),msg('ui.what_does_each_service_do'),msg('ui.how_do_i_test_connectivity')],
@@ -474,17 +507,19 @@ function assistantPage(){
   const r=el.getBoundingClientRect()
   return [Math.round(100*r.left/w),Math.round(100*r.top/h),Math.round(100*r.right/w),Math.round(100*r.bottom/h)]
  }
- for(const panel of document.querySelectorAll('.dashboard>section,main section.panel,.roster .memberBox,main .tabs')){
-  const heading=panel.querySelector('h2,small')
+ for(const panel of document.querySelectorAll('.dashboard>section,main section.panel,.roster .memberBox,main .tabs,.aTop,.aFolders,.aBar .aViews,.aTabs,.calHead,.calTabs,.hHead,.recentWork>.row')){
+  const heading=panel.querySelector('h1,h2,small')
   if(!panel.getClientRects().length)continue
-  const title=panel.matches('.tabs')?panel.textContent:panel.matches('.memberBox')?panel.dataset.platform||(panel.querySelector('#cxBinding')?'Codex':'Hermes'):heading?.textContent
+  const title=panel.matches('.tabs')?panel.textContent:panel.matches('.memberBox')?panel.dataset.platform||(panel.querySelector('#cxBinding')?'Codex':'Hermes'):panel.getAttribute('aria-label')||(panel.matches('.calTabs,.aTabs')?name:heading?.textContent)
   if(!title)continue
   const data={title,rect:position(panel)}
   if(panel.matches('.health'))data.services=[...panel.querySelectorAll('[aria-label]')].map(el=>el.getAttribute('aria-label'))
   if(panel.matches('.team,.memberBox'))data.status=[...panel.querySelectorAll('.state,.connPill')].map(el=>el.textContent)
   if(panel.querySelector('#services'))data.services=[...panel.querySelectorAll('#services .service')].map(el=>el.textContent.trim())
-  if(panel.matches('.usage,.trend,.summary'))data.visible=panel.innerText.trim().slice(0,150)
-  const controls=[...panel.querySelectorAll('button:not([disabled])')].filter(el=>el.getClientRects().length&&!el.closest('.member,.pwd')).map(el=>el.textContent.trim()).filter(Boolean)
+  if(panel.matches('.usage'))data.visible=panel.innerText.trim().slice(0,150)
+  if(panel.matches('.trend'))data.visible=panel.querySelector('.hNumbers')?.innerText.trim()
+  if(panel.matches('.summary'))data.count=panel.querySelectorAll('.hLines button').length
+  const controls=[...panel.querySelectorAll('button:not([disabled])')].filter(el=>el.getClientRects().length&&!el.closest('.member,.pwd,.hLines,.hChart,.hBillButton,.memberState')).map(el=>el.textContent.trim()||el.getAttribute('aria-label')).filter(Boolean)
   if(controls.length)data.controls=controls
   sections.push(data)
  }
@@ -542,9 +577,9 @@ async function closeFloat(){
  await choiceQueue
  chatSeq++;floatId=current;current=mainId;thread=null;floating=false
  if($('#start'))$('#float')?.remove()
- else if($('#float'))$('#float').innerHTML=act('float',workPortrait(),'orb')
+ else if($('#float'))$('#float').innerHTML=workLauncher()
 }
-function resetChat(){openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();cloudInfo=[];waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
+function resetChat(){openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
 function chatPage(){
  if(!chatMode)chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
@@ -644,7 +679,7 @@ async function jump(fresh=false,promote=false){
  $('.composer textarea')?.focus()
 }
 function pageActions(){
- return {services:msg('ui.show_services'),check:msg('ui.recheck_services'),team:msg('ui.agent_management'),settings:msg('ui.settings'),server:msg('ui.settings_server'),model:msg('ui.show_model'),channels:msg('ui.show_channels')}
+ return {office:msg('hub.office'),schedule:msg('ui.schedules'),backups:msg('cal.backups'),library:msg('ui.knowledge'),lock:msg('ui.credentials'),services:msg('ui.show_services'),check:msg('ui.recheck_services'),team:msg('ui.agent_management'),settings:msg('ui.settings'),server:msg('ui.settings_server'),model:msg('ui.show_model'),channels:msg('ui.show_channels')}
 }
 const openedPages=new Map()
 function assistantReply(text,index){
@@ -1056,4 +1091,4 @@ root.addEventListener('submit',e=>{
   }
  })
 })
-load().catch(e=>{login();error(e)})
+window.addEventListener('DOMContentLoaded',()=>load().catch(e=>{login();error(e)}),{once:true})

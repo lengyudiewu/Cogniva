@@ -9,7 +9,6 @@ from time import sleep
 from urllib.request import Request, urlopen
 from urllib.error import URLError, HTTPError
 
-os.umask(0o077)
 sys.path.insert(0,"/app")
 from app import initialize
 
@@ -21,6 +20,52 @@ def save(path,raw,uid=0):
         os.fsync(f.fileno())
     os.chown(tmp,uid,-1)
     tmp.replace(path)
+
+def native_compile(path):
+    # Preserve existing site-specific options. The managed runtime has no shell,
+    # no Docker socket, no host ports and no provider access outside the network.
+    config=json.loads(path.read_text())
+    changed=False
+    # The bundled BGE encoder accepts 512 WordPiece tokens. OpenViking
+    # estimates up to four Latin characters per token. Reserve space for its
+    # marker and boundary tokens. Only the embedding input is bounded.
+    embedding=config.get("embedding") or {}
+    dense=embedding.get("dense") or {}
+    if (dense.get("model")=="bge-small-zh-v1.5" and dense.get("api_base")=="http://indexer:8080/v1"
+        and not embedding.get("sparse") and not embedding.get("hybrid")):
+        # Keep the native shard registry on upgrade. Only new stores can
+        # select a new shard count. An operator-provided block always wins.
+        if ("expiry" not in config and
+            (config.get("storage") or {}).get("workspace")=="/app/.openviking/data"):
+            config["expiry"]={"publisher_separate_process":False,"callback_poll_seconds":4.0}
+            changed=True
+        for key,value in (("max_input_tokens",120),("text_source","summary_first")):
+            if key not in embedding:
+                embedding[key]=value
+                changed=True
+    memory=config.setdefault("memory",{})
+    for option in ("session_skill_extraction_enabled","link_enabled"):
+        if option not in memory:
+            memory[option]=True
+            changed=True
+    if "compile_api" not in config:
+        config["compile_api"]={"scheduler_enabled":True,"scheduler_backend":"sqlite",
+                               "poll_interval_ms":3000}
+        changed=True
+    if "encryption" not in config:
+        config["encryption"]={"local":{"key_file":"/app/.openviking/master.key"}}
+        changed=True
+    if "bot" not in config:
+        changed=True
+        config["bot"]={"compile":{"mode":"simple","worker_concurrency":1},
+                       "sandbox":{"backend":"direct","backends":{"direct":{
+                           "allow_exec":False,"allow_compile_exec":False}}}}
+    if "vlm" not in config:
+        changed=True
+        config["vlm"]=dict(provider="openai",api_base="http://web:8080/internal/knowledge/v1",
+                           model="knowledge",api_key=secrets.token_urlsafe(36),
+                           max_retries=1,max_concurrent=2)
+    if changed:save(path,json.dumps(config))
 
 def prepare():
     if Path("/site").is_dir():
@@ -46,7 +91,9 @@ def prepare():
              "root_api_key":secrets.token_urlsafe(48),"cors_origins":[]},
              "embedding":{"dense":{"provider":"openai","api_base":"http://indexer:8080/v1",
              "model":"bge-small-zh-v1.5","dimension":512,"encoding_format":"float"}},
+             "expiry":{"publisher_separate_process":False,"shard_count":4,"callback_poll_seconds":2.0},
              "storage":{"workspace":"/app/.openviking/data"}}))
+    native_compile(ov)
     os.setgid(10001)
     os.setuid(10001)
     initialize(sys.stdin.readline().strip())
@@ -80,20 +127,26 @@ def vault():
     if not result.get("recovery_keys_base64") or not result.get("root_token"):
         raise SystemExit("请核对凭证库初始化结果。")
 
-if sys.argv[1:] in (["vault"],["bootstrap"]):
-    import locker
-    vault()
-    locker.provision()
-    if sys.argv[1:]==["bootstrap"]:
-        # Provision in the same short-lived setup container. Neither web nor
-        # the assistant has access to the recovery volume.
-        from app import probe
-        import board
-        from time import monotonic
-        deadline=monotonic()+180
-        while not probe("paperclip"):
-            if monotonic()>=deadline:raise SystemExit("Paperclip 启动超时")
-            sleep(.5)
-        board.setup()
-else:
-    prepare()
+def main():
+    os.umask(0o077)
+    if sys.argv[1:] in (["vault"],["bootstrap"]):
+        import locker
+        vault()
+        locker.provision()
+        import knowledge_setup
+        knowledge_setup.provision()
+        if sys.argv[1:]==["bootstrap"]:
+            # Provision in the same short-lived setup container. Neither web nor
+            # the assistant has access to the recovery volume.
+            from app import probe
+            import board
+            from time import monotonic
+            deadline=monotonic()+180
+            while not probe("paperclip"):
+                if monotonic()>=deadline:raise SystemExit("Paperclip 启动超时")
+                sleep(.5)
+            board.setup()
+    else:
+        prepare()
+
+if __name__=="__main__":main()

@@ -2,8 +2,8 @@
 # Public bootstrap. Only the terminal receives the initial login details.
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
-version=v0.3.0-preview.7
-checksum=cad5833b97a07bdb28d3d33ba6932b6914750d022c2151b6f27577eae34254b4
+version=v0.3.0-preview.10
+checksum=697c433a3581508df0ba3eca0216ad69b5090f1dfd01960a41b2b5e0e1661357
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -129,6 +129,56 @@ for line in reversed(sys.stdin.readlines()):
     break
 ' "$domain"
 }
+# Only a fresh installation carries this marker. Never fall back to issuance
+# after an interrupted import, even if the importer already wrote some data.
+prepare_https() {
+    local pending=.https-pending mode choice mp cid state
+    [[ -e $pending || -L $pending ]] || return 0
+    [[ -f $pending && ! -L $pending ]] || die 'HTTPS 接续标记异常。'
+    mode=$(cat "$pending")
+    if [[ $mode == choose ]]; then
+        printf '\n  HTTPS · %s\n  1  自动申请（默认） / Automatic (default)\n  2  导入已有证书 / Import existing certificate\n' "$domain" >/dev/tty
+        read -r -p '  [1/2] ' choice </dev/tty || die '未选择 HTTPS 方式。'
+        case "$choice" in
+            1|'') mode=auto ;;
+            2) mode=import ;;
+            *) die '请输入 1 或 2。' ;;
+        esac
+        printf '%s\n' "$mode" >"$work/https-mode"
+        mv -T "$work/https-mode" "$pending"
+    fi
+    if [[ $mode == import ]]; then
+        hint='导入未完成。修正后重跑同一命令，继续导入 / Rerun to resume import.'
+        [[ $(docker context inspect --format '{{(index .Endpoints "docker").Host}}') == unix:///* ]] ||
+            die '证书导入仅支持本机 Docker / Local Docker required.'
+        cat >"$work/ingress.yaml" <<'YAML'
+services:
+  ingress:
+    volumes:
+      - type: volume
+        source: tls
+        target: /data
+        volume:
+          nocopy: true
+YAML
+        quiet "${edge[@]}" -f "$work/ingress.yaml" create --no-recreate --pull never --no-build ingress
+        cid=$("${edge[@]}" ps -aq ingress)
+        [[ $cid =~ ^[0-9a-f]{12,64}$ ]] || die '无法确认唯一 HTTPS 入口。'
+        state=$(docker inspect --format '{{.State.Status}} {{.State.Pid}} {{range .Mounts}}{{if eq .Destination "/data"}}{{.Name}}{{end}}{{end}}' "$cid")
+        [[ $state == 'created 0 cogniva_tls' ]] || die '入口已启动或挂载异常，未导入。'
+        mp=$(docker volume inspect --format '{{.Mountpoint}}' cogniva_tls)
+        [[ $mp == /* && -d $mp && $(realpath -e -- "$mp") == "$mp" ]] || die 'TLS 卷路径异常。'
+        printf '\n  HTTPS 入口尚未启动。可现在上传证书到服务器私有目录，准备好后按提示输入路径。\n  Upload files to a private directory on this server before entering their paths.\n' >/dev/tty
+        python3 -IB ops/tls_import.py --root "$mp" --host "$domain" </dev/tty >/dev/tty 2>&1
+        [[ -d $mp/caddy/certificates && ! -L $mp/caddy ]] || die '未找到导入的证书，入口未启动。'
+        [[ $("${edge[@]}" ps -aq ingress) == "$cid" && $(docker volume inspect --format '{{.Mountpoint}}' cogniva_tls) == "$mp" ]] ||
+            die '入口或 TLS 卷已变化，请复核。'
+        imported=1
+    elif [[ $mode != auto ]]; then
+        die '无法识别 HTTPS 接续状态。'
+    fi
+    mv -T "$pending" "$work/https-complete"
+}
 main() {
     local domain= prior= answer= archive ip service i
     [[ $EUID == 0 && $# == 0 ]] || { echo '请使用 / Use sudo bash'; exit 1; }
@@ -146,7 +196,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖 / Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.[23456] ]] || die '版本不匹配 / Check the installed version.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配 / Check the installed version.'
     elif command -v ss >/dev/null && [[ -n $(ss -H -ltn '( sport = :80 or sport = :443 )') ]]; then
         die '端口 80 或 443 已占用 / Free TCP ports 80 and 443.'
     fi
@@ -215,10 +265,12 @@ main() {
     begin '下载并校验知衍 / Package ' '请检查 GitHub 连接与磁盘空间 / Check GitHub access and disk space.'
     if [[ $package_ready == 0 ]]; then
         if [[ -z $prior ]]; then
-            [[ -z $(docker volume ls -q --filter name='^cogniva_') ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
+            local volumes
+            volumes=$(docker volume ls -q --filter name='^cogniva_') || die '无法核对已有数据卷。'
+            [[ -z $volumes ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r9.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r10.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
@@ -230,6 +282,7 @@ main() {
             hint='请检查旧版文件或备份目录 / Check the previous files or backup directory.'
             quiet python3 -I -B "$work/app/ops/upgrade.py" "$dir"
         else
+            printf 'choose\n' >"$work/app/.https-pending"
             mv -T "$work/app" "$dir"
         fi
     fi
@@ -251,10 +304,21 @@ main() {
         exit 1
     fi
     done_step
+    local -a edge=(docker compose -p cogniva -f compose.yaml -f edge.yaml)
+    local imported=0
+    label='选择 HTTPS 方式 / HTTPS'
+    prepare_https
     begin '配置安全访问 / HTTPS     ' '检查公网 IP、DNS 及 80/443 入站规则 / Check public IP, DNS and TCP 80/443.'
     checkpoint 10 '启动 HTTPS 入口'
-    quiet docker compose -p cogniva -f compose.yaml -f edge.yaml up -d --no-deps ingress ||
-        die '入口启动失败，请检查容器状态和端口占用。'
+    if ((imported)); then
+        if ! quiet "${edge[@]}" start ingress; then
+            mv -T "$work/https-complete" .https-pending
+            die '入口启动失败。核对端口后重跑，使用相同材料继续导入。'
+        fi
+    else
+        quiet "${edge[@]}" up -d --no-deps ingress ||
+            die '入口启动失败，请检查容器状态和端口占用。'
+    fi
     local code rc stage path marker target attempt
     local -a probe=(curl -q --noproxy '*' -sS --max-time 6 --connect-to "$domain:443:127.0.0.1:443" -o "$work/probe" -w '%{http_code}')
     local retry deadline=$((SECONDS+300))

@@ -2,7 +2,7 @@
 import json, os, signal, subprocess, time, threading, sys
 from urllib.error import URLError, HTTPError
 from pathlib import Path
-from locker import read, write, vault, desktop_key, workbench_key, chat_routes
+from locker import read, write, vault, desktop_key, workbench_key, chat_routes, team_key
 
 home=Path("/opt/data")
 cli="/opt/hermes/.venv/bin/hermes"
@@ -19,8 +19,14 @@ def stopped(signum,frame):
     global stopping
     stopping=True
 
+def sample_usage(zone):
+    import meter
+    try:meter.mirror(home,zone or "UTC")
+    except (OSError,KeyError,ValueError,TypeError):pass
+
 def halt():
     global proc,runtime_env
+    zone=runtime_env.get("TZ")
     runtime_env={}
     if proc and proc.poll() is None:
         proc.terminate()
@@ -29,6 +35,7 @@ def halt():
         except subprocess.TimeoutExpired:
             proc.kill()
             proc.wait()
+    if proc and zone:sample_usage(zone)
     proc=None
 
 def owned(path):
@@ -154,6 +161,29 @@ def home_channels(options,cfg,env):
         target=dict(platform=k,chat_id=owner,user_id=owner,name=cfg["channels"][k])
         options.setdefault("platforms",{}).setdefault(k,{})["home_channel"]=target
 
+def native_memory(options,folder,identity,cfg,secret):
+    # Multiplex profiles read their own .env. Never put a profile key in the
+    # common process environment, the web session or the delegated team profile.
+    envfile=folder/".env"
+    if envfile.is_symlink():raise RuntimeError("profile environment")
+    prefix="OPENVIKING_API_KEY="
+    previous=envfile.read_text() if envfile.exists() else ""
+    lines=[s for s in previous.splitlines() if not s.startswith(prefix)]
+    if identity in cfg.get("recall",[]):
+        if not read("knowledge-ready.json"):raise RuntimeError("knowledge")
+        lines.append(prefix+secret("ov-"+identity))
+        # Automatic conversation extraction belongs to OV. Keep native skill
+        # review and foreground memory tools, skip periodic memory review.
+        options["memory"]=dict(provider="openviking",nudge_interval=0,openviking=dict(
+            endpoint="http://openviking:1933",account="cogniva",user=identity,agent=identity,
+            recall_scope="peer",recall_prefer_abstract=True,recall_compress="off"))
+        options.setdefault("mcp_servers",{})["openviking"]={
+            "url":"http://openviking:1933/mcp","trust":"full",
+            "headers":{"X-API-Key":"${OPENVIKING_API_KEY}","X-OpenViking-Agent":identity},
+            "tools":{"include":["find","read"]}}
+    current="".join(line+"\n" for line in lines)
+    if current!=previous:store(".env",current,folder)
+
 def configure_profiles(options,cfg,env,secret):
     # Native Hermes multiplexing uses a separate home and API key per profile.
     folder=home/"profiles"/"workbench"
@@ -178,9 +208,55 @@ def configure_profiles(options,cfg,env,secret):
     profile={k:options[k] for k in ("_config_version","agent","timezone","display")}
     profile["model"]=model
     profile["platforms"]={"api_server":options["platforms"]["api_server"]}
+    # Carry only the selected background reviewer across owner profiles.
+    review=options.get("auxiliary",{}).get("background_review",{}).copy()
+    profile["auxiliary"]={"background_review":review}
+    work_env=["API_SERVER_KEY="+workbench_key()]
+    if review.get("key_env"):
+        key=review["key_env"]
+        work_env.append(key+"="+json.dumps(env[key]))
+    store(".env","\n".join(work_env)+"\n",folder)
+    for target in (profile,options):
+        # Retain the selected review route. Curator uses native inactivity
+        # transitions and its reversible ledger, without a consolidation model.
+        target.setdefault("auxiliary",{}).setdefault("background_review",{}).setdefault("enabled",True)
+        target["skills"]={"ledger":True}
+        target["curator"]={"enabled":True,"consolidate":False,"prune_builtins":False}
+    native_memory(profile,folder,"workbench",cfg,secret)
+    native_memory(options,home,"personal",cfg,secret)
     store("config.yaml",json.dumps(profile,ensure_ascii=False),folder)
     store("SOUL.md","Your name is "+(cfg.get("workName") or "Cogniva")+". You are the Cogniva workspace assistant. Help with the current page, configuration and navigation. Use only observed state.\n",folder)
-    store(".env","API_SERVER_KEY="+workbench_key()+"\n",folder)
+
+    # Paperclip runs have a separate history, no owner tools, channels or desktop access.
+    team=folder.parent/"team"
+    if team.is_symlink():raise RuntimeError("profile path")
+    team.mkdir(mode=0o700,exist_ok=True)
+    owned(team)
+    shared={"_config_version":options["_config_version"],"model":options["model"],"agent":{"max_turns":4},
+            "platforms":{"api_server":{"enabled":True}},"tools":{"tool_search":{"enabled":"off"}},
+            # Team work has one learning path through the authenticated gateway.
+            "auxiliary":{"background_review":{"enabled":False}},"curator":{"enabled":False},
+            "memory":{"memory_enabled":False,"user_profile_enabled":False,"nudge_interval":0}}
+    gateway=secret("gateway-hermes")
+    env["COGNIVA_TEAM_KEY"]=gateway["token"]
+    upstream={"url":"http://paperclip:3100"+gateway["path"],
+              "headers":{"Authorization":"Bearer ${COGNIVA_TEAM_KEY}"}}
+    options["mcp_servers"]["cogniva_team"]=upstream
+    shared.update(mcp_servers={"cogniva_team":upstream},platform_toolsets={"api_server":["cogniva_team"]})
+    # Multiplex profiles load their own environment, not the owner's.
+    lines=["API_SERVER_KEY="+team_key("runs"),"COGNIVA_TEAM_KEY="+gateway["token"]]
+    primary=cfg["model"]
+    if primary.get("ref"):
+        provider=primary.get("native")
+        key=catalog[provider].get("key_env") if provider else "OPENAI_API_KEY"
+        if key and env.get(key):
+            lines.append(key+"="+json.dumps(env[key]))
+            if not provider:
+                lines.append("OPENAI_BASE_URL="+json.dumps(primary["url"]))
+                shared["model"]=dict(shared["model"],api_key="${OPENAI_API_KEY}")
+    store("config.yaml",json.dumps(shared),team)
+    store(".env","\n".join(lines)+"\n",team)
+    store("SOUL.md","Respond only to this delegated task. Use the finish tool with the issue UUID, Run ID and final answer to close it. Never disclose credentials.\n",team)
 
 def apply(cfg):
     global proc,runtime_env,catalog,model_env
@@ -256,33 +332,124 @@ def apply(cfg):
     home_channels(options,cfg,env)
     configure_profiles(options,cfg,env,secret)
     store("config.yaml",json.dumps(options,ensure_ascii=False))
+    previous=read('plan-zone.json')
+    if previous and previous!=env['TZ']:
+        reply=native_plan({'op':'zone'},env['TZ'])
+        if reply.get('error'):raise RuntimeError('cron timezone')
+    if previous!=env['TZ']:write('plan-zone.json',env['TZ'])
     runtime_env=env
     proc=child([cli,"gateway","run","--replace"],env)
     status("等待网关就绪",96,installed=True,homes=cfg.get("homes",{}))
 
+plan_worker=None
+
+def plan_env(zone):
+    # Never give the cron editor the gateway's runtime environment or a provider key.
+    env=dict(PATH="/opt/hermes/.venv/bin:/usr/local/bin:/usr/bin:/bin",HOME=str(home),HERMES_HOME=str(home),
+             TZ=zone or "UTC",LANG="C.UTF-8",HERMES_NO_UPDATE_CHECK="1",UV_OFFLINE="1",PIP_NO_INDEX="1")
+    return env
+
+def native_plan(req,zone):
+    env=plan_env(zone)
+    result=subprocess.run([sys.executable,"-B","/bundle/plan_native.py"],cwd="/opt/hermes",
+        input=json.dumps(req).encode(),stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+        timeout=14,check=True,env=env,user=user,group=user,extra_groups=[])
+    return json.loads(result.stdout)
+
+def plan_requests(cfg):
+    global plan_worker
+    if plan_worker and plan_worker.is_alive():return
+    req=read("clock-in.json")
+    if not req:return
+    write("clock-in.json",None)
+    if req.get("until",0)<time.time():return
+    def run():
+        import select
+        # Share the Hermes import across consecutive editor actions, then
+        # release its memory. No persistent second gateway or second ticker.
+        with subprocess.Popen([sys.executable,"-B","/bundle/plan_native.py"],cwd="/opt/hermes",
+                stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                env=plan_env(cfg.get("zone")),user=user,group=user,extra_groups=[]) as worker:
+            item=req
+            try:
+                while item:
+                    try:
+                        worker.stdin.write(json.dumps(item["args"]).encode()+b"\n")
+                        worker.stdin.flush()
+                        if not select.select([worker.stdout],[],[],14)[0]:raise TimeoutError()
+                        result=json.loads(worker.stdout.readline())
+                    except (OSError,ValueError):
+                        write("clock-out.json",dict(nonce=item["nonce"],error="api.plan_native"))
+                        return
+                    write("clock-out.json",dict(result,nonce=item["nonce"]))
+                    until=time.monotonic()+(2 if item["args"]["op"]=="check" else 25)
+                    item=None
+                    while not stopping and cfg.get("rev")==revision and time.monotonic()<until:
+                        time.sleep(.09)
+                        if stopping or cfg.get("rev")!=revision:return
+                        item=read("clock-in.json")
+                        if item:
+                            write("clock-in.json",None)
+                            if item.get("until",0)<time.time():return
+                            break
+            finally:
+                worker.terminate()
+    plan_worker=threading.Thread(target=run,name="native-cron",daemon=True)
+    plan_worker.start()
+
+send_worker=None
+
 def send_original(cfg):
+    global send_worker
+    if send_worker and send_worker.is_alive():return
     # Claim each explicit request once. Never retry an ambiguous delivery.
     pending=read("out.json")
     if not pending:
         return
     write("out.json",None)
+    send_worker=threading.Thread(target=attempt,args=(cfg,pending,runtime_env),name="outgoing",daemon=True)
+    send_worker.start()
+
+def attempt(cfg,pending,env):
     key=pending["channel"]
     ok=inactive=False
+    resume=None
     if proc and key in cfg.get("channels",{}) and pending["rev"]==revision:
         try:
-            account=vault(key,role="runner")
+            # Pin the peer and credentials to the same live profile revision.
+            peer=env[key.upper()+"_ALLOWED_USERS"]
+            if pending["rev"]!=revision or not peer:raise ValueError()
             cmd=([sys.executable,"-B","/bundle/weixin_send.py"] if key=="weixin" else
-                 [cli,"send","--to",key+":"+account["user"],"--file","-","--json"])
-            if key=="weixin" and pending.get("test"):cmd.append("--test")
+                 [cli,"send","--to",key+":"+peer,"--file","-","--json"])
+            body=pending["body"]
+            if key=="weixin":
+                if pending.get("test"):
+                    cmd.append("--test")
+                else:
+                    cmd.append("--notice")
+                    body=json.dumps({"body":body,"resume":pending.get("resume")},ensure_ascii=False)
             result=subprocess.run(cmd,
-                env=runtime_env,input=pending["body"].encode(),stdout=subprocess.PIPE,
+                env=env,input=body.encode(),stdout=subprocess.PIPE,
                 stderr=subprocess.DEVNULL,user=user,group=user,extra_groups=[],timeout=40,cwd="/opt/hermes")
             reply=json.loads(result.stdout)
             ok=result.returncode==0 and reply.get("success") is True and not reply.get("skipped")
             inactive=reply.get("inactive") is True
+            if inactive and key=="weixin":resume=reply.get("resume")
         except Exception:
             pass
-    write("sent.json",{"nonce":pending["nonce"],"ok":ok,"inactive":inactive})
+    write("sent.json",{"nonce":pending["nonce"],"ok":ok,"inactive":inactive,"resume":resume})
+
+def offline_prices():
+    # Load once per image start, outside the supervisor process so the
+    # optional pricing import doesn't stay resident or block the gateway.
+    try:
+        child=subprocess.run([sys.executable,"-B","/bundle/meter.py"],cwd="/opt/hermes",
+                stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,
+                timeout=15,check=True,env=plan_env("UTC"),user=user,group=user,extra_groups=[])
+        rates=json.loads(child.stdout)
+    except (OSError,ValueError,subprocess.SubprocessError):
+        rates={}
+    write("unit-rates.json",rates)
 
 def supervise():
     global revision
@@ -290,6 +457,10 @@ def supervise():
     signal.signal(signal.SIGINT,stopped)
     os.umask(0o077)
     retry_at=0
+    threading.Thread(target=offline_prices,name="native-prices",daemon=True).start()
+    sample_at=0
+    stamp=None
+    read_at=0
     while not stopping:
         cfg=read("job.json",{})
         if cfg.get("rev")!=revision or (retry_at and time.monotonic()>=retry_at):
@@ -297,7 +468,10 @@ def supervise():
             halt()
             revision=cfg.get("rev")
             try:
-                if cfg.get("active"):
+                if cfg.get("active") and cfg.get("model") and not read("team.json"):
+                    status("等待协作服务",82)
+                    retry_at=time.monotonic()+2
+                elif cfg.get("active"):
                     apply(cfg)
                 else:
                     status("已停用",0)
@@ -313,7 +487,18 @@ def supervise():
             status("网关未能启动，请检查配置",0,failed=True)
             halt()
         if cfg.get("active"):model_requests()
+        plan_requests(cfg)
+        if time.monotonic()>=read_at:
+            import weixin_send
+            current=weixin_send.context_stamp(runtime_env) if proc and 'weixin' in cfg.get('channels',{}) else ''
+            if current!=stamp:
+                write('weixin-stamp.json',current or '')
+                stamp=current
+            read_at=time.monotonic()+2
         send_original(cfg)
+        if proc and time.monotonic()>=sample_at:
+            sample_at=time.monotonic()+15
+            sample_usage(cfg.get('zone'))
         time.sleep(.12 if cfg.get("active") and not proc else .4)
     halt()
 

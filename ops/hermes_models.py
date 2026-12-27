@@ -9,7 +9,8 @@ import tempfile
 
 def catalog():
     from hermes_cli.provider_catalog import provider_catalog
-    from hermes_cli.models_catalog_static import _PROVIDER_MODELS, OPENROUTER_MODELS
+    from hermes_cli.models import static_catalog
+    from hermes_cli.models_catalog_static import OPENROUTER_MODELS
     from hermes_cli.web_routers import oauth
     devices={p["id"] for p in oauth._build_oauth_catalog() if p.get("flow")=="device_code"}
     result={}
@@ -18,8 +19,8 @@ def catalog():
         mode="external"
         if p.slug in devices:mode="device"
         elif p.auth_type=="api_key" and p.api_key_env_vars:mode="key"
-        models=list(_PROVIDER_MODELS.get(p.slug,[]))
-        if p.slug=="openrouter":models=[m for m,_ in OPENROUTER_MODELS]
+        models=static_catalog(p.slug)
+        if p.slug=="openrouter" and not models:models=[m for m,_ in OPENROUTER_MODELS]
         result[p.slug]=dict(label=p.label,mode=mode,models=models,key_env=p.api_key_env_vars[0] if mode=="key" else "")
     return result
 
@@ -75,19 +76,18 @@ def reconcile_homes(request):
         if name+"_THREAD_ID" in saved:remove_env_value(name+"_THREAD_ID",only_if_stored=True)
     return inherited
 
-def device(p,send):
+async def device(p,send):
     from hermes_cli.web_routers import oauth
-    info=asyncio.run(oauth._start_device_code_flow(p))
+    info=await oauth._start_device_code_flow(p)
     url=info["verification_url"]
     if not url.startswith("https://"):raise ValueError()
     send(dict(state="pending",url=url,code=info["user_code"],expires=info["expires_in"]))
     until=time.monotonic()+min(int(info["expires_in"]),900)
     while time.monotonic()<until:
-        with oauth._oauth_sessions_lock:
-            status=oauth._oauth_sessions[info["session_id"]]["status"]
+        status=(await oauth.poll_oauth_session(p,info["session_id"]))["status"]
         if status!="pending":
             return {"state":"approved" if status=="approved" else "failed"}
-        time.sleep(1)
+        await asyncio.sleep(1)
     return {"state":"expired"}
 
 if __name__=="__main__":
@@ -107,5 +107,5 @@ if __name__=="__main__":
                     os.environ.update(HERMES_HOME=temp,HOME=temp)
                 send(verify(req["provider"],req["model"],req.get("key")))
         elif action=="homes":send(reconcile_homes(req["homes"]))
-        elif action=="device":send(device(req["provider"],send))
+        elif action=="device":send(asyncio.run(device(req["provider"],send)))
 
