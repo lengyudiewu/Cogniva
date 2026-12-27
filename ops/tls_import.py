@@ -149,7 +149,25 @@ def identical(stage, dest):
         identical(stage / name, dest / name) for name in expected)
 
 
-def inputs(host, ask):
+def caddy_folder(folder):
+    plain(folder)
+    return plain(folder / "caddy") if (folder / "caddy").is_dir() else folder
+
+
+def inputs(host, ask, directory=None):
+    if directory is not None:
+        # The web setup selects a DNS name only. Paths and key material stay local.
+        domain(host)
+        source = caddy_folder(directory)
+        if (source / "certificates" / ISSUER / host).is_dir():
+            return source, [host]
+        require((directory / "fullchain.pem").is_file() and (directory / "privkey.pem").is_file(),
+                "未找到该域名的 Caddy 备份或 fullchain.pem 和 privkey.pem。")
+        return None, [host]
+
+    # Compatibility with the interactive .10 installer.
+    if not is_ip(host):
+        domain(host)
     mode = ask("证书来源  1. Caddy /data 备份目录（推荐）  2. PEM 全链和私钥  [1] ") or "1"
     require(mode in ("1", "2"), "请选择 1 或 2。")
     source = None
@@ -158,8 +176,7 @@ def inputs(host, ask):
         hint = f" [{DEFAULT}]" if DEFAULT.is_dir() else ""
         value = ask(f"备份绝对路径（/data 或其中的 caddy 目录）{hint} ")
         require(value or hint, "请填写 Caddy 备份目录。")
-        folder = plain(Path(value) if value else DEFAULT)
-        source = plain(folder / "caddy" if (folder / "caddy").is_dir() else folder)
+        source = caddy_folder(Path(value) if value else DEFAULT)
         certs = source / "certificates" / ISSUER
         require(certs.is_dir(), "未找到匹配的 Caddy 证书目录。")
         if is_ip(host):
@@ -177,7 +194,7 @@ def inputs(host, ask):
     return source, hosts
 
 
-def material(source, name, ask, temp, optional):
+def material(source, name, ask, temp, optional, directory=None):
     uri = None
     if source:
         base = source / "certificates" / ISSUER / name
@@ -188,11 +205,15 @@ def material(source, name, ask, temp, optional):
         require(obj.get("sans") == [name], "Caddy 证书元数据与主机不匹配。")
         uri = (obj.get("issuer_data") or {}).get("account")
     else:
-        hint = "（无 IP 证书可留空）" if optional else ""
-        value = ask(f"{name} 的 PEM 全链文件绝对路径{hint} ")
-        require(value, "未提供证书文件。")
-        chain = read(Path(value))
-        key = read(Path(ask(name + " 的 PEM 私钥文件绝对路径 ")))
+        if directory is not None:
+            chain = read(directory / "fullchain.pem")
+            key = read(directory / "privkey.pem")
+        else:
+            hint = "（无 IP 证书可留空）" if optional else ""
+            value = ask(f"{name} 的 PEM 全链文件绝对路径{hint} ")
+            require(value, "未提供证书文件。")
+            chain = read(Path(value))
+            key = read(Path(ask(name + " 的 PEM 私钥文件绝对路径 ")))
         metadata = json.dumps({"sans": [name], "issuer_data": {}}).encode()
     key = private_key(key)
     crt = temp / (name + ".crt")
@@ -201,12 +222,10 @@ def material(source, name, ask, temp, optional):
     return chain, key, metadata, uri
 
 
-def restore(root, host, ask):
+def restore(root, host, ask=None, *, directory=None):
     existing = set(plain(root).iterdir())
     require(not existing or existing == {root / "caddy"}, "TLS 数据卷有其他内容，未覆盖。")
-    if not is_ip(host):
-        domain(host)
-    source, hosts = inputs(host, ask)
+    source, hosts = inputs(host, ask, directory)
     with tempfile.TemporaryDirectory(prefix=".tls-", dir=root) as temp:
         stage = Path(temp) / "caddy"
         accounts = set()
@@ -214,7 +233,7 @@ def restore(root, host, ask):
         for name in hosts:
             optional = name == host and len(hosts) == 2
             try:
-                chain, key, metadata, uri = material(source, name, ask, Path(temp), optional)
+                chain, key, metadata, uri = material(source, name, ask, Path(temp), optional, directory)
             except (Problem, FileNotFoundError, ValueError, AttributeError) as exc:
                 if not optional:
                     raise
@@ -243,9 +262,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--root", required=True, type=Path)
     parser.add_argument("--host", required=True)
+    parser.add_argument("--directory", type=Path, help="Local Caddy backup or PEM directory for one DNS name")
     args = parser.parse_args()
     os.umask(0o077)
     try:
+        if args.directory is not None:
+            restore(args.root, args.host.lower(), directory=args.directory)
+            return 0
         with open("/dev/tty", encoding="utf8") as reader, open("/dev/tty", "w", encoding="utf8") as writer:
             def ask(prompt):
                 print(prompt, end="", flush=True, file=writer)
@@ -257,7 +280,9 @@ def main():
         return 0
     except Problem as error:
         message = str(error)
-    except (KeyboardInterrupt, EOFError, getpass.GetPassWarning):
+    except getpass.GetPassWarning:
+        message = "检测到加密私钥，请在可安全输入口令的终端重试。"
+    except (KeyboardInterrupt, EOFError):
         message = "输入已取消。"
     except (OSError, subprocess.SubprocessError, ValueError, AttributeError, TypeError, RecursionError):
         message = "请检查终端、文件路径、权限、备份格式及 OpenSSL 是否可用。"

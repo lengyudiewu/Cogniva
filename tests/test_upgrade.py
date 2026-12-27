@@ -25,8 +25,8 @@ class Upgrade(unittest.TestCase):
         (self.src/self.plugin).write_text("{}")
         self.files={"app.py":upgrade.digest(self.dest/"app.py"),self.plugin:None}
 
-    def apply(self):
-        (self.src/"ops/previous.json").write_text(json.dumps({"v0.3.0-preview.7-r9":self.files}))
+    def apply(self,version="v0.3.0-preview.7-r9"):
+        (self.src/"ops/previous.json").write_text(json.dumps({version:self.files}))
         with redirect_stdout(io.StringIO()):
             upgrade.apply(self.src,self.dest)
 
@@ -54,3 +54,38 @@ class Upgrade(unittest.TestCase):
         (self.dest/".release").write_text("v0.3.0-preview.7 example.invalid\nother\n")
         with self.assertRaisesRegex(SystemExit,"Unsupported build"):self.apply()
         self.assertFalse((self.dest/self.plugin).exists())
+
+    def test_preview10_resume_pending_import(self):
+        version="v0.3.0-preview.10"
+        release=version+" example.invalid\n697c433a3581508df0ba3eca0216ad69b5090f1dfd01960a41b2b5e0e1661357\n"
+        (self.dest/".release").write_text(release)
+        pending=self.dest/".https-pending"
+        pending.write_bytes(b"import\n")
+        # Simulate one file already installed before the release marker changed.
+        (self.dest/self.plugin).parent.mkdir(parents=True)
+        (self.dest/self.plugin).write_text("{}")
+        self.apply(version)
+        backup=self.dest/".local/preview.10-original"
+        self.assertEqual((backup/".release").read_text(),release)
+        self.assertEqual((backup/"app.py").read_text(),"old")
+        self.assertEqual((self.dest/"app.py").read_text(),"new")
+        self.assertEqual((self.dest/".release").read_text(),"next build")
+        self.assertEqual((self.dest/".local/owner.txt").read_text(),"preserve")
+        self.assertEqual(pending.read_bytes(),b"import\n")
+
+    def test_preview10_requires_exact_build(self):
+        version="v0.3.0-preview.10"
+        for suffix in ("","other\n","0"*64+"\n"):
+            with self.subTest(suffix=suffix):
+                (self.dest/".release").write_text(version+" example.invalid\n"+suffix)
+                with self.assertRaisesRegex(SystemExit,"Unsupported build"):
+                    self.apply(version)
+                self.assertEqual((self.dest/"app.py").read_text(),"old")
+                self.assertFalse((self.dest/".local/preview.10-original").exists())
+
+    def test_pending_marker_is_not_a_program_file(self):
+        self.files[".https-pending"]=None
+        (self.src/".https-pending").write_text("choose")
+        with self.assertRaisesRegex(SystemExit,"Invalid release manifest"):
+            self.apply()
+        self.assertFalse((self.dest/".https-pending").exists())

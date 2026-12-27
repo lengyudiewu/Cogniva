@@ -59,6 +59,12 @@
         reverse_proxy web:8080
     }
 }
+# Return visitors to the configured site after the temporary HTTP wizard exits.
+http:// {
+    @ipv4 expression `{host}.matches('^[0-9.]+$')`
+    redir @ipv4 https://{$SITE_DOMAIN}{uri} 302
+    redir https://{host}{uri} 308
+}
 https://{$SITE_DOMAIN} {
     import {$SITE_TYPE:dns}
     import workspace

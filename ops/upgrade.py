@@ -11,7 +11,10 @@ def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
     release=(root/".release").read_text("ascii").splitlines()
     version=release[0].split()[0]
-    if version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6","v0.3.0-preview.7"):
+    if version=="v0.3.0-preview.10":
+        if release[1:]!=["697c433a3581508df0ba3eca0216ad69b5090f1dfd01960a41b2b5e0e1661357"]:
+            raise SystemExit("Unsupported build")
+    elif version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6","v0.3.0-preview.7"):
         raise SystemExit("Unsupported release")
     # R3 introduced a package checksum on the second line.
     if version=="v0.3.0-preview.7":
@@ -33,7 +36,7 @@ def apply(source,root):
     if version not in updates:raise SystemExit("No verified upgrade path from "+version)
     updates=updates[version]
     backup=root/".local"/(version.split("-",1)[1]+"-original")
-    if ".release" in updates:raise SystemExit("Invalid release manifest")
+    if ".release" in updates or ".https-pending" in updates:raise SystemExit("Invalid release manifest")
     for name,expected in [*updates.items(),(".release",digest(root/".release"))]:
         dest=root/name
         package=source/name

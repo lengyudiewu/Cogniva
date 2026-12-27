@@ -340,6 +340,16 @@ def prepare_services(images, fresh):
         if not fresh:
             dc("up","-d","assistant","web")
 
+def remember_instance():
+    if not instance.exists():
+        with instance.open("x",encoding="utf8") as f:
+            json.dump(dict(project=project,port=port,origin=origin),f)
+    elif (ROOT/".https-pending").is_file() and origin and saved.get("origin")!=origin:
+        # Resume an unfinished IP-based bootstrap without resetting the account.
+        updated=instance.with_suffix(".next")
+        updated.write_text(json.dumps(dict(saved,origin=origin)),encoding="utf8")
+        updated.replace(instance)
+
 def install():
     marker=ROOT/".local"/project/"installed"
     if marker.is_file():
@@ -364,9 +374,7 @@ def install():
         progress("Paperclip · 初始化 / Setup",97)
         dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
     marker.write_text("3\n",encoding="ascii")
-    if not instance.exists():
-        with instance.open("x",encoding="utf8") as f:
-            json.dump(dict(project=project,port=port,origin=origin),f)
+    remember_instance()
     if not origin:
         login_info()
 

@@ -16,7 +16,7 @@ WEB = {"studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/kn
 ENGINE = {"ops/engine.py","ops/plan_fire.py","ops/plan_native.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
 SHARED = {"ops/locker.py","ops/meter.py"}
 STATIC = {"desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}
-FIXED = ("compose.yaml","edge.yaml","Caddyfile","wheels.json","ops/bao.hcl","ops/site.mjs",
+FIXED = ("compose.yaml","edge.yaml","Caddyfile","wheels.json","ops/bao.hcl","ops/site.mjs","ops/https_setup.py",
          "ops/prepare.py","ops/prepare_safe.py","ops/tls_import.py","ops/vector_worker.py","ops/board.py","ops/team_setup.py","ops/knowledge_setup.py","ops/ingest.py","paperclip/package.json","paperclip/package-lock.json",
          "paperclip/Dockerfile")
 

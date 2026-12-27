@@ -6,7 +6,7 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 
 ## 从零安装 · Install
 
-建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间，允许公网访问 TCP 80 和 443。首次安装联网下载镜像、工具和索引模型，需要直达本机的公网 IPv4。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。无法识别时可手动输入公网 IPv4 或已解析的域名。安装前可查看 [install.sh](install.sh)。
+建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间，允许公网访问 TCP 80 和 443。首次安装联网下载镜像、工具和索引模型，需要直达本机的公网 IPv4。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。无法识别时可手动输入公网 IPv4。请提前准备一个解析到这台服务器的域名。安装前可查看 [install.sh](install.sh)。
 
 Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
 
@@ -16,29 +16,22 @@ curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh
 
 此命令用于新装和更新，默认安装最新发布的版本。
 
-### HTTPS
+### 在浏览器中设置 HTTPS
 
-新装时，基础服务就绪后选择 HTTPS 方式。升级已有实例沿用原证书。
+1. 保持安装终端打开，访问终端显示的 `http://服务器公网IP/`。临时页只用于设置域名和证书方式。请勿在此输入密码、令牌或私钥。
+2. 填写域名，例如 `desk.example.com`。将唯一的 DNS A 记录指向本机公网 IPv4，移除冲突地址和 AAAA 记录。选择**自动申请**或**导入已有证书**，提交到原终端。
+3. 只在终端显示的域名和方式与本人刚提交的内容一致时按回车。若内容不符，输入任意字符再回车拒绝。临时 HTTP 页关闭，安装器继续部署并启动 Caddy。新装只为域名启用 HTTPS，不申请 IP 证书。
+4. 等终端显示就绪，再打开 HTTPS 地址。临时密码仅在终端显示。首次登录改密后选择时区，域名已就绪。
 
-1. **自动申请**（默认）。首次安装通常选此项。Caddy 为公网 IP 申请短期证书并负责续签。
-2. **导入已有证书**。重装且地址未变时选此项。入口会等待导入，期间可把文件放到服务器上的私有目录。输入文件路径即可，请勿粘贴私钥正文。
+使用**导入已有证书**时，提交前通过 SSH 等受保护的通道将证书放在服务器仅管理员可读的 `/run/cogniva-tls`。可放原知衍 Caddy 数据目录下的 `caddy` 文件夹（保留原目录结构），也可放 `fullchain.pem` 和 `privkey.pem`。加密私钥的口令只在终端输入。服务器重启可能清空临时目录，请保留原备份。Caddy 按自身策略管理续签。
 
-导入支持以下来源。
+如果安装停在 preview.10 的证书来源提示，按 Ctrl+C 后重跑上方命令，保留已有服务和数据。已启用 HTTPS 的旧站按原地址和证书升级。
 
-- **Caddy 备份**。提供原知衍的 Caddy 数据目录（`/data` 或其下的 `caddy` 目录），保留原有文件层级。可用 `/run/cogniva-tls` 暂存，确保仅管理员可读。支持从默认 Let’s Encrypt 存储中恢复 IP 和域名。核对提示的域名，回车采用，输入 `-` 跳过。
-- **PEM 文件**。按提示分别输入服务器上证书全链和匹配私钥的绝对路径。全链从站点证书开始，后接中间证书。加密私钥的密码在终端输入，不回显。
+**Web setup.** Keep the terminal open. Visit the displayed HTTP address, enter a domain with a single A record pointing directly at the server, then choose automatic HTTPS or import. For import, stage the Caddy backup or `fullchain.pem` and `privkey.pem` privately in `/run/cogniva-tls`. Check the submitted domain and method in the original terminal before pressing Enter. Wait for the final HTTPS URL and sign in there. Never enter a password or key on the temporary HTTP page.
 
-导入会检查地址、有效期、信任链和密钥。只有域名证书可用时，输入 `APPLY-IP` 才允许为 IP 重新申请。中断后重跑原命令会继续导入。Caddy 启动后按自身策略管理续签。导入域名证书后仍需在工作台绑定域名。
+接入 Dots 或 Grok Bot 时，在目标账号完成原生授权，配对码只在本人的授权页面使用。Windows 客户端只连接你信任的工作台，接入后可访问本机项目并发起操作。请勿公开分享邀请、二维码、个人数据或密钥。
 
-On a fresh installation choose **1** to have Caddy obtain a certificate, or **2** to import an existing Cogniva Caddy data directory or PEM chain and key. Enter paths on the server, never paste private keys. Rerun the command to resume an interrupted import. Existing installations keep their certificates. Bind the domain in the workspace after signing in.
-
-安装完成时，登录地址、账号和随机临时密码只在终端显示，请勿分享截图。登录前可切换语言，首次登录必须改密。
-
-The terminal shows progress, then the HTTPS address and random temporary password. Keep these private. Select a language before signing in and change the temporary password before setup.
-
-在初始化时选择时区并按需绑定域名，也可以稍后在设置的服务器页绑定。将域名的 A 记录直接指向登录所用的公网 IPv4，确保没有错误的 AAAA 记录。通过验证后请在新地址重新登录。变更域名会短暂重启 Paperclip，已有成员可能需要重新授权。可以跳过暂时不用的功能。接入 Dots 或 Grok Bot 时，在目标账号完成原生授权，配对码只在本人的授权页面使用。Windows 客户端只连接你信任的工作台，接入后可访问本机项目并发起操作。请勿公开分享邀请、二维码、个人数据或密钥。
-
-Use the IP or enter a domain during setup or later in Settings → Server. Point the domain directly to the same public IPv4. Switching addresses requires signing in again and restarts Paperclip. Some integrations may require reauthorization.
+Switching addresses requires signing in again and restarts Paperclip. Some integrations may require reauthorization.
 
 ## 成员连接 · Member connections
 
@@ -77,7 +70,7 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 检测到 preview.2 至 preview.6 或 preview.7 的初版、R2、R3、R4、R5、R6、R7、R8、R9 时先询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / An installation from preview.2 through preview.7 R9 requires confirmation before the installer updates unmodified code and restarts services.
+- 已启用 HTTPS 的 preview.2 至 preview.7 R9 及 preview.10 实例会在升级前询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / Existing sites on preview.2 through preview.7 R9 or preview.10 require confirmation before the installer updates code and restarts services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`

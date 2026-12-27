@@ -79,6 +79,84 @@ class Import(unittest.TestCase):
         folder = self.root / "caddy/certificates" / tls.ISSUER / host
         return [folder / (host + suffix) for suffix in (".crt", ".key", ".json")]
 
+    def directory_cli(self, source, host=DNS, expected=0, encrypted=False):
+        argv = ["tls_import.py", "--directory", str(source), "--host", host, "--root", str(self.root)]
+        original = builtins.open
+
+        def no_terminal(path, *args, **kwargs):
+            self.assertNotEqual(path, "/dev/tty")
+            return original(path, *args, **kwargs)
+
+        output = io.StringIO()
+        with patch.object(sys, "argv", argv), patch.object(sys, "stdin", None), \
+             patch.object(sys, "stdout", output), patch.object(sys, "stderr", output), \
+             patch("builtins.open", no_terminal), patch.object(tls.getpass, "getpass", return_value=self.password) as prompt:
+            self.assertEqual(tls.main(), expected)
+            self.assertEqual(prompt.call_count, int(encrypted))
+        if expected == 0:
+            self.assertEqual(output.getvalue(), "")
+        self.assertNotIn(self.password, output.getvalue())
+        self.assertNotIn("PRIVATE KEY", output.getvalue())
+        self.assertNotIn(str(source), output.getvalue())
+
+    def test_directory_pem_without_tty(self):
+        source = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.work)))
+        shutil.copyfile(self.work / "dns.pem", source / "fullchain.pem")
+        self.directory_cli(source, expected=1)
+        shutil.copyfile(self.work / "ip.key", source / "privkey.pem")
+        self.directory_cli(source, expected=1)
+        shutil.copyfile(self.work / "dns.key", source / "privkey.pem")
+        for wrong in (IP, "another.example", "../escape", ""):
+            self.directory_cli(source, wrong, expected=1)
+        self.assertFalse(any(self.root.iterdir()))
+        self.directory_cli(source, DNS.upper())
+        crt, key, meta = self.triple(DNS)
+        self.assertEqual(crt.read_bytes(), (source / "fullchain.pem").read_bytes())
+        self.assertEqual(json.loads(meta.read_bytes())["sans"], [DNS])
+        stamp = key.stat().st_mtime_ns
+        self.directory_cli(source)
+        self.assertEqual(key.stat().st_mtime_ns, stamp)
+        meta.write_bytes(b"{}")
+        self.directory_cli(source, expected=1)
+        self.assertEqual(meta.read_bytes(), b"{}")
+
+    def test_directory_encrypted_key(self):
+        source = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.work)))
+        shutil.copyfile(self.work / "dns.pem", source / "fullchain.pem")
+        shutil.copyfile(self.work / "locked.key", source / "privkey.pem")
+        with patch.object(tls.getpass, "getpass", side_effect=tls.getpass.GetPassWarning), \
+                self.assertRaises(tls.getpass.GetPassWarning):
+            tls.restore(self.root, DNS, directory=source)
+        self.assertFalse(any(self.root.iterdir()))
+        self.directory_cli(source, encrypted=True)
+        self.assertNotIn(b"ENCRYPTED", self.triple(DNS)[1].read_bytes())
+
+    def test_directory_from_dual_site_10(self):
+        self.call(*self.pem())
+        users = Path("caddy/acme") / tls.ISSUER / "users"
+        for num, host, account in [(1, IP, "old"), (2, DNS, "default")]:
+            uri = f"https://acme-v02.api.letsencrypt.org/acme/acct/{num}"
+            self.triple(host)[2].write_text(json.dumps(dict(sans=[host], issuer_data=dict(account=uri))))
+            folder = self.root / users / account
+            folder.mkdir(parents=True)
+            (folder / (account + ".json")).write_text(json.dumps(dict(status="valid", location=uri)))
+            shutil.copyfile(self.work / "ip.key", folder / (account + ".key"))
+        self.triple(IP)[1].write_bytes(b"not a key")
+        source = self.root
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory(dir=self.work)))
+        self.directory_cli(source)
+        self.directory_cli(source / "caddy")
+        self.assertEqual([p.name for p in (self.root / users).iterdir()], ["default"])
+        self.assertEqual([p.name for p in (self.root / "caddy/certificates" / tls.ISSUER).iterdir()], [DNS])
+        self.assertTrue((self.root / users / "default/default.key").is_file())
+        self.assertEqual(self.triple(DNS)[2].read_bytes(), (source / self.triple(DNS)[2].relative_to(self.root)).read_bytes())
+        self.directory_cli(source, "another.example", expected=1)
+        # An explicitly matching native record must validate, even with a PEM pair alongside it.
+        shutil.copyfile(self.work / "dns.pem", source / "fullchain.pem")
+        shutil.copyfile(self.work / "dns.key", source / "privkey.pem")
+        (source / self.triple(DNS)[2].relative_to(self.root)).write_text(json.dumps(dict(sans=[IP])))
+        self.directory_cli(source, expected=1)
+
     def test_pem_retry_and_no_overwrite(self):
         self.assertEqual(self.call(*self.pem()), 2)
         for host in (IP, DNS):

@@ -23,8 +23,9 @@ def valid(name):
 def active():
     if not ENABLED:return ""
     try:name=(ROOT/"domain").read_text("ascii").strip()
-    except FileNotFoundError:return ""
-    return name if valid(name) else ""
+    except FileNotFoundError:name=""
+    if valid(name):return name
+    return BASE if valid(BASE) else ""
 
 def status():
     return {"address":BASE,"domain":active()} if ENABLED else None

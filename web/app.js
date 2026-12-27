@@ -237,11 +237,12 @@ function clock(){
  }catch{$('#clock').textContent=zoneLabel(zone)}
 }
 setInterval(clock,1000)
+const ipSite=s=>/^[.0-9]+$/.test(s.address)
 function domainFields(){
  const s=state.site
  return `<label for="domain">${msg('ui.site_domain')}</label>
  <input id="domain" name="domain" autocomplete="off" autocapitalize="none" inputmode="url" maxlength="253" placeholder="cogniva.example.org" value="${esc(s.domain)}">
- <small class="siteHint">${msg(/^[.0-9]+$/.test(s.address)?'ui.site_hint':'ui.site_existing',{address:esc(s.address)})}</small>
+ <small class="siteHint">${ipSite(s)?msg('ui.site_hint',{address:esc(s.address)}):msg('ui.site_existing',{address:esc(s.domain||s.address)})}</small>
  <div role="status" id="siteStatus" hidden></div>`
 }
 function siteButton(){
@@ -286,8 +287,11 @@ async function bindSite(form){
  finally{if(picker)picker.disabled=false;input.disabled=false;if(setup&&$('#zone'))$('#zone').disabled=false}
 }
 function choose(){
- if(state.site&&!state.zone)return siteSetup()
- frame(`<p class="lead">${state.site?msg('ui.site_choose_assistant'):msg('ui.choose_your_time_zone_and_whether_to')}</p>${state.site?'':zonePicker()}
+ const site=state.site
+ if(site&&!state.zone&&!site.domain&&ipSite(site))return siteSetup()
+ const pickZone=!site||!state.zone
+ frame(`${site?.domain?'<p class="muted">'+esc(location.origin)+'</p>':''}
+ <p class="lead">${msg(pickZone?'ui.choose_your_time_zone_and_whether_to':'ui.site_choose_assistant')}</p>${pickZone?zonePicker():''}
  <h3>${msg('ui.server_assistant')}</h3>${assistantCard()}
  ${vectorRow()}
  <div class="row actions"><button class="link" data-x="skip">${msg('ui.skip_for_now')}</button><button data-x="install" class="primary">${msg('ui.enable_hermes')} ${icon('arrow',16)}</button></div>`,msg('ui.set_up_your_workspace'),1)
