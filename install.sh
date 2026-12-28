@@ -73,10 +73,11 @@ begin() {
             boot_tty=0
             if [[ -t 1 && ${TERM:-} != dumb ]]; then
                 boot_tty=1
-                local dims
-                dims=$(stty size < /dev/tty 2>/dev/null || :)
-                if [[ $dims =~ ^[0-9]+[[:space:]]+([0-9]+)$ ]] && ((BASH_REMATCH[1]>24)); then
-                    boot_width=$((BASH_REMATCH[1]-1))
+                # With piped stdin, sudo-rs can stop stty before the first progress line.
+                local cols
+                cols=$(tput cols <&2 2>/dev/null || :)
+                if [[ $cols =~ ^[0-9]+$ ]] && ((cols>24)); then
+                    boot_width=$((cols-1))
                 fi
                 printf '\033[?25l'
             fi
@@ -519,4 +520,5 @@ with open(sys.argv[1]) as f: print(json.load(f)["step"])' "$work/progress" 2>/de
     done
     exit 1
 }
-main "$@"
+# Wait for the closing brace before starting a piped installation.
+{ main "$@"; }

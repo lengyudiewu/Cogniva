@@ -107,6 +107,28 @@ lang=en watcher= failed=1
         Path(tmp,"fixture.sh").write_text(code,encoding="utf8",newline="\n")
         return subprocess.run([shutil.which("bash"),"fixture.sh"],cwd=tmp,capture_output=True,encoding="utf8",timeout=12)
 
+    @unittest.skipUnless(os.name == "posix", "Needs a pseudo-terminal")
+    def test_piped_bootstrap_sizes_from_the_terminal(self):
+        import pty
+        # A piped sudo session has a terminal for output but not for script input.
+        master, slave = pty.openpty()
+        try:
+            for tput, expected in (("[[ -t 0 ]] && echo 42", "41"), ("return 1", "79")):
+                code = self.helpers + """
+lang=en log= TERM=xterm
+tput() { %s; }
+begin 1 check Check hint Hint
+echo "$boot_width" >&3
+""" % tput
+                result = subprocess.run(["bash", "-c", "exec 3>&1 1>&2; source /dev/stdin"],
+                                        input=code, stdout=subprocess.PIPE, stderr=slave,
+                                        text=True, timeout=5)
+                self.assertEqual(result.returncode, 0)
+                self.assertEqual(result.stdout.strip(), expected)
+        finally:
+            os.close(slave)
+            os.close(master)
+
     def test_free_saved_ports_do_not_prompt(self):
         with tempfile.TemporaryDirectory() as tmp:
             local=Path(tmp)/".local"
