@@ -11,12 +11,12 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 Use Ubuntu 24.04 x86-64 with 30 GB free. The installer detects the public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Enter alternative ports if prompted and allow the chosen ports through your firewall. Review the script before running it as root.
 
 ```bash
-(echo '正在下载知衍安装程序…'; f=$(mktemp) || exit; trap 'rm -f "$f"' EXIT; curl -q -fL# --connect-timeout 8 -m 30 --retry 2 --retry-all-errors -o "$f" https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh || { echo '下载失败，请稍后重试。'; exit 1; }; sudo bash < "$f")
+(s=$(curl -fL# -m30 --retry 2 https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh) && sudo bash <<<"$s")
 ```
 
-新装和更新均使用这条命令。回车后会先显示下载提示，再进入安装步骤。下载失败会自动重试两次，仍失败时请检查服务器能否访问 GitHub，再运行同一条命令。
+在 Ubuntu 的 Bash 终端运行。下载时显示进度，超时等临时故障最多重试两次。下载成功后开始安装或更新。
 
-Use the same command to install or update. Download progress appears before setup starts. If both retries fail, check GitHub connectivity from the server and run the command again.
+Run in Bash on Ubuntu. The download shows progress and retries transient failures up to twice. Installation or update starts after a successful download.
 
 ### 进入工作台 · First sign-in
 
