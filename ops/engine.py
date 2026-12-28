@@ -222,10 +222,13 @@ def configure_profiles(options,cfg,env,secret):
         key=review["key_env"]
         work_env.append(key+"="+json.dumps(env[key]))
     store(".env","\n".join(work_env)+"\n",folder)
-    for target in (profile,options):
-        # Retain the selected review route. Curator uses native inactivity
-        # transitions and its reversible ledger, without a consolidation model.
-        target.setdefault("auxiliary",{}).setdefault("background_review",{}).setdefault("enabled",True)
+    # Both switches were already on for owner profiles in Hermes 1.1.
+    # Keep the selected auxiliary route intact when pausing automatic review.
+    settings=cfg.get("assistantOptions",{})
+    for identity,target in (("workbench",profile),("personal",options)):
+        target["compression"]={"enabled":settings.get("compression","both") in ("both",identity)}
+        task=target.setdefault("auxiliary",{}).setdefault("background_review",{})
+        task["enabled"]=settings.get("review","both") in ("both",identity)
         target["skills"]={"ledger":True}
         target["curator"]={"enabled":True,"consolidate":False,"prune_builtins":False}
     native_memory(profile,folder,"workbench",cfg,secret)
@@ -263,6 +266,19 @@ def configure_profiles(options,cfg,env,secret):
     store("config.yaml",json.dumps(shared),team)
     store(".env","\n".join(lines)+"\n",team)
     store("SOUL.md","Respond only to this delegated task. Use the finish tool with the issue UUID, Run ID and final answer to close it. Never disclose credentials.\n",team)
+
+def read_owner_options():
+    # Read back the actual generated files before launching this revision.
+    # Return only scopes, never model routes, environment data or credentials.
+    scopes={}
+    for name,folder in (("personal",home),("workbench",home/"profiles"/"workbench")):
+        data=json.loads((folder/"config.yaml").read_text(encoding="utf8"))
+        flags={"compression":data["compression"]["enabled"],
+               "review":data["auxiliary"]["background_review"]["enabled"]}
+        for key,enabled in flags.items():
+            if type(enabled) is not bool:raise ValueError("invalid assistant setting")
+            scopes.setdefault(key,[]).extend([name] if enabled else [])
+    return {k:"both" if len(v)==2 else v[0] if v else "off" for k,v in scopes.items()}
 
 def apply(cfg):
     global proc,runtime_env,catalog,model_env
@@ -338,6 +354,9 @@ def apply(cfg):
     home_channels(options,cfg,env)
     configure_profiles(options,cfg,env,secret)
     store("config.yaml",json.dumps(options,ensure_ascii=False))
+    written=read_owner_options()
+    if written!=cfg.get("assistantOptions",{"compression":"both","review":"both"}):
+        raise ValueError("assistant settings mismatch")
     previous=read('plan-zone.json')
     if previous and previous!=env['TZ']:
         reply=native_plan({'op':'zone'},env['TZ'])
@@ -345,7 +364,7 @@ def apply(cfg):
     if previous!=env['TZ']:write('plan-zone.json',env['TZ'])
     runtime_env=env
     proc=child([cli,"gateway","run","--replace"],env)
-    status("等待网关就绪",96,installed=True,homes=cfg.get("homes",{}))
+    status("等待网关就绪",96,installed=True,homes=cfg.get("homes",{}),assistantOptions=written)
 
 plan_worker=None
 

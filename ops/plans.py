@@ -39,7 +39,7 @@ def schema(db):
     db.execute("CREATE INDEX IF NOT EXISTS occur_state ON occurrences(state,created)")
     db.execute("CREATE INDEX IF NOT EXISTS occur_issue ON occurrences(issue) WHERE document IS NOT NULL")
 
-def publication(db,*,issue=None,document=None):
+def publication_record(db,*,issue=None,document=None):
     # The local completion receipt, never an editable title, tag or markdown
     # link, establishes which private publication belongs to this issue.
     if issue:
@@ -51,8 +51,11 @@ def publication(db,*,issue=None,document=None):
                         AND document=?""",(uid,document)).fetchone()
     else:return None
     if row and row["document"]==viking.LIBRARY+"/edition-"+row["id"]+".md":
-        return row["document"] if issue else row["issue"]
-    return None
+        return row
+
+def publication(db,*,issue=None,document=None):
+    row=publication_record(db,issue=issue,document=document)
+    if row:return row["document"] if issue else row["issue"]
 
 def control(op,**fields):
     # Exactly one editor. The runner has access only to the native cron API.
@@ -471,6 +474,34 @@ def launch(connect):
             wake.wait(8 if kind=="agent" else 60)
     for kind,wake in WORK.items():
         threading.Thread(target=watch,args=(kind,wake),name="occurrence-"+kind,daemon=True).start()
+
+def editions(db,day,tz,job="",document=None):
+    """Read occurrence evidence. A later plan edit cannot change a recorded edition day."""
+    sql="""SELECT o.id,o.job,o.instant,o.issue,o.state,o.document,o.detail,o.notices,o.edition_day,
+                  coalesce(o.route,p.route) AS route,o.route IS NULL AS inferred
+           FROM occurrences o LEFT JOIN plan_routes p ON p.job=o.job WHERE o.kind='agent' """
+    if document:
+        # Keep an explicitly selected report distinct from today's newest namesake.
+        receipt=publication_record(db,document=document)
+        ensure(receipt and receipt["issue"],"api.invalid")
+        rows=db.execute(sql+"AND o.document=? AND o.state='done' AND o.id=?",(document,receipt["id"]))
+    else:
+        sql+="""AND (o.edition_day=? OR
+                    (o.edition_day IS NULL AND date(o.instant) BETWEEN date(?,'-1 day') AND date(?,'+1 day')))
+                 AND (?='' OR o.job=?) ORDER BY o.created DESC,o.rowid DESC"""
+        rows=db.execute(sql,(day.isoformat(),)*3+(job,job))
+    for row in rows:
+        run=dict(row)
+        route=run.pop("route")
+        inferred=run.pop("inferred")
+        if run["edition_day"] is None:
+            local=dt.datetime.fromtimestamp(portal.decode(run["instant"]),tz).date()
+            if not document and local!=day:continue
+            if not run["document"] and not json.loads(route or "{}").get("edition"):continue
+            run.update(legacy=True,edition_day=local.isoformat())
+            if inferred and not run["document"]:run["editionUnconfirmed"]=True
+        yield run
+
 
 def receipt_rows(db,d):
     size,offset=knowledge.page_args(d)

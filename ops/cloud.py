@@ -302,7 +302,7 @@ def handle(db,op,data):
         if not _grok_change.acquire(blocking=False):raise Problem("api.connection_changed")
         try:return _handle(db,op,data)
         finally:_grok_change.release()
-    if data.get("provider")=="dot" and op in ("invite","disconnect","install-dot"):
+    if data.get("provider")=="dot" and op in ("invite","disconnect","install-dot","event-test"):
         with _dot_change:return _handle(db,op,data)
     return _handle(db,op,data)
 
@@ -321,6 +321,8 @@ def _handle(db,op,data):
     if op in ("list","read","send"):return direct_tasks(db,op,data)
     if not allowed() and op=="state":return {"phase":"local"}
     previous=member(db,key,data.get("bot"))
+    if key=="dot" and data.get("bot") and (not previous or data["bot"]!=previous[0]):
+        raise Problem("api.connection_changed")
     if not previous and op=="state":return {"phase":"new"}
     if not previous and op!="invite":raise Problem("api.member_type")
     receipt=dot_receipt(db) if key=="dot" else None
@@ -348,14 +350,18 @@ def _handle(db,op,data):
             old=prior["binding"]
         if data.get("binding") and (not isinstance(old,dict) or data["binding"]!=old.get("id")):
             raise Problem("api.connection_changed")
-        if old and old.get("connected"):
+        # The UI observed no binding. A concurrent invitation must be resumed,
+        # never rotated by an earlier click or a lost response.
+        if old and (old.get("connected") or data.get("binding")=="" and old.get("status")=="pairing"):
             return handle(db,"state",data)
         current=call(settings)
         if not all(current.get(k) for k in flags):call(settings,flags,"PATCH")
         invitation=call(url)
         first=key=="dot" and not previous and invitation is None and bool(read("team.json",{}).get("profiles",{}).get("dot"))
         invitation=invitation or {}
-        if old is not None and not invitation.get("agent"):raise Problem("api.connection_changed")
+        # An existing identity is a continuation, even before its first binding.
+        # Reject a missing native invitation before a create could orphan another bot.
+        if previous and not adding and not invitation.get("agent"):raise Problem("api.connection_changed")
         if not invitation.get("agent"):invitation=call(url,dict(name=name,botName=name) if key=="grok" else {})
         agent=invitation["agent"]
         if old is None and invitation.get("binding") is not None:raise Problem("api.connection_changed")
@@ -467,7 +473,10 @@ def _handle(db,op,data):
         dot_install(db,call,prefix,path,receipt,data)
         return handle(db,"state",data)
     if op=="event-test" and key=="dot":
-        if not (b.get("connected") and b.get("subscriptionVerified")):raise Problem("api.dot_offline")
+        if not b.get("id") or data.get("bot")!=previous[0] or data.get("binding")!=b["id"]:
+            raise Problem("api.connection_changed")
+        if not (b.get("connected") and b.get("subscriptionVerified")) or b.get("subscriptionExpired"):
+            raise Problem("api.dot_offline")
         if not b.get("hasPendingChallenge") and not b.get("wakeVerified"):
             call(path+"/event-test",dict(bindingId=b["id"]))
         return handle(db,"state",data)

@@ -1,6 +1,8 @@
 """Offline loopback smoke test. Requires the local Hermes MCP client and its dependencies."""
 import asyncio
 import io
+import hashlib
+import uuid
 import json
 import runpy
 import os
@@ -13,7 +15,7 @@ from wsgiref.simple_server import make_server, WSGIRequestHandler
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT),str(ROOT/"ops")]
-import app, delivery, engine, locker, plans, studio, viking
+import app, cloud, delivery, engine, knowledge, locker, plans, portal, studio, viking
 
 
 class Quiet(WSGIRequestHandler):
@@ -62,13 +64,18 @@ async def check(home):
         studio.save(db,cfg)
         plans.schema(db)
         delivery.schema(db)
+        cloud.delivery_schema(db)
+        db.execute("CREATE TABLE external_members(kind TEXT,agent TEXT,name TEXT)")
+        agents=[str(uuid.uuid4()) for _ in range(2)]
+        for agent in agents:db.execute("INSERT INTO external_members VALUES(?,?,'Twin')",("grok:"+agent,agent))
+        issue=str(uuid.uuid4())
         key="7"*32
         uri=viking.LIBRARY+"/edition-"+key+".md"
         with patch("portal.identities",return_value=({},None)):
             plans.enqueue(db,key,"Lab",dict(kind="agent",agent="fixture",edition=True))
         token=delivery.enqueue(db,"sample","weixin:fixture","fixture")
         db.execute("UPDATE forwards SET state='sent',text=NULL")
-        db.execute("UPDATE occurrences SET state='done',document=?,notices=?,issue='lab',route=NULL",(uri,token))
+        db.execute("UPDATE occurrences SET state='done',document=?,notices=?,issue=?,route=NULL",(uri,token,issue))
     def internal(env,start):
         env["HTTP_HOST"]="web:8080"
         return app.app(env,start)
@@ -87,7 +94,8 @@ async def check(home):
                 tools=await task.session.list_tools()
                 assert [t.name for t in tools.tools]==["workspace_status"]
                 name=mcp_prefixed_tool_name("workspace",tools.tools[0].name)
-                messages=[dict(role="user",content="WORKSPACE-REPORT-73")]
+                seed=uuid.uuid4().hex
+                messages=[dict(role="user",content="WORKSPACE-REPORT-73 CV12-HISTORY-"+seed)]
                 request=model(messages,name)
                 fn=request["tool_calls"][0]["function"]
                 assert fn["name"]==name
@@ -98,7 +106,33 @@ async def check(home):
                 report=json.loads(response.content[0].text)
                 assert report["zone"]=="Asia/Shanghai" and report["today"][0]["delivery"]["state"]=="sent"
                 messages.extend([request,dict(role="tool",content=response.content[0].text)])
-                assert "[[cogniva:report:"+uri+"]]" in model(messages,name)["content"]
+                messages.append(model(messages,name))
+                assert "[[cogniva:report:"+uri+"]]" in messages[-1]["content"]
+                current=dict(type="task",id=issue)
+                prior=dict(type="report",id=uri)
+                feedback=dict(prior,state="opened")
+                page=json.dumps(dict(actions=dict(task="Task",report="Reports"),object=current,
+                                     previous=prior,feedback=feedback))
+                messages.append(dict(role="user",content=studio.question_with_page("CV12-CONTEXT-73",page)))
+                proof="context-"+hashlib.sha256(json.dumps([seed,current,prior,feedback],sort_keys=True).encode()).hexdigest()
+                assert model(messages,name)["content"]==proof and model(messages[-1:],name)["content"]!=proof
+                async def read(topic,uid):
+                    result=await task.session.call_tool("workspace_status",dict(topic=topic,id=uid))
+                    assert not result.is_error
+                    return json.loads(result.content[0].text)
+                with patch.object(cloud,"handle",return_value=dict(phase="pairing",binding="sensitive")):
+                    team=await read("team","grok")
+                    assert [p["connectionTarget"] for p in team["members"]]==["grok:"+k for k in agents]
+                    assert "sensitive" not in json.dumps(team)
+                with patch.object(knowledge,"read",return_value=False):
+                    routes=(await read("model","extract"))["routes"]
+                    assert routes[0]["model"]=="fixture" and routes[1]["mode"]=="off"
+                with patch.object(portal,"identities",return_value=({},{"company":"fixture"})), \
+                     patch.object(portal,"details",return_value=dict(id=issue,status="done",messages=[])), \
+                     patch.object(viking,"Client") as client:
+                    client.return_value.return_value=dict(uri=uri)
+                    assert (await read("task",issue))["target"]==dict(action="report",id=uri)
+                print("PASS all four status topics over Hermes MCP and context proof fixture with negative control")
                 bad=await task.session.call_tool("workspace_status",{"topic":"report","action":"trigger"})
                 assert bad.is_error
                 print("PASS Hermes MCP discovery, report, write rejection and profile isolation")

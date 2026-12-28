@@ -59,6 +59,12 @@ Paperclip manages tool access, issues, comments and runs. The private Hermes gat
 
 The personal assistant handles messaging channels. The floating assistant uses a separate Hermes profile. They share configured model resources. Set independent defaults or change models in a conversation. Reasoning and speed controls depend on the selected model.
 
+在任务详情里点工作台助手，问“带我看看它的结果”，就能查看这条任务的成果。还可以问“知识提炼现在跟着哪个模型？”或“今天怎么没收到日报？”。助手会根据当前配置和执行记录回答。需要自己确认的操作仍由你完成。
+
+在「设置 → 个人与助手 → 服务器助手 → 对话压缩与后台复盘」中，可以分别指定哪些助手自动压缩长对话、哪些助手在回复后复盘。保存后会重新连接 Hermes。复盘由 Hermes 根据会话条件触发，可能产生模型费用。知识库的自动学习开关单独管理。
+
+Ask the workbench assistant about a task from its detail view, or ask which model is used for extraction and why a daily report is missing. Settings lets you adjust long-conversation compression and background review for each assistant. Saving reconnects Hermes. Reviews can incur model charges. Automatic learning is managed separately in the knowledge library.
+
 在首次设置或工作台的模型设置中选择主模型。工作台助手和知识提炼可跟随兼容的主模型，也可单独指定。更改主模型时，单独指定的选项保持不变。按服务商要求使用 API 密钥或账号授权。验证新模型会发出测试请求。跳过助手也可选择本地或外部知识检索模型。
 
 新绑定的微信、飞书和 Telegram 默认使用本人私聊作为该平台的 Hermes 主会话，接收定时结果和跨平台消息。已有绑定升级后可在「管理通道」中核对开关。「知衍主动通知」另行选择。微信试发前请先从手机向助手发一条消息。

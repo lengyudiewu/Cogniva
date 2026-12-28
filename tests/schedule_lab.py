@@ -166,11 +166,20 @@ def run():
     print("PASS owner schedule to Paperclip, original brief to test inbox and full article to OpenViking")
     until(lambda:wait_for(job=uid).get("delivery")=="sent")
     chat=send("studio/chat-new",persona="workbench")
-    result=send("studio/chat-say",id=chat["id"],persona="workbench",value="WORKSPACE-REPORT-73",
+    seed=uuid.uuid4().hex
+    result=send("studio/chat-say",id=chat["id"],persona="workbench",value="WORKSPACE-REPORT-73 CV12-HISTORY-"+seed,
                 page=json.dumps(dict(view="home",actions=dict(report="Reports"))))
     assert "[[cogniva:report:"+record["document"]+"]]" in result["answer"]
     assert send("plans/receipts",kind="agent")["total"]==1 and fake("wx-history")["sent"].count(expected)==1
     print("PASS workbench chat -> Hermes MCP -> matching report link, no duplicate issue or push")
+    current=dict(type="task",id=record["issue"])
+    prior=dict(type="report",id=record["document"])
+    feedback=dict(prior,state="opened")
+    second=send("studio/chat-say",id=chat["id"],persona="workbench",value="CV12-CONTEXT-73",
+                page=json.dumps(dict(view="home",actions=dict(report="Reports",task="Task"),
+                                     object=current,previous=prior,feedback=feedback)))
+    assert "context-"+hashlib.sha256(json.dumps([seed,current,prior,feedback],sort_keys=True).encode()).hexdigest() in second["answer"]
+    print("PASS Hermes retained prior-turn nonce and received distinct object, previous and UI feedback")
     fake("wx-expire")
     with app.connect() as db:
         sample=["青岚第一份"]

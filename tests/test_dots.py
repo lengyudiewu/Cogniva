@@ -93,9 +93,23 @@ class Dots(unittest.TestCase):
         self.assertTrue(self.handle("disconnect",bot=agent,binding=binding)["ok"])
         self.assertEqual(self.handle("state")["phase"],"new")
         self.assertEqual(self.db.execute("SELECT agent FROM external_members").fetchone()[0],agent)
+    def test_stale_form_reuses_outstanding_guide(self):
+        self.pc.phase="pairing"
+        self.pc.posts.clear()
+        self.assertTrue(self.handle("invite",binding="")["hasGuide"])
+        with self.assertRaises(cloud.Problem):self.handle("guide",bot="other")
+        self.assertEqual(self.pc.posts,[])
+
+    def test_stale_subscription_cannot_test_another_binding(self):
+        self.pc.phase="subscribe"
+        self.pc.posts.clear()
+        for args in ({},{"bot":"other","binding":binding},{"bot":agent,"binding":"old"}):
+            with self.assertRaises(cloud.Problem):self.handle("event-test",**args)
+        self.assertEqual(self.pc.posts,[])
+
     def test_subscription(self):
         self.pc.phase="subscribe"
-        self.assertEqual(self.handle("event-test")["phase"],"checking")
+        self.assertEqual(self.handle("event-test",bot=agent,binding=binding)["phase"],"checking")
         with self.assertRaises(cloud.Problem):self.handle("send",prompt="test")
         self.pc.phase="expired"
         self.assertEqual(self.handle("invite")["phase"],"expired")

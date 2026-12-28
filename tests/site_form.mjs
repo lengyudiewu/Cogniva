@@ -10,7 +10,7 @@ const root={addEventListener:(type,fn)=>events[type]=fn}
 const state={site:{address:'1.1.1.1',domain:''}}
 let continued=false
 const ctx=vm.createContext({
- root,state,btoa,$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
+ root,state,btoa,locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
  choose:()=>continued=true,
  api:async(name,payload)=>{
   requests.push({name,payload})
@@ -89,3 +89,80 @@ await pending
 assert.equal(downloads,0)
 assert.ok(!picker.disabled&&!password.disabled)
 console.log('PASS keep restoration, explicit automatic selection and stale export suppression')
+
+// Domain commit succeeded, then the timezone write failed. Do not re-import or
+// request a new certificate when retrying, even after reopening setup.
+const changes=[]
+state.site={address:'1.1.1.1',domain:''}
+state.zone=null
+controls['#domain'].value='desk.example'
+controls['#certMode'].value='import'
+controls['#certPassword'].value='fixture'
+let interrupted=true
+ctx.siteSetup=()=>{
+ assert.match(ctx.domainFields(),/value="keep"/)
+ controls['#certMode'].value='keep'
+ controls['#zone'].value='Europe/London'
+}
+ctx.clock=()=>{}
+ctx.api=async (name,data)=>{
+ changes.push(name)
+ if(name==='site')return {address:'1.1.1.1',domain:data.domain,certificate:{manual:true}}
+ if(interrupted){interrupted=false;throw Error('interrupted')}
+ return {}
+}
+await ctx.bindSite(form)
+assert.equal(state.zone,null)
+assert.equal(controls['#zone'].value,'UTC')
+assert.equal(controls['#certMode'].value,'keep')
+assert.equal(state.site.domain,'desk.example')
+await ctx.bindSite(form)
+assert.deepEqual(changes,['site','zone','zone'])
+controls['#certMode'].value='keep'
+await ctx.bindSite(form)
+assert.deepEqual(changes,['site','zone','zone','zone'])
+console.log('PASS post-commit timezone retry and resume without a duplicate certificate operation')
+
+ctx.location={hostname:'1.1.1.1',origin:'https://1.1.1.1'}
+assert.match(ctx.sitePanel(),/href="https:\/\/desk\.example" target="_blank" rel="noopener noreferrer"/)
+ctx.location={hostname:'desk.example',origin:'https://desk.example'}
+assert.match(ctx.sitePanel(),/href="https:\/\/1\.1\.1\.1"/)
+state.site.domain=''
+ctx.location={hostname:'1.1.1.1',origin:'https://1.1.1.1'}
+assert.doesNotMatch(ctx.sitePanel(),/href=|certExport/)
+console.log('PASS alternate domain and IP links, no IP certificate export')
+
+// Real locale bootstrap on an English browser, with independent per-origin storage.
+const localeSource=readFileSync(new URL('../web/locale.js',import.meta.url),'utf8')
+function opened(href,previous=null){
+ const location=new URL(href),values=new Map(previous?[['cogniva.language',previous]]:[])
+ const document={documentElement:{},addEventListener(){}}
+ const history={replaceState(_,title,value){location.href=new URL(value,location).href}}
+ vm.runInNewContext(localeSource,{location,history,languagePacks:{'zh-CN':{},en:{}},navigator:{languages:['en-US']},document,
+  localStorage:{getItem:k=>values.get(k),setItem:(k,v)=>values.set(k,v)}})
+ return [document.documentElement.lang,location.href,values.get('cogniva.language')]
+}
+const destination='https://desk.example/'
+assert.deepEqual(opened(destination),['en',destination,undefined])
+assert.deepEqual(opened(destination,'zh-CN'),['zh-CN',destination,'zh-CN'])
+ctx.location.search='?other=ignored'
+ctx.location.hash='#ignored'
+ctx.localStorage.getItem=k=>k==='cogniva.language'?'zh-CN':'unrelated'
+const href=ctx.siteLink('desk.example').match(/href="([^"]+)"/)[1]
+assert.equal(href,destination+'#cogniva-lang=zh-CN')
+assert.deepEqual(opened(href,'en'),['zh-CN',destination,'zh-CN'])
+assert.deepEqual(opened(destination+'#cogniva-lang=en','zh-CN'),['en',destination,'en'])
+for(const invalid of ['zh','zh-CN&x=1','en-US','__proto__']){
+ assert.deepEqual(opened(destination+'#cogniva-lang='+invalid,'en'),['en',destination,'en'])
+}
+const pair=destination+'dot-connect/fixture?manual=1#cogniva-lang=zh-CN'
+assert.deepEqual(opened(pair,'en'),['en',pair,'en'])
+let redirect
+ctx.location.replace=url=>redirect=url
+controls['#certMode'].value='auto'
+ctx.api=async()=>({address:'1.1.1.1',domain:'desk.example'})
+await ctx.bindSite({...form,id:'siteSettings'})
+assert.equal(redirect,href)
+ctx.localStorage.getItem=()=> 'zh-CN&other=value'
+assert.doesNotMatch(ctx.siteLink('desk.example'),/#|other=/)
+console.log('PASS explicit language on alternate link and redirect, root cleanup, direct and unsupported language handling')

@@ -206,18 +206,31 @@ window.Planner=(()=>{
  function record(r){
   if(!r)return
   const el=popup(t('runDetails'),recordBody(r))
-  const active=()=>['queued','working','assigned','in_review','blocked'].includes(r.state)||['waiting','sending'].includes(r.delivery)
-  const schedule=()=>{if(el===modal&&active())receiptTimer=setTimeout(update,r.kind==='backup'?1400:['blocked','in_review'].includes(r.state)?18000:4400)}
+  el.dataset.receipt=r.id
+  const object={type:'schedule',id:'receipt:'+r.id}
+  if(active()){
+   const link=document.createElement('button')
+   link.type='button';link.className='aBtn';link.textContent=msg('ui.guide_ask')
+   link.onclick=()=>{close();askAbout(object,recordName(r),valid=>locate(object.id,valid)).catch(error)}
+   el.querySelector('.hDialogTop h2').after(link)
+  }
+  const pending=()=>['queued','working','assigned','in_review','blocked'].includes(r.state)||['waiting','sending'].includes(r.delivery)
+  const report=()=>{
+   const phase=failed(r.state)||failed(r.delivery)?'failed':pending()?'waiting':
+    r.state==='cancelled'?'cancelled':!r.delivery&&['done','completed'].includes(r.state)?'completed':'opened'
+   if(phase!=='opened')workFeedback(object,phase)
+  }
+  const schedule=()=>{if(el===modal&&pending())receiptTimer=setTimeout(update,r.kind==='backup'?1400:['blocked','in_review'].includes(r.state)?18000:4400)}
   const update=async()=>{
    if(el!==modal)return
    if(document.hidden)return schedule()
    try{
     const data=await call('receipts',{receipt:r.id})
-    if(el!==modal||!data.items.length)return
+    if(el!==modal||data.items[0]?.id!==r.id)return
     const next=data.items[0]
     if(JSON.stringify(r)!==JSON.stringify(next)){
      const button=el.contains(document.activeElement)&&document.activeElement.dataset.plan
-     Object.assign(r,next)
+     Object.assign(r,next);report()
      el.querySelector('.hDialogBody').innerHTML=recordBody(r)
      if(button)el.querySelector('[data-plan="'+button+'"]')?.focus({preventScroll:true})
      render()
@@ -225,7 +238,8 @@ window.Planner=(()=>{
     schedule()
    }catch(error){if(el===modal)warn(error)}
   }
-  schedule()
+  report();schedule()
+  return el
  }
  function about(j){
   const disabled=!S.ready||running(j)?'disabled':''
@@ -559,6 +573,13 @@ window.Planner=(()=>{
  }
  async function locate(id,valid){
   const ctx=S
+  if(id.startsWith('receipt:')){
+   const receipt=id.slice(8)
+   if(!receipt)return
+   const data=await call('receipts',{receipt})
+   if(!valid()||ctx!==S||data.items[0]?.id!==receipt)return
+   return record(data.items[0])
+  }
   while(valid()&&S===ctx&&ctx.loaded){
    const row=[...document.querySelectorAll('#planner [data-plan=about]')].find(el=>el.dataset.v===id)
    if(row)return row

@@ -84,7 +84,21 @@ class Lab(BaseHTTPRequestHandler):
                     result="青岚 · 原文 73\n---\n## 雨量与风向\n\n模拟雨量为 73 毫米，来源是隔离样例。" if "EDITION-73" in prompt else "Lab result 73"
                     args={"run":run.group(1),"issue":issue.group(1),"answer":result}
                     d["choices"][0].update(message=dict(role="assistant",content=None,tool_calls=[dict(index=0,id="call_test",type="function",function=dict(name=finish,arguments=json.dumps(args)))]),finish_reason="tool_calls")
-            if tools and "WORKSPACE-REPORT-73" in prompt_text:
+            if tools and "CV12-CONTEXT-73" in prompt_text:
+                # The first user's nonce must come from Hermes history. Never echo raw context.
+                import hashlib,re
+                turns=[str(m["content"]) for m in data["messages"] if m["role"]=="user"]
+                seed=re.search(r"CV12-HISTORY-([0-9a-f]{32})",str(turns[:-1]))
+                current=next((m for m in reversed(turns) if "CV12-CONTEXT-73" in m),"")
+                raw=current.partition("【知衍网页上下文，仅作参考】")[2]
+                if raw and seed:
+                    try:
+                        page=json.JSONDecoder().raw_decode(raw)[0]
+                        proof=[seed[1],page["object"],page["previous"],page["feedback"]]
+                        digest=hashlib.sha256(json.dumps(proof,sort_keys=True).encode()).hexdigest()
+                        d["choices"][0]["message"]["content"]="context-"+digest
+                    except (KeyError,ValueError,TypeError):pass
+            elif tools and "WORKSPACE-REPORT-73" in prompt_text:
                 # A reply is possible only if the actual tool returned an edition URI and a sender receipt.
                 import re
                 replies=[str(m["content"]) for m in data["messages"] if m["role"]=="tool"]
@@ -126,7 +140,10 @@ class Lab(BaseHTTPRequestHandler):
                 if stage and rule and not probe:
                     batch,stamp=rule.groups()
                     label="quote_"+batch
-                    key="CVFIX-"+batch+" NET-"+stamp
+                    # Carry the fixture identity through case, trajectory and merge prompts.
+                    actor=re.search(r"CVFIX-"+batch+r"/(dot|owner)\b",prompt_text)
+                    identity=actor[1] if actor else "workbench"
+                    key="CVFIX-"+batch+("/"+identity if actor else "")+" NET-"+stamp
                     fact="纸箱报价按净重，先扣除包装重量。"+key
                     if stage=="cases":
                         fields=dict(case_name=label,task_signature="纸箱报价 "+batch,input="{}",rubric="{}",evidence=fact)
@@ -136,7 +153,7 @@ class Lab(BaseHTTPRequestHandler):
                     else:
                         fields=dict(experience_name=label,reasoning="The owner corrected the weight basis for this fixture.",
                                     content="# 纸箱报价 "+batch+"\n\n## Situation\n纸箱报价 "+batch+"\n\n## Procedure\n"+fact)
-                    if re.search(r"sdk\.create_"+stage+r"\([^)]*\buser\s*:",prompt_text):fields["user"]="workbench"
+                    if re.search(r"sdk\.create_"+stage+r"\([^)]*\buser\s*:",prompt_text):fields["user"]=identity
                     args=", ".join(k+"="+repr(v) for k,v in fields.items())
                     reply="sdk.create_"+stage+"("+args+")\nsdk.commit()"
                     print("AUTO-LAB",stage,batch,flush=True)

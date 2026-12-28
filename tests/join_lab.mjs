@@ -9,12 +9,14 @@ import {fileURLToPath} from 'node:url'
 const shell=process.env.HEADLESS_SHELL
 if(!shell||!/^chrome-headless-shell(.exe)?$/i.test(basename(shell)))throw Error('Set HEADLESS_SHELL to chrome-headless-shell')
 const web=fileURLToPath(new URL('../web/',import.meta.url))
-const read=name=>readFileSync(resolve(web,name))
+// A sibling navigation checkout can exercise the real assistant before integration.
+const nav=process.env.JOIN_NAV_WEB
+const read=name=>readFileSync(resolve(nav&&['app.js','studio.js','portal.js','planner.js','library.js'].includes(name)?nav:web,name))
 const packs=Object.fromEntries(['zh-CN','en'].map(k=>[k,JSON.parse(read('locales/'+k+'.json'))]))
 const server=createServer((req,res)=>{
  const name=req.url.slice(1)
  if(!name)return res.end(read('index.html').toString().replace('<head>','<head><script src="/fixture.js"></script>'))
- if(name==='fixture.js')return res.end('('+fixture.toString()+')()')
+ if(name==='fixture.js')return res.end('('+fixture.toString()+')('+Boolean(nav)+')')
  if(name==='locales.js')return res.end('const languagePacks='+JSON.stringify(packs))
  if(/^[a-z0-9.-]+$/i.test(name)&&!name.includes('..')){
   try{
@@ -30,7 +32,7 @@ await once(server,'listening')
 try{
  for(const [language,width] of [['zh-CN',390],['en',1280]]){
   const profile=mkdtempSync(resolve(tmpdir(),'join-'))
-  const child=spawn(shell,['--user-data-dir='+profile,'--disable-background-networking','--disable-gpu','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--window-size='+width+',844','--dump-dom','--virtual-time-budget=3500','http://127.0.0.1:'+server.address().port+'/#'+language],{windowsHide:true,timeout:20000})
+  const child=spawn(shell,['--user-data-dir='+profile,'--disable-background-networking','--disable-gpu','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--window-size='+width+',844','--dump-dom','--virtual-time-budget=50000','http://127.0.0.1:'+server.address().port+'/#'+language],{windowsHide:true,timeout:20000})
   let html='',err=''
   child.stdout.setEncoding('utf8').on('data',s=>html+=s)
   child.stderr.on('data',s=>err+=s)
@@ -41,10 +43,13 @@ try{
  }
 }finally{server.close()}
 
-function fixture(){
+function fixture(requireNavigation){
  localStorage.setItem('cogniva.language',location.hash.slice(1))
  const account={step:'channels',desktopHash:'a'.repeat(64),zone:'UTC',zones:['UTC'],members:[],assistant:{active:true,profile:{name:'Test'},model:{id:'mock'},channels:{}}}
- const pc={tasks:[]},calls=[],problems=[]
+ const pc={tasks:[]},calls=[],problems=[],messages=[],requests=[],contexts=[]
+ const first='11111111-1111-4111-8111-111111111111',second='22222222-2222-4222-8222-222222222222'
+ const bots=[first,second].map(id=>({id,name:'Same'}))
+ let paperclip=true,target,answer='',multiple=false
  let previewAgent='wrong',dot={phase:'pairing',agent:'a',binding:'b',hasGuide:true},grok={phase:'new'},qr=0,fail=false,connected=false,checkError=false
  window.onerror=m=>problems.push(m)
  window.onunhandledrejection=e=>problems.push(e.reason.message)
@@ -54,24 +59,44 @@ function fixture(){
   const ok=(data,status=200)=>new Response(JSON.stringify(data),{status})
   switch(name){
    case 'dot-mcp/requests/fixture-request':return ok({id:'fixture-request',agentConnection:true,clientName:'Client',redirectOrigin:'https://example.invalid'})
-   case 'dot-mcp/requests/fixture-request/dot-pairing/preview':return ok({providerKind:'openai_dot',agent:{id:previewAgent,name:'Fixture'},company:{name:'Test'},permissions:'read',accessDuration:'limited'})
-   case 'members/pending':return ok({items:[{kind:'dot',agent:'a',name:'Fixture',binding:'b'}]})
+   case 'dot-mcp/requests/fixture-request/dot-pairing/preview':return ok({providerKind:multiple?'grok_bot':'openai_dot',agent:{id:previewAgent,name:'Fixture'},company:{name:'Test'},permissions:'read',accessDuration:'limited'})
+   case 'members/pending':return ok({items:multiple?bots.map(b=>({kind:'grok',agent:b.id,name:b.name,binding:b.id===first?'other':'wanted'})):[{kind:'dot',agent:'a',name:'Fixture',binding:'b'}]})
    case 'state':return ok(account)
    case 'studio/info':return ok({roles:['workbench'],catalog:{}})
    case 'studio/status':return ok({installed:true,online:true,live:{telegram:connected?'connected':'failed'}})
    case 'studio/go':account.step=data.step;return ok({})
    case 'studio/qr':qr++;return ok({error:'QR failed'},400)
    case 'studio/bind':return ok({error:'Invalid fixture'},400)
-   case 'members/state':return data.provider==='dot'?ok(dot):fail?ok({error:'Offline'},503):ok(grok)
-   case 'members/guide':return ok({...dot,code:'sample',endpoint:'https://example.invalid/mcp',expires:new Date(Date.now()+90000)})
+   case 'portal/activity':return ok({items:[],people:[]})
+   case 'studio/chat-list':return ok({items:[{id:'trial',title:'Trial',created:1}],folders:[]})
+   case 'studio/chat-new':return ok({id:'trial'})
+   case 'studio/chat-read':return ok({messages:messages.slice()})
+   case 'studio/chat-say':
+    contexts.push(JSON.parse(data.page))
+    messages.push({question:data.value,answer})
+    return ok({answer})
+   case 'members/routine':
+    requests.push({bot:data.bot,binding:data.binding})
+    if(requests.length===1)return ok({error:'Save failed'},503)
+    target={...target,phase:'verify',revision:4}
+    return ok(target)
+   case 'members/verify':
+    target={...target,phase:'checking'}
+    return ok(target)
+   case 'codex/approve':return ok({error:'Pairing expired'},409)
+   case 'members/state':
+    if(data.provider==='dot')return ok(dot)
+    if(target&&data.bot===second)return ok(target)
+    return fail?ok({error:'Offline'},503):ok(grok)
+   case 'members/guide':return ok({...(data.bot===second?target:dot),code:'sample',endpoint:'https://example.invalid/mcp',expires:new Date(Date.now()+90000)})
    case 'codex/status':return ok(pc)
-   case 'checks':return checkError?ok({error:'Check failed'},503):ok({database:true,web:true,openbao:true,paperclip:true,openviking:true,...(account.assistant.active?{assistant:!account.assistant.channels.telegram||connected}:{})})
+   case 'checks':return checkError?ok({error:'Check failed'},503):ok({database:true,web:true,openbao:true,paperclip,openviking:true,...(account.assistant.active?{assistant:!account.assistant.channels.telegram||connected}:{})})
    case 'finish':account.step='home';return ok({})
    default:return ok({})
   }
  }
  window.addEventListener('load',async()=>{
-  const pause=()=>new Promise(r=>setTimeout(r,25))
+  const pause=(ms=25)=>new Promise(r=>setTimeout(r,ms))
   const assert=(condition,label)=>{if(!condition)throw Error(label)}
   const get=q=>{const el=document.querySelector(q);assert(el,q);return el}
   const click=async q=>{const el=get(q);assert(el.getClientRects().length&&!el.disabled,'inaccessible '+q);el.click();await pause()}
@@ -154,9 +179,27 @@ function fixture(){
    account.assistant={active:false,channels:{weixin:'old'}}
    await load()
    assert(get('.enrollGrid').children.length===3,'skip assistant')
+   const checks=()=>calls.filter(x=>x==='checks').length
+   paperclip=false
    await click('[data-desk=verify]')
+   assert(get('#finish').disabled,'block during Paperclip restart')
+   const initial=checks()
+   await pause(2200)
+   assert(checks()===initial+1&&get('#finish').disabled,'automatic Paperclip recheck')
+   paperclip=true
+   await pause(4100)
+   assert(checks()===initial+2&&!get('#finish').disabled,'automatic Paperclip recovery')
+   paperclip=false
    await load()
-   get('#finish')
+   const restored=checks()
+   await pause(31000)
+   assert(checks()===restored+4&&get('#finish').disabled&&get('#services .bad'),'bounded Paperclip retries')
+   await click('[data-act=retry]')
+   paperclip=true
+   await click('[data-act=retry]')
+   const manual=checks()
+   await pause(2300)
+   assert(!get('#finish').disabled&&checks()===manual,'manual success cancels scheduled check')
    assert(!calls.slice(beforeSkip).includes('studio/status')&&!get('#services').textContent.includes('WeChat'),'skip channels')
    await click('#finish')
    get('#desk [data-act=home].selected')
@@ -181,6 +224,79 @@ function fixture(){
    await load()
    get('#desk [data-act=home].selected')
    assert(workFeatures().channels,'enabled channels')
+   const integrated=workFeatures().team.locate===memberTarget
+   assert(!requireNavigation||integrated,'navigation not linked')
+   const send=async (question,reply)=>{
+    answer=reply
+    const input=get('.composer textarea')
+    input.value=question;input.form.requestSubmit();await pause()
+   }
+   grok={phase:'pairing',agent:first,name:'Same',binding:'other',bots,hasGuide:true}
+   target={phase:'pairing',agent:second,name:'Same',binding:'wanted',bots,hasGuide:true}
+   const wanted='grok:'+second
+   if(integrated){
+    await click('[data-x=float]')
+    await send('Connect Grok','Which one? [[cogniva:team:grok:'+first+']] [[cogniva:team:'+wanted+']]')
+    assert(!memberContext()&&document.querySelectorAll('.pageAction').length===2,'ambiguous waits')
+    await send('Second one','[[navigate:team:'+wanted+']]')
+    assert(currentObject()?.id===wanted&&current==='trial','assistant exact target')
+   }else{
+    await showPanel('team')
+    await memberTarget(wanted)
+   }
+   assert(memberContext()?.id===wanted&&get('#cloudGuide').dataset.binding==='wanted','same name exact')
+   const options=get('.botPicker').options
+   assert(options[0].text!==options[1].text&&options[1].selected,'distinguish duplicates')
+   get('#cloudGuide textarea')
+   assert(!calls.includes('members/invite'),'no replacement')
+   target={...target,phase:'routine',revision:3,hasGuide:false}
+   document.dispatchEvent(new Event('visibilitychange'));await pause()
+   get('#hookURL').value='https://example.invalid/fixture'
+   get('#hookKey').value='fixture-only'
+   await click('#wakeSubmit')
+   assert(get('#wakeSubmit').hidden&&get('#cloudError').textContent,'ambiguous write blocks resend')
+   await click('#wakeRead')
+   assert(get('#hookKey').value==='fixture-only'&&get('#hookURL').value.endsWith('/fixture')&&!get('#wakeSubmit').hidden,'restore same revision')
+   assert(requests.length===1&&requests[0].bot===second&&requests[0].binding==='wanted','single intended write')
+   await click('#wakeSubmit')
+   assert(requests.length===2&&requests.every(r=>r.bot===second&&r.binding==='wanted')&&memberContext().phase==='checking','manual retry same target')
+   target={...target,phase:'ready',revision:4}
+   await click('#wakeRead')
+   assert(memberContext()?.phase==='ready'&&!document.querySelector('#hookKey'),'confirmed clears form')
+   await click('[data-desk=close]')
+   if(integrated){
+    await send('What happened?','Checked')
+    const context=contexts.at(-1)
+    assert(context.feedback?.id===wanted&&context.feedback.state==='completed','next question feedback')
+    assert(context.previous?.id===wanted,'same object retained across approval')
+    assert(!JSON.stringify(context).includes('fixture-only'),'private fields excluded')
+    await closeFloat()
+   }
+   let valid=true
+   const late=memberTarget(wanted,()=>valid)
+   valid=false
+   assert(!await late&&!document.querySelector('dialog[open]'),'late response')
+   const probe=await memberTarget('codex')
+   assert(probe.dataset.desk==='approve'&&!calls.includes('codex/approve'),'codex approval focus only')
+   await click('[data-desk=approve]')
+   assert(get('#cxBinding [role=alert]').textContent==='Pairing expired'&&!probe.disabled,'expired approval recoverable')
+   target={...target,phase:'routine',revision:5}
+   await memberTarget(wanted)
+   get('#hookKey').value='do-not-reuse'
+   target={...target,binding:'replaced'}
+   await click('#wakeRead')
+   assert(!document.querySelector('#hookKey')&&get('#cloudGuide [role=alert]').textContent,'old Grok binding invalidated')
+   await click('[data-desk=close]')
+   dot={phase:'subscribe',agent:'a',binding:'b',subscribed:true}
+   await memberTarget('dot:a')
+   get('[data-desk=event-test]')
+   dot={...dot,binding:'new-binding'}
+   document.dispatchEvent(new Event('visibilitychange'));await pause()
+   assert(get('#cloudGuide [role=alert]')&&!document.querySelector('[data-desk=event-test]'),'stale dot binding')
+   await click('[data-desk=close]')
+   let wrong=false
+   try{await memberTarget('dot:wrong')}catch{wrong=true}
+   assert(wrong&&!document.querySelector('dialog[open]'),'wrong dot')
    account.assistant={active:true}
    await channelDestination('',()=>true)
    assert(!document.querySelector('.channelList'),'stale destination')
@@ -190,7 +306,19 @@ function fixture(){
    previewAgent='a'
    await pairPage('fixture-request')
    assert(!get('#grantApprove').disabled&&get('#grantPreview').textContent.includes('read'),'review permissions')
-   assert(!calls.some(n=>/invite|approve|install-dot|event-test|routine|deliver|dot-pairing$/.test(n)),'no grants or sends')
+   multiple=true
+   target={phase:'pairing',agent:second,binding:'wanted'}
+   previewAgent=first
+   await pairPage('fixture-request')
+   const select=get('#pendingAgent')
+   assert(select.value===''&&select.options[1].text!==select.options[2].text,'no same-name default')
+   select.value='1';select.dispatchEvent(new Event('change'));await pause()
+   assert(get('#grantApprove').disabled,'other agent blocked')
+   previewAgent=second
+   await click('#readAgain')
+   assert(get('#pendingAgent').value==='1'&&!get('#grantApprove').disabled,'retain selection after retry')
+   assert(calls.filter(n=>n==='codex/approve').length===1&&calls.filter(n=>n==='members/verify').length===1,'only manual test and approval')
+   assert(!calls.some(n=>/invite|install-dot|event-test|deliver|dot-pairing$/.test(n)),'no grants or sends')
    assert(!problems.length,problems.join(','))
   }catch(e){result=e.message+' '+e.stack+' '+problems.join(',')}
   const out=document.createElement('pre');out.id='outcome';out.textContent=result;document.body.append(out)

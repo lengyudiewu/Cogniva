@@ -103,7 +103,7 @@ def extended(call,batch,skill):
     assert call("codex","knowledge-read",uri=reply)["content"]==counter["content"]
     print("PASS shared guide, registered skill, independent evidence, revoked before commit")
 
-def run():
+def fixture_gateway():
     if (not __debug__ or os.getenv("COGNIVA_TEAM_LAB")!="1" or app.ORIGIN or
         cloud.ORIGIN!="https://audit.invalid" or os.getenv("TEST_MODEL")!="http://lab:8111/v1"):
         raise SystemExit("Disposable team_lab.yml instance required")
@@ -132,6 +132,10 @@ def run():
             return
         assert not result.get("isError"),(role,action)
         return json.loads(result["content"][0]["text"])
+    return call
+
+def run():
+    call=fixture_gateway()
     batch=secrets.token_hex(4)
     with app.connect() as db:
         cfg=studio.config(db)

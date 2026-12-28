@@ -29,6 +29,7 @@ class Install(unittest.TestCase):
         for token in ("read -r -p", "https_setup.py", "tls_import.py", "/run/cogniva-tls", "setup_https", "import_https"):
             self.assertNotIn(token, script)
         self.assertIn("export SITE_TYPE=ip", script)
+        self.assertIn('export SITE_DOMAIN="$domain" COGNIVA_SITE=1', script)
         self.assertIn("up -d --no-deps ingress certificates", script)
         self.assertIn("COGNIVA_ORIGIN=\"https://$domain\"", script)
         self.assertLess(script.index("path=/;"), script.index("mv -T .https-pending"))
@@ -62,6 +63,37 @@ certificate_limit
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("2099-01-01 02:00:00 UTC", result.stdout)
         self.assertIn("2099-01-01 10:00:00", result.stdout)
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required")
+    def test_resume_when_engine_is_stopped(self):
+        # Run the original fragment with in-process shell doubles only.
+        script = (ROOT / "install.sh").read_text("utf8")
+        fragment = script[script.index("    if [[ -z $prior ]]; then"):script.index("    begin '识别访问地址")]
+        harness = """
+set -eu
+dir=. prior=existing pending= engine=off
+die(){ exit 31; }
+begin(){ :; }
+checkpoint(){ :; }
+done_step(){ :; }
+quiet(){ "$@"; }
+systemctl(){ [[ "$*" == 'enable --now docker' ]] || exit 32; engine=on; }
+docker(){
+    case $1 in
+        compose|buildx) return 0 ;;
+        info) [[ $engine == on ]] ;;
+        ps) [[ $engine == on ]] || return 1; printf running ;;
+        *) exit 33 ;;
+    esac
+}
+python3(){ :; }
+apt-get(){ exit 34; }
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, ".https-pending").write_text("ip\n")
+            result = subprocess.run([shutil.which("bash"), "-c", harness + 'resume(){\n' + fragment + '[[ $engine == on && -z $pending ]]\n}\nresume'],
+                                    cwd=tmp, capture_output=True, encoding="utf8")
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_upgrade_and_resume(self):
         for version, digest in (

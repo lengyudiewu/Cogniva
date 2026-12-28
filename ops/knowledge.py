@@ -53,9 +53,7 @@ def studio_routes(cfg):
             routes.update(chat_routes(dict(model=item)))
     return {alias:m for alias,item in routes.items() if (m:=extraction_route(item))}
 
-def compatible(cfg,db):
-    import cabinet
-    choices=cabinet.available_models(db,'knowledge')
+def exclude_embeddings(db,choices):
     # A verified embedding route cannot be used to compile conversations.
     if choices and db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='embedding_routes'").fetchone():
         for (binding,) in db.execute("SELECT DISTINCT binding FROM embedding_routes"):
@@ -64,6 +62,11 @@ def compatible(cfg,db):
             current=choices.get(alias)
             if current and all(current[k]==item[k] for k in ("url","id")):
                 choices.pop(alias)
+    return choices
+
+def compatible(cfg,db):
+    import cabinet
+    choices=exclude_embeddings(db,cabinet.available_models(db,'knowledge'))
     choices.update(studio_routes(cfg))
     return choices
 
@@ -75,7 +78,8 @@ def settings(db):
     selected=next((alias for alias,m in choices.items() if m==active),"")
     can_follow=bool(cfg.get("active") and extraction_route(cfg.get("model")))
     incompatible=bool(mode=="follow" and cfg.get("active") and cfg.get("model") and not can_follow)
-    return dict(**autolearn.display(cfg),ready=bool(read("knowledge-ready.json")),assistant=bool(cfg.get("active")),
+    return dict(**autolearn.display(cfg),documentSearch=cfg.get("documentSearch","combined"),
+                ready=bool(read("knowledge-ready.json")),assistant=bool(cfg.get("active")),
                 learning=cfg.get("learning",[]),recall=cfg.get("recall",[]),models=[dict(key=alias,name=m["id"],provider=m.get("provider",""),
                     label=cfg.get("refs",{}).get(m.get("ref"),{}).get("label","")) for alias,m in choices.items()],
                 model=selected,modelId=active["id"] if selected else "",mode=mode,incompatible=incompatible,
@@ -163,7 +167,8 @@ def inference(env,start,connect):
                 active,key=cabinet.model_binding(db,route["cabinet"],"knowledge")
             except (studio.Issue,HTTPError):
                 return fail("503 Service Unavailable")
-            if active!=route:return fail("503 Service Unavailable")
+            if active!=route or not exclude_embeddings(db,{"kv-"+route["cabinet"]:route}):
+                return fail("503 Service Unavailable")
         else:
             if route not in studio_routes(cfg).values():return fail("503 Service Unavailable")
             key=vault(route["ref"])
@@ -281,6 +286,25 @@ def notebook(role,name,data):
     except HTTPError as exc:
         if exc.code not in (400,409) or c.read(uri)!=body:raise
     return dict(id=ident,kind=kind,title=title)
+
+def literal_documents(c,opts,offset):
+    # Owner-only resource search. Native grep honors ACLs and tags. Never send
+    # the query to an embedding provider, even on a timeout or an empty page.
+    targets=opts["target_uri"]
+    roots=targets if isinstance(targets,list) else [targets]
+    tags=opts["tags"]
+    found=c("search/grep",dict(uri=targets,pattern=re.escape(opts["query"]),
+            files_with_matches=True,case_insensitive=True,tags=tags),timeout=8)
+    paths=sorted({u for u in found.get("files",[]) if path_ok(u,roots) and u.endswith(".md")})
+    rows=[]
+    for uri in paths[offset:opts["limit"]]:
+        try:
+            current=(c("fs/attrs",uri=uri,timeout=2).get("attrs") or {}).get("tags",[])
+        except HTTPError as exc:
+            if exc.code in (403,404):continue
+            raise
+        if set(tags).issubset(current):rows.append(dict(uri=uri,tags=current))
+    return rows
 
 def document_search(c,opts,*,shared=False,offset=0):
     # Use the native index for semantic results, plus literal hits in the body.
@@ -410,8 +434,18 @@ def route_active(db,cfg,route):
         import cabinet
         try:active,_=cabinet.model_binding(db,route["cabinet"],"knowledge")
         except (studio.Issue,HTTPError):return False
-        return active==route
+        return active==route and bool(exclude_embeddings(db,{"kv-"+route["cabinet"]:route}))
     return route in studio_routes(cfg).values()
+
+def learning_state(db,cfg,ready):
+    # Inspect the active binding only. The workspace tool must not enumerate
+    # unrelated credentials. Reading existing experiences does not use the LLM.
+    on=bool(cfg.get("autoLearning"))
+    route=cfg.get("knowledge")
+    can_recall=bool(on and ready and route)
+    return dict(automatic=on,experienceRecall=can_recall,
+                extractionPaused=on and not (can_recall and route_active(db,cfg,route)),
+                documentSearch=cfg.get("documentSearch","combined"))
 
 def learning(db,role,name,d):
     ensure(role in AGENTS,"api.unauthorized")
@@ -432,7 +466,7 @@ def learning(db,role,name,d):
         for kind in ("memories","skills","resources"):
             for item in results.get(kind,[]):
                 uri=item.get("skill_md_uri") or item.get("uri")
-                if not readable_memory(roots,uri):continue
+                if item.get("access")=="denied" or not readable_memory(roots,uri):continue
                 rows.append(dict(uri=uri,kind=record(dict(item,uri=uri),role)["kind"],score=item.get("score")))
         return dict(enabled=True,items=rows) if enabled() else dict(enabled=False)
     if name=="learning_read":
@@ -703,6 +737,12 @@ def listing(db,c,role,data):
         if view=="skills" and root==folder:
             opts["limit"]=min(100,opts["limit"])
             found=c("skills/find",opts)
+        elif resource and role=="owner" and autolearn.snapshot(db).get("documentSearch")=="literal":
+            opts["limit"]=offset+size+1
+            hits=literal_documents(c,opts,offset)
+            rows=[record(r,role) for r in hits[:size]]
+            pin_rows(db,rows)
+            return dict(items=rows,more=len(hits)>size,offset=offset)
         elif resource or view=="notebook":found={"resources":document_search(c,opts,offset=offset)}
         else:found=c("search/find",opts)
         results=[r for k in ("resources","memories","skills") for r in found.get(k,[])
@@ -903,6 +943,13 @@ def handle(db,action,d):
 
 def _handle(db,action,d,new_uri=None):
     if action=="settings":return settings(db)
+    if action=="document-search":
+        mode=d.get("mode")
+        ensure(mode in ("combined","literal"),"api.invalid")
+        cfg=studio.config(db)
+        cfg["documentSearch"]=mode
+        studio.save(db,cfg)
+        return dict(documentSearch=studio.config(db)["documentSearch"])
     if action=="automatic":return autolearn.toggle(db,d)
     if action=="recent-learning":return autolearn.recent(db)
     if action=="learned-experience":return autolearn.experience(db,d)

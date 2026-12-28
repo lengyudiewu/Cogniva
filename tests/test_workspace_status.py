@@ -163,6 +163,19 @@ class Workbench(unittest.TestCase):
             item=self.read()["briefing"]["recentToday"][0]
             self.assertEqual(item["currentVersionAndDestination"]["state"],"no_matching_receipt")
 
+    def test_previous_briefing_never_substitutes_newer_article(self):
+        uri=viking.COMPILED+"/briefing/previous.md"
+        self.ready.return_value=True
+        studio.save(self.db,dict(self.cfg,notify=""))
+        self.client.return_value=dict(uri=uri,modTime="2026-05-28T01:12:00Z")
+        data=self.read("report",id=uri)
+        self.assertEqual(data["briefing"]["selected"]["id"],uri)
+        self.assertEqual(data["briefing"]["selected"]["next"]["action"],"channels")
+        self.client.ls.assert_not_called()
+        self.client.raw.assert_not_called()
+        self.client.return_value=dict(uri=uri,access="denied")
+        self.assertTrue(self.rpc("report",id=uri)[1]["result"]["isError"])
+
     def test_partial_services_leave_verified_receipts_available(self):
         doc=self.publish()
         self.live.side_effect=TimeoutError("private")
@@ -241,6 +254,147 @@ class Workbench(unittest.TestCase):
                    "model:main":labels["ui.main_model"],
                    **{"model:"+role:labels["ui.role_"+role] for role in studio.roles}}
             self.assertEqual(studio.page_context(json.dumps({"actions":names}))["actions"],names)
+
+    def test_each_failed_occurrence_links_to_its_own_receipt(self):
+        self.control.return_value["jobs"][0].update(state="scheduled",next="2026-05-31T09:00:00+08:00")
+        pending=self.read()
+        self.assertEqual(pending["today"],[])
+        self.assertEqual(pending["plans"][0]["next"],"2026-05-31T09:00:00+08:00")
+        self.assertLess(pending["now"],pending["plans"][0]["next"])
+        for key,minute,code in [("a",1,"api.plan_member"),("b",2,"api.edition_parts")]:
+            self.enqueue(key,f"2026-05-30T16:0{minute}:00Z")
+            plans.failure(self.db,dict(id=key),code)
+        runs=self.read()["today"]
+        self.assertEqual([r["id"] for r in runs],["b","a"])
+        self.assertNotEqual(runs[0]["reason"],runs[1]["reason"])
+        for r in runs:
+            self.assertEqual(r["target"],dict(action="schedule",id="receipt:"+r["id"]))
+            detail=self.read("schedule",id=r["target"]["id"])["receipt"]
+            self.assertEqual((detail["instant"],detail["reason"]),(r["instant"],r["reason"]))
+        self.assertFalse(self.db.execute("SELECT count(*) FROM forwards").fetchone()[0])
+
+    def test_report_without_push_then_an_explicit_earlier_reference(self):
+        doc=self.publish()
+        studio.save(self.db,dict(self.cfg,notify=""))
+        self.db.execute("UPDATE occurrences SET notices=''")
+        run=self.read()["today"][0]
+        self.assertEqual(run["target"],dict(action="report",id=doc))
+        self.assertEqual(run["next"],dict(action="channels"))
+        self.assertEqual(run["delivery"]["state"],"no_push_destination_at_run")
+        with patch.object(studio,"now",return_value=portal.decode("2026-05-31T17:01:00Z")):
+            self.assertFalse(self.read()["today"])
+            earlier=self.read(id=doc)
+            self.assertFalse(earlier["today"])
+            self.assertEqual(earlier["selected"]["editionDay"],"2026-05-31")
+            self.assertEqual(earlier["selected"]["target"]["id"],doc)
+
+    def test_exact_grok_binding_continuation_without_invite(self):
+        cloud.delivery_schema(self.db)
+        ids=[str(uuid.uuid4()) for _ in range(2)]
+        for agent in ids:
+            self.db.execute("INSERT INTO external_members VALUES(?,?,'Twin')",("grok:"+agent,agent))
+        reads=[]
+        def lookup(path):
+            reads.append(path)
+            self.assertTrue(path.endswith("/grok-binding"))
+            return dict(enabled=True,resourceUrl="https://audit.invalid/mcp/runner",binding=dict(
+                id="private",agentId=path.split("/")[-2],status="pairing",connected=False))
+        with patch.object(cloud,"ORIGIN","https://audit.invalid"),patch.object(cloud.public_site,"active",return_value=""), \
+             patch.object(cloud,"management",return_value=("companies/fixture/",lookup)):
+            result=self.read("team",id="grok")["members"]
+            self.assertEqual([p["connectionTarget"] for p in result],["grok:"+a for a in ids])
+            self.assertEqual([p["phase"] for p in result],["pairing"]*2)
+            self.assertEqual(self.read("team",id=result[1]["connectionTarget"])["members"],[result[1]])
+            self.assertIn(ids[1],reads[-1])
+            self.db.execute("DELETE FROM external_members WHERE agent=?",(ids[1],))
+            self.assertFalse(self.read("team",id=result[1]["connectionTarget"])["members"])
+            self.assertEqual(len(reads),3)
+
+    def test_same_model_name_two_providers_and_actual_follow_switch(self):
+        import archive
+        first=dict(id="equal",provider="First",ref="private-A",url="https://a.invalid")
+        second=dict(id="equal",provider="Second",ref="private-B",url="https://b.invalid")
+        for mode in ("fixed","follow"):
+            cfg=dict(self.cfg,model=first,routes={"workbench":first},knowledge=first,knowledgeMode=mode,
+                     refs={"private-A":dict(url=first["url"]),"private-B":dict(url=second["url"])})
+            studio.save(self.db,cfg)
+            with patch.object(knowledge,"read",return_value=True),patch.object(studio,"read",return_value={}), \
+                 patch.object(studio,"write"),patch.object(studio,"model",return_value=second), \
+                 patch.object(archive,"state",return_value={"enabled":False}):
+                self.assertNotIn("lastMainChange",self.read("model",id="extract"))
+                studio.configure_model(self.db,cfg,{})
+                actual=knowledge.settings(self.db)
+                with patch.object(studio,"activate",side_effect=AssertionError), \
+                     patch.object(studio,"http",side_effect=AssertionError):
+                    result=self.read("model",id="extract")
+                main,extract=result["routes"]
+                self.assertEqual(main["model"],extract["model"])
+                self.assertEqual(extract["mode"],actual["mode"])
+                self.assertEqual(extract["provider"],actual["extraction"]["provider"])
+                self.assertEqual(extract["provider"],"First" if mode=="fixed" else "Second")
+                self.assertEqual(result["lastMainChange"]["changedBindings"],["extract"] if mode=="follow" else [])
+
+    def test_live_task_progress_overrides_older_publication(self):
+        doc=self.publish()
+        item=dict(id=self.issue,status="in_progress",agent="one",messages=[dict(agent="one",body="private")])
+        with patch.object(portal,"details",return_value=item):
+            for phase in ("in_progress","blocked","in_review","cancelled","done"):
+                item["status"]=phase
+                data=self.read("task",id=self.issue)
+                self.assertEqual(data["status"],phase)
+                self.assertEqual(data["target"],dict(action="report",id=doc) if phase=="done" else
+                                 dict(action="task",id=self.issue))
+            self.client.side_effect=TimeoutError()
+            self.assertEqual(self.read("task",id=self.issue)["target"]["id"],self.issue)
+
+    def test_native_session_across_pages_and_feedback_isolation(self):
+        import autolearn
+        previous=dict(type="report",id=viking.LIBRARY+"/edition-a.md")
+        current=dict(type="task",id=self.issue)
+        feedback=dict(type="model",id="extract",state="opened")
+        page=dict(actions=dict(task="Task",report="Report",model="Models",more="More"),
+                  descriptions=dict(more="Fresh capability",hidden="private"),object=previous,lang="en")
+        def send(cid,text):
+            return studio.chats(self.db,"say",dict(id=cid,persona="workbench",value=text,page=json.dumps(page)))
+        def new():
+            return studio.chats(self.db,"new",dict(persona="workbench"))["id"]
+        calls=[]
+        def gateway(path,payload=None,headers=None,*a,**kw):
+            if not payload:raise TimeoutError()
+            self.assertEqual(path,"/p/workbench/v1/chat/completions")
+            sid=headers["X-Hermes-Session-Id"]
+            self.assertEqual(len(payload["messages"]),1)
+            msg=payload["messages"][0]["content"]
+            self.assertNotIn("private",msg)
+            fields=json.loads(msg.splitlines()[0].split("】",1)[1])
+            calls.append((sid,headers["X-Hermes-Session-Key"],fields,msg))
+            return {"choices":[{"message":{"content":"ok"}}]},{"X-Hermes-Session-Id":sid}
+        with patch.object(studio,"gateway",side_effect=gateway),patch.object(autolearn,"recall",return_value=None):
+            first=new()
+            send(first,"About this report")
+            page.update(view="home",object=dict(current,body="private"),previous=dict(previous,form="private"),
+                        feedback=dict(feedback,error="private",password="private"))
+            send(first,"Compare that report with this task")
+            send(new(),"New topic")
+        self.assertEqual(calls[0][:2],calls[1][:2])
+        self.assertNotEqual(calls[1][:2],calls[2][:2])
+        self.assertEqual(calls[1][2]["previous"],previous)
+        self.assertEqual(calls[1][2]["object"],current)
+        self.assertEqual(calls[1][2]["feedback"],feedback)
+        self.assertNotIn("About this report",calls[1][3])
+        self.assertEqual(calls[1][2]["descriptions"],{"more":"Fresh capability"})
+        self.assertNotIn("previous",calls[2][2])
+        self.assertNotIn("feedback",calls[2][2])
+        self.assertEqual([r[0] for r in self.db.execute("SELECT question FROM turns WHERE chat=? ORDER BY id",(first,))],
+                         ["About this report","Compare that report with this task"])
+        for state in ("waiting","failed","completed","cancelled","stale","unavailable"):
+            page["feedback"]["state"]=state
+            self.assertEqual(studio.page_context(json.dumps(page))["feedback"]["state"],state)
+        del page["actions"]["report"]
+        page["feedback"]["state"]="private"
+        clean=studio.page_context(json.dumps(page))
+        self.assertNotIn("previous",clean)
+        self.assertNotIn("feedback",clean)
 
     def test_schedule_and_untrusted_page_context(self):
         self.control.side_effect=[self.control.return_value,dict(items=[dict(status="failed",error="private")])]

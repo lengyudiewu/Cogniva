@@ -1,4 +1,5 @@
 """Event-only workspace learning. No transcript scan or second scheduler."""
+import json
 import re
 import time
 import secrets
@@ -118,18 +119,45 @@ def experience(db,d):
     studio.ensure(not excluded(text),"api.archive_secret")
     return dict(messages=[dict(text=text)])
 
+def changed_experiences(client,role,sid,result):
+    """Use the commit's own diff. Never correlate two independent mtime lists."""
+    import knowledge
+    base=f"viking://user/{role}/sessions/{sid}/history/"
+    uri=result.get("memory_diff_uri")
+    if not isinstance(uri,str) or not uri.startswith(base) or not re.fullmatch(
+            r"archive_\d{1,12}/memory_diff\.json",uri[len(base):]):return None
+    diff=json.loads(client("content/read",uri=uri,raw="true",timeout=2))
+    if diff.get("archive_uri")!=uri.rsplit("/",1)[0]:return None
+    ops=diff["operations"]
+    root=f"viking://user/{role}/memories/experiences"
+    rows=[]
+    for change in ("adds","updates"):
+        for item in ops[change]:
+            target=item.get("uri")
+            if (item.get("memory_type")!="experiences" or not path_ok(target,[root])
+                    or not target.endswith(".md") or excluded(target)):continue
+            rows.append(dict(uri=target,role=role,title=knowledge.title(target),change=change))
+    return rows
+
 def recent(db):
     import knowledge
     schema(db)
     rows=[]
     for sid,role,kind,source,task,state,at in db.execute(
             "SELECT * FROM learning_receipts ORDER BY at DESC LIMIT 6").fetchall():
+        changes=None
         if task and state not in ("completed","failed"):
             try:
-                status=knowledge.Client(role)("tasks/"+task,timeout=2)["status"]
-                state=status if status in ("completed","failed","running","pending","queued") else "unconfirmed"
+                client=knowledge.Client(role)
+                receipt=client("tasks/"+task,timeout=2)
+                status=receipt["status"]
+                state=status if status in ("completed","failed","running","pending","queued","accepted") else "unconfirmed"
             except Exception:state="unconfirmed"
-        rows.append(dict(session=sid,role=role,kind=kind,source=source,state=state,time=at//1000000))
+            if state=="completed":
+                try:changes=changed_experiences(client,role,sid,receipt.get("result") or {})
+                except (OSError,KeyError,TypeError,ValueError,RuntimeError,AttributeError):pass
+        rows.append(dict(session=sid,role=role,kind=kind,source=source,state=state,
+                         time=at//1000000,changes=changes))
     # Only display actual native experience titles. A completed commit may have no output.
     memories=[]
     for role in dict.fromkeys(r["role"] for r in rows):

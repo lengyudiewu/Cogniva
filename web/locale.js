@@ -11,6 +11,13 @@ function languageFor(preferences){
  }
  return 'zh-CN'
 }
+// A fragment is local to the browser. Consume only our exact root-page handoff.
+const siteLanguagePrefix='#cogniva-lang='
+if(location.pathname==='/'&&!location.search&&location.hash.startsWith(siteLanguagePrefix)){
+ const language=location.hash.slice(siteLanguagePrefix.length)
+ history.replaceState(history.state,'','/')
+ if(availableLanguages.includes(language))localStorage.setItem('cogniva.language',language)
+}
 let locale=languageFor([localStorage.getItem('cogniva.language'),...(navigator.languages||[navigator.language])])
 document.documentElement.lang=locale
 function msg(key,params={}){

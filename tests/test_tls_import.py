@@ -4,7 +4,10 @@ import io
 import json
 from pathlib import Path
 import secrets, shutil
+import socket
+import ssl
 import subprocess
+import threading
 import sys
 import tempfile
 import time
@@ -16,6 +19,9 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ops"))
 import tls_import as tls
 import https_setup as worker
+import public_site as site
+sys.path.insert(0, str(ROOT))
+import app
 
 IP = "192.0.2.8"
 DNS = "site.example"
@@ -199,3 +205,85 @@ class Import(unittest.TestCase):
             self.request("info")
         chain, key, _ = worker.material(DNS, self.digest)
         self.assertEqual((chain, key), (self.chain, self.key))
+
+    def test_on_demand_permission_handshake_backup_and_reinstall(self):
+        # Use the WSGI ask route, real TLS and the worker protocol. Only the CA,
+        # name resolution, Caddy cache and socket addresses are test fixtures.
+        self.enterContext(patch.multiple(site, BASE="1.1.1.1", ENABLED=True, ROOT=self.root, API=self.root/"api.sock"))
+        self.enterContext(patch.object(site, "resolve", return_value={"1.1.1.1"}))
+        reload = self.enterContext(patch.object(worker, "reload_caddy"))
+        transport = self.enterContext(patch.object(site, "socket"))
+        trusted = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        trusted.load_verify_locations(str(self.work/"root.req"))
+        self.enterContext(patch.object(ssl, "create_default_context", return_value=trusted))
+
+        def ask(name):
+            statuses = []
+            env = dict(HTTP_HOST="web:8080", REQUEST_METHOD="GET", PATH_INFO="/internal/certificate",
+                       QUERY_STRING="domain="+name)
+            app.app(env, lambda code, headers: statuses.append(int(code.split()[0])))
+            return statuses[0]
+
+        threads, errors = [], []
+        def pair(fn):
+            client, server = socket.socketpair()
+            client.settimeout(5)
+            server.settimeout(5)
+            self.addCleanup(client.close)
+            def serve():
+                try:fn(server)
+                except Exception as exc:errors.append(exc)
+            thread = threading.Thread(target=serve)
+            threads.append(thread)
+            thread.start()
+            return client
+
+        def channel():
+            # Connect the actual public_site.exchange to serve_client without a Unix mount.
+            client = pair(worker.serve_client)
+            transport.socket.return_value.__enter__.return_value.makefile = client.makefile
+
+        def handshake(address, timeout):
+            self.assertEqual(address, ("ingress",443))
+            self.assertEqual(ask(DNS), 200)
+            self.assertEqual(ask("unrelated.example"), 403)
+            context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+            context.num_tickets = 0
+            if reload.called:
+                chain = Path(reload.call_args.args[0].split("tls ",1)[1].split()[0])
+                key = chain.with_name("private.key")
+            else:
+                chain, key = path/(DNS+".crt"), path/(DNS+".key")
+            context.load_cert_chain(str(chain), str(key))
+            def serve(sock):
+                with sock, context.wrap_socket(sock, server_side=True):
+                    pass
+            return pair(serve)
+
+        transport.create_connection.side_effect = handshake
+        path = worker.MANAGED / "test-ca" / DNS
+        path.mkdir(parents=True)
+        (path / (DNS+".crt")).write_bytes(self.chain)
+        (path / (DNS+".key")).write_bytes(self.key)
+        self.assertEqual(ask(DNS), 403)
+        channel()
+        result = site.apply(DNS, {"mode":"auto"})
+        self.assertFalse(result["certificate"]["manual"])
+        self.assertEqual(site.active(), DNS)
+        channel()
+        backup = site.download({"domain":DNS})["files"]
+        self.assertEqual(set(backup), {"pem"})
+        # Empty site and ACME store: an imported PEM alone must suffice.
+        fresh = self.root / "new"
+        fresh.mkdir()
+        with patch.multiple(site, ROOT=fresh), patch.multiple(worker, CUSTOM=fresh, MANAGED=fresh/"empty", SITE=fresh/"domain"):
+            self.assertEqual(ask(DNS), 403)
+            channel()
+            restored = site.apply(DNS, {"mode":"import", "files":json.dumps([backup["pem"]])})
+            self.assertTrue(restored["certificate"]["manual"])
+            channel()
+            self.assertEqual(site.download({"domain":DNS})["files"], backup)
+        for thread in threads:
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+        self.assertEqual(errors, [])

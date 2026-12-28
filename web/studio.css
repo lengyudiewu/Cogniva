@@ -11,6 +11,10 @@
 .setup{gap:18px;padding-top:23px;padding-bottom:23px}
 .setup .lead{margin-bottom:18px}.setup .steps{margin-bottom:18px}
 .setup .actions{margin-top:19px}.setup .identity .portrait{width:56px;height:56px}
+#assistantOptions small{margin-top:6px}
+#assistantOptions .row{flex-wrap:wrap}
+#assistantOptions .primary{margin-top:0}
+#assistantOptions select{width:100%}
 .studioForm label{margin:13px 0 7px}
 .studioForm input,.studioForm select,.studioForm textarea{margin-top:6px;font-weight:400;font-size:14px;min-height:40px}
 textarea{resize:vertical;width:100%;font:inherit;color:inherit;border:1px solid #cfdaee;border-radius:9px;padding:10px;outline:0}
@@ -320,3 +324,15 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 #modelPanel .actions>:only-child{margin-left:auto}
 #modelPanel .modelWarning{color:#9b490e}
 .roleModal .pickModel>small{margin-top:12px}
+
+.reply>div{min-width:0;overflow-wrap:anywhere}
+.workStep{display:block;margin-top:10px;padding:9px 11px;border:1px solid #d7e2f5;background:#f6f9ff;border-radius:12px;white-space:normal}
+.workStep button.pageAction{width:100%;display:flex;align-items:center;gap:8px;margin:0;padding:4px 0;background:transparent;border:0;text-align:left}
+.workStep button.pageAction span{flex:1;min-width:0;overflow-wrap:anywhere}
+.workStep .navResult{color:#526582;font-size:12px}
+.workStep .navResult:is([data-state=completed],[data-state=opened]){color:#187452}
+.workStep .navResult:is([data-state=failed],[data-state=unavailable]){color:#aa343a}
+.stepActions{display:flex;gap:12px;flex-wrap:wrap;margin-top:5px}
+.stepActions .link{font-size:13px;min-height:30px}
+.stepActions .link:last-child{color:#526582}
+.composer button.stepTopic{max-width:100%;width:auto;border-radius:8px;color:#284dbb;background:#edf3ff;font-size:13px;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}

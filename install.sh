@@ -2,8 +2,8 @@
 # Public bootstrap. Only the terminal receives the initial login details.
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
-version=v0.3.0-preview.11
-checksum=fbb914adfd7305247420167aa379eee21b6fbe3cfa8cfa283ca68f7a5774da8b
+version=v0.3.0-preview.12
+checksum=6a37d70dca0cb1a1f8d7b524895be9438086cd80dc76f070caf8aa89b3a434d5
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -147,7 +147,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖 / Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配 / Check the installed version.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配 / Check the installed version.'
     elif command -v ss >/dev/null && [[ -n $(ss -H -ltn '( sport = :80 or sport = :443 )') ]]; then
         die '端口 80 或 443 已占用 / Free TCP ports 80 and 443.'
     fi
@@ -170,11 +170,6 @@ main() {
             *" "*) domain_ok "${pending% *}" && [[ ${pending#* } =~ ^(auto|import)$ ]] || die 'HTTPS 接续标记异常。' ;;
             *) die '无法识别 HTTPS 接续标记。' ;;
         esac
-        # A live site must never be replaced by an unconfirmed setup.
-        local status
-        status=$(docker ps -a --filter label=com.docker.compose.project=cogniva --filter label=com.docker.compose.service=ingress --format '{{.State}}') ||
-            die '无法核对 HTTPS 入口状态，请检查 Docker。'
-        if [[ -n $status && $status != created ]]; then pending=; fi
     fi
     umask 022
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_IGNORE_ORPHANS=1 DOCKER_BUILDKIT=1
@@ -199,6 +194,13 @@ main() {
     quiet docker compose version
     checkpoint 90
     quiet docker buildx version
+    if [[ -n $prior && -n $pending ]]; then
+        # A live site must never be replaced by an unconfirmed setup.
+        local status
+        status=$(docker ps -a --filter label=com.docker.compose.project=cogniva --filter label=com.docker.compose.service=ingress --format '{{.State}}') ||
+            die '无法核对 HTTPS 入口状态，请检查 Docker。'
+        if [[ -n $status && $status != created ]]; then pending=; fi
+    fi
     done_step
     begin '识别访问地址 / Network   ' '请检查公网 IPv4 和网络 / Check public IPv4 connectivity.'
     if [[ -n $pending ]] && ! public_ip <<<"$domain" >/dev/null; then domain=; fi
@@ -227,7 +229,7 @@ main() {
             [[ -z $volumes ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r11.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r12.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
@@ -249,7 +251,7 @@ main() {
         printf '%s %s\n%s\n' "$version" "$domain" "$checksum" >"$work/release"
         mv -T "$work/release" .release
     fi
-    export SITE_DOMAIN="$domain" COGNIVA_ORIGIN="https://$domain" COGNIVA_PORT=18231
+    export SITE_DOMAIN="$domain" COGNIVA_SITE=1 COGNIVA_ORIGIN="https://$domain" COGNIVA_PORT=18231
     export COGNIVA_PAPERCLIP_ORIGIN="$COGNIVA_ORIGIN" COGNIVA_PROGRESS="$work/progress"
     begin '部署基础服务 / Services  ' '检查网络、磁盘和服务日志 / Check the log, disk space and registry access.'
     if ! quiet python3 -I -B install.py; then

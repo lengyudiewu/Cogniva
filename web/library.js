@@ -511,12 +511,22 @@ window.Library=(()=>{
   const el=dialog(t('compile'),spinner(),'aWide')
   const body=el.querySelector('.aModalBody')
   let config
+  function saveLearning(enable){
+   const save=async()=>{
+    const result=await send('automatic',{enable:enable?'1':'0'})
+    if(result?.automatic!==enable)throw Error(msg('api.operation_failed'))
+   }
+   // Track the confirmed write separately from the subsequent panel refresh.
+   return typeof trackedAction==='function'?trackedAction({type:'learning'},save):save()
+  }
   async function showLearning(){
+   if(!el.open)return
    config=await send('settings')
    if(!el.open)return
    const m=config.extraction||config.models.find(x=>x.key===config.model)
    const model=[m?.name,m?.provider].filter(Boolean).join(' · ')||t('chooseExtraction')
    const on=config.automatic||config.legacy
+   const mode=config.documentSearch||'combined'
    body.innerHTML=`<section style="overflow-wrap:anywhere">
      <label class="aCheck"><input type="checkbox" role="switch" data-learning ${on?'checked':''} ${!on&&(!config.ready||!config.model)?'disabled':''}><strong>${t('learning')}</strong></label>
      <p><small>${t('learningTip')}</small></p>
@@ -525,23 +535,53 @@ window.Library=(()=>{
      <p><small>${t('learningScope')}</small></p>
      ${config.legacy?`<p>${t('legacyLearning')} ${button('upgradeLearning',t('learning'),'refresh')}</p>`:''}
      <details data-receipts ${on?'open':''}><summary>${t('learningHistory')}</summary><div aria-live="polite">${spinner()}</div></details>
-    </section><h3>${t('workflows')}</h3><small>${t('workflowTip')}</small><div class="aProcesses">${spinner()}</div>`
+    </section>
+    <section class="aProcess"><div><label for="aDocumentSearch"><strong>${t('documentSearch')}</strong></label>
+    <small id="aSearchHelp">${t('documentSearchHint')}</small></div>
+    <select id="aDocumentSearch" aria-describedby="aSearchHelp">${['combined','literal'].map(k=>`<option value="${k}" ${mode===k?'selected':''}>${t('search_'+k)}</option>`).join('')}</select>
+    <small role="status" data-search-status></small></section>
+    <h3>${t('workflows')}</h3><small>${t('workflowTip')}</small><div class="aProcesses">${spinner()}</div>`
    const toggle=body.querySelector('[data-learning]')
    toggle.onchange=()=>run(el,toggle,async()=>{
     const enable=toggle.checked
-    try{await send('automatic',{enable:enable?'1':'0'})}
+    try{await saveLearning(enable)}
     catch(e){toggle.checked=!enable;throw e}
     notice(t('changed'))
     await showLearning()
    })
+   const selector=body.querySelector('#aDocumentSearch')
+   const feedback=body.querySelector('[data-search-status]')
+   selector.onchange=()=>run(el,selector,async()=>{
+    const wanted=selector.value
+    feedback.textContent=''
+    try{
+     const saved=await send('document-search',{mode:wanted})
+     if(saved.documentSearch!==wanted)throw Error(msg('api.operation_failed'))
+     config.documentSearch=wanted
+     feedback.textContent=t('changed')
+     if(S?.query&&!S.lock&&!S.graph&&['all','library','notes'].includes(S.shelf))await refresh(true)
+    }catch(e){selector.value=config.documentSearch||'combined';throw e}
+   })
    const receipts=body.querySelector('[data-receipts] div')
-   send('recent-learning').then(({items,memories})=>{
+   const experience=m=>button('learned',(m.change?t('memory_'+m.change)+' · ':'')+m.title,'book','',m.uri,'data-owner="'+safe(m.role)+'"')
+   async function loadReceipts(){
+    const {items,memories}=await send('recent-learning')
     if(!receipts.isConnected)return
-    receipts.innerHTML=memories.map(m=>`<div class="aProcess">${button('learned',m.title,'book','',m.uri,'data-owner="'+safe(m.role)+'"')}<small>${safe(known(m.role))}</small></div>`).join('')+
-      (items.length?`<small>${t('learningResults')}</small>`:t('noRecords'))+
-      items.map(r=>`<div class="aProcess"><div><strong>${safe(r.source)}</strong><small>${safe([known(r.role),t(r.kind),renderTime(r.time,true),known(r.state)].join(' · '))}</small></div>
-       ${r.state!=='unconfirmed'?button('learnSource',t('learnSource'),'forward','',r.session,`data-owner="${safe(r.role)}"`):''}</div>`).join('')
-   }).catch(e=>{receipts.textContent=e.message})
+    const linked=new Set(items.flatMap(r=>(r.changes||[]).map(m=>m.uri)))
+    const others=memories.filter(m=>!linked.has(m.uri))
+    receipts.innerHTML=(items.length?`<small>${t('learningResults')}</small>`+button('reloadReceipts',t('reloadReceipts'),'refresh'):t('noRecords'))+
+     items.map(r=>`<div class="aProcess"><div><strong>${safe(r.source)}</strong><small>${safe([known(r.role),t(r.kind),renderTime(r.time,true),known(r.state)].join(' · '))}</small>
+      ${r.changes?.length===0?`<small>${t('noExperienceChange')}</small>`:''}
+      ${(r.changes||[]).map(experience).join('')}</div>
+      ${r.state!=='unconfirmed'?button('learnSource',t('learnSource'),'forward','',r.session):''}</div>`).join('')+
+     (others.length?`<small>${t('otherExperience')}</small>`:'')+
+     others.map(m=>`<div class="aProcess">${experience(m)}<small>${safe(known(m.role))}</small></div>`).join('')
+   }
+   receipts.onclick=e=>{
+    const reload=e.target.closest('[data-lib=reloadReceipts]')
+    if(reload){e.stopPropagation();run(el,reload,loadReceipts)}
+   }
+   loadReceipts().catch(e=>{receipts.textContent=e.message})
    await loadJobs()
   }
   async function loadJobs(){
@@ -560,7 +600,7 @@ window.Library=(()=>{
     return `<section class="aProcess"><div><strong>${t(key)}</strong>
        <small class="${waiting?'isWorking':''}">${safe(known(latest?.status||'notStarted'))}${stamp?' · '+safe(stamp):''}${latest?.status==='completed'?' · '+t('outputs',{n:count}):''}</small>
        ${val.auto?`<small>${t('scheduled')} ${safe(renderTime(val.next,true))}</small>`:''}</div>
-       <div class="aTools">${button('auto',t(val.auto?'pauseAuto':'daily'),'clock','',key,enabled||val.auto?'':'disabled')}
+       <div class="aTools">${button('auto',t(val.auto?'pauseAuto':'daily'),'clock','',key,val.auto?'data-pause="1"':enabled?'':'disabled')}
        ${button('run',t('run'),'refresh','tint',key,enabled&&!waiting?'':'disabled')}</div></section>`
    }).join('')
    const list=`<div class="aProcesses">${section()}</div>`
@@ -576,17 +616,21 @@ window.Library=(()=>{
      if(!await showPanel('model:extract')&&el.open)throw Error(msg('ui.target_missing'))
      return
     }
-    if(b.dataset.lib==='upgradeLearning'){await send('automatic',{enable:'1'});return showLearning()}
+    if(b.dataset.lib==='upgradeLearning'){await saveLearning(true);return showLearning()}
     if(['learnSource','learned'].includes(b.dataset.lib)){
      const panel=b.closest('.aProcess')
      const old=panel.nextElementSibling
-     if(old?.classList.contains('aLearningText'))return old.remove()
+     if(old?.classList.contains('aLearningText')){
+      old.remove()
+      if(old.dataset.ref===b.dataset.val)return
+     }
+     panel.pendingSource=b
      const source=b.dataset.lib==='learned'?await send('learned-experience',{role:b.dataset.owner,uri:b.dataset.val}):await send('learning-source',{session:b.dataset.val})
-     if(!el.open)return
-     panel.insertAdjacentHTML('afterend',`<div class="aLearningText">${source.messages.map(m=>`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${safe(m.text)}</p>`).join('')||t('noRecords')}</div>`)
+     if(!el.open||panel.pendingSource!==b)return
+     panel.insertAdjacentHTML('afterend',`<div class="aLearningText" data-ref="${safe(b.dataset.val)}">${source.messages.map(m=>`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${safe(m.text)}</p>`).join('')||t('noRecords')}</div>`)
      return
     }
-    const job=b.dataset.val,manual=b.dataset.lib==='run',pausing=b.dataset.lib==='auto'&&b.textContent.trim()===t('pauseAuto')
+    const job=b.dataset.val,manual=b.dataset.lib==='run',pausing=b.dataset.lib==='auto'&&b.dataset.pause==='1'
     if(!pausing&&!await askConfirm(t(job),t('compileConsent'),t(manual?'run':'daily')))return
     const args=manual?{request:crypto.randomUUID()}:{auto:pausing?'0':'1'}
     await send('compile',{job,...args})

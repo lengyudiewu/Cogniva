@@ -122,7 +122,11 @@ function renderBinding(s){
  ${info}${p&&!d?`<p>${esc(p.machine)} · ${msg('ui.id')} <b>${esc(p.code)}</b></p><p>${pcScope(p)}</p>`:d?`<small class="joinNote">${pcScope(d)}</small>${waitingDevice(p)}`:!state.desktopHash?`<small class="joinNote bad">${msg('ui.codex_connector_missing_check_installation')}</small>`:''}
  <div class="memberActions">${!team?deskButton('probe-pc',refreshMark+msg('ui.check_again'),'softBtn'):''}${control}${team&&d?deskButton('to-codex',icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
  const box=$('#cxBinding')
- if(box.dataset.last!==html){box.innerHTML=html;box.dataset.last=html}
+ if(box.dataset.last!==html){
+  box.innerHTML=html;box.dataset.last=html
+  if(p||waitingForPC)memberFeedback('codex','waiting')
+  else if(d?.online)memberFeedback('codex','completed')
+ }
 }
 const collapsedSections=new Set()
 let openGroups=new Set(),groupInit=false,cxModels=new Map(),cxEfforts=new Map(),cxSpeeds=new Map(),cxDrafts=new Map()
@@ -340,13 +344,59 @@ function showConversation(){
  }
 }
 const providers={grok:{name:'Grok Bot',host:'Grok',glyph:'G'},dot:{name:'Dots',host:'ChatGPT',glyph:'D'}}
+function memberTargets(){
+ return {hermes:'Hermes',codex:msg('ui.local_codex'),...Object.fromEntries(Object.entries(providers).map(([k,v])=>[k,v.name]))}
+}
 let memberPhase={verify:msg('ui.grok_verify'),rejected:msg('ui.grok_rejected'),recovery:msg('ui.grok_recovery'),expired:msg('ui.dot_expired'),local:msg('ui.not_connected'),new:msg('ui.not_connected'),disabled:msg('ui.disabled'),pairing:msg('ui.pairing'),approval:msg('ui.pending_approval'),subscribe:msg('ui.pending_subscription'),routine:msg('ui.set_up_wake_up'),checking:msg('ui.checking'),ready:msg('ui.connected'),error:msg('ui.check_failed')}
 translations.push(()=>{memberPhase={verify:msg('ui.grok_verify'),rejected:msg('ui.grok_rejected'),recovery:msg('ui.grok_recovery'),expired:msg('ui.dot_expired'),local:msg('ui.not_connected'),new:msg('ui.not_connected'),disabled:msg('ui.disabled'),pairing:msg('ui.pairing'),approval:msg('ui.pending_approval'),subscribe:msg('ui.pending_subscription'),routine:msg('ui.set_up_wake_up'),checking:msg('ui.checking'),ready:msg('ui.connected'),error:msg('ui.check_failed')}})
 let grokAgent=''
 const cloudApi=(op,provider,data={})=>api('members/'+op,{provider,...(provider==='grok'?{bot:grokAgent}:{}),...data})
+// Shared by the Agent page and workspace navigation. Never infer a bot from its label.
+function memberPlatform(id){
+ return Object.hasOwn(memberTargets(),id)||Object.hasOwn(providers,id.split(':',1)[0])
+}
+function memberContext(){
+ const panel=$('#cxDialog[open] #cloudGuide')
+ if(panel?.dataset.member)return {type:'team',id:panel.dataset.member,phase:panel.dataset.phase}
+ if($('#cxDialog[open] #cxGuide'))return {type:'team',id:'codex'}
+ return null
+}
+function memberFeedback(id,state){
+ window.workFeedback?.({type:'team',id},state)
+}
+function guidePhase(panel,k,s){
+ const id=s.agent?k+':'+s.agent:k
+ panel.dataset.member=id;panel.dataset.phase=s.phase
+ if(s.phase==='ready')memberFeedback(id,'completed')
+ else if(['error','recovery','rejected','expired'].includes(s.phase))memberFeedback(id,'failed')
+ else if(!['new','disabled','local'].includes(s.phase))memberFeedback(id,'waiting')
+}
+async function memberTarget(id,valid=()=>true){
+ if(!valid())return null
+ if(!memberPlatform(id))return Portal.member(id)
+ if(id==='hermes')return $('#hrHealth')?.closest('.memberBox')
+ if(id==='codex'){
+  const box=$('#cxBinding')
+  return box?.querySelector('[data-desk=approve],[data-desk=guide],[data-desk=manage]')||box
+ }
+ const [k,agent,...extra]=id.split(':')
+ const card=$('[data-platform="'+k+'"]')
+ if(!card||extra.length)return null
+ if(agent===undefined)return card
+ if(!/^[a-z0-9_-]{1,100}$/i.test(agent))return null
+ const current=memberContext()
+ if(current?.id===id)return current.phase==='error'?null:$('#cloudGuide')
+ if($('#cxDialog[open]'))return null
+ const live=()=>valid()&&card.isConnected
+ await cloudModal(k,'state',agent,live)
+ return live()&&memberContext()?.id===id?$('#cloudGuide'):null
+}
+function memberLabel(items,item){
+ return items.some(other=>other!==item&&other.name===item.name)?item.name+' · '+(item.id||item.agent):item.name
+}
 function botPicker(s){
  if(!(s.bots?.length>1))return ''
- return `<select class="botPicker" aria-label="${msg('ui.bot_name')}">${s.bots.map(b=>`<option value="${esc(b.id)}" ${b.id===s.agent?'selected':''}>${esc(b.name)}</option>`).join('')}</select>`
+ return `<select class="botPicker" aria-label="${msg('ui.bot_name')}">${s.bots.map(b=>`<option value="${esc(b.id)}" ${b.id===s.agent?'selected':''}>${esc(memberLabel(s.bots,b))}</option>`).join('')}</select>`
 }
 root.addEventListener('change',e=>{
  if(!e.target.matches('.botPicker'))return
@@ -371,15 +421,17 @@ function cloudCard(k,s,full){
  <div class="memberActions">${k==='grok'&&s.agent&&ready?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready?msg('ui.connection_details'):msg(s.hasGuide||s.binding?'join.resume':full?'ui.instructions':'ui.connect'),ready&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
 }
 function detect(k){return detectCloud(k,()=>true)}
-async function detectCloud(k,valid){
+async function detectCloud(k,valid,expected=''){
  const epoch=sessionEpoch,page=generation
  const node=document.querySelector('[data-platform="'+k+'"]')
  const serial=node?(node.readSeq=(node.readSeq||0)+1):0
  let data
  const bot=grokAgent
- try{data=await cloudApi('state',k)}catch(e){data={phase:'error',reason:e.message}}
+ try{data=await cloudApi('state',k,expected?{bot:expected}:{})}catch(e){data={phase:'error',reason:e.message}}
+ if(expected&&node&&serial!==node.readSeq)return null
+ if(expected&&data.agent!==expected)throw Error(data.reason||msg('api.connection_changed'))
  if(epoch!==sessionEpoch||page!==generation||node&&(!node.isConnected||serial!==node.readSeq)||!valid(data))return data
- if(k==='grok'&&(bot!==grokAgent||$('#cxDialog[open] #wakeRead')))return data
+ if(k==='grok'&&((!expected&&bot!==grokAgent)||$('#cxDialog[open] #wakeRead')))return data
  if(k==='grok'&&data.agent)grokAgent=data.agent
  if(node?.isConnected){
   const html=cloudCard(k,data,!!node.closest('.roster'))
@@ -422,6 +474,7 @@ function grokSetup(s){
  function stop(){
   clearTimeout(timer)
   serial++
+  panel.dataset.phase='error';memberFeedback(panel.dataset.member,'failed')
   panel.querySelectorAll('input').forEach(i=>i.value='')
   panel.innerHTML='<p class="bad" role="alert">'+msg('api.connection_changed')+'</p>'+deskButton('cloud',msg('ui.check_again'),'softBtn','grok')
  }
@@ -447,7 +500,8 @@ function grokSetup(s){
    if(!manual&&v.revision!==current.revision){stop();return}
    paintCard(v)
    if(manual)until=Date.now()+120000
-   if(find('hookURL')&&!find('wakeSubmit').hidden&&v.revision===current.revision&&v.phase===current.phase){
+   if(find('hookURL')&&v.revision===current.revision&&v.phase===current.phase){
+    if(!grokWrites.has(bot))find('wakeSubmit').hidden=false
     text('wakeStatus','gw.unchanged');text('cloudError','');return
    }
    if(!manual&&current.phase===v.phase&&current.grokWake===v.grokWake&&current.revision===v.revision){
@@ -509,11 +563,12 @@ function grokSetup(s){
   }catch{
    if(!active())return
    text('wakeStatus','')
+   memberFeedback(panel.dataset.member,'failed')
    text('cloudError',stage==='read'?'gw.readFail':stage==='save'?'gw.saveFail':saved?'gw.partial':'gw.verifyFail')
+   // An uncertain write must be checked before retry. Keep input in this dialog only.
    if(stage!=='read'){
     const submit=find('wakeSubmit')
     if(submit)submit.hidden=true
-    if(stage==='save'){find('hookKey').value='';find('hookURL').value=''}
    }
   }finally{
    grokWrites.delete(bot)
@@ -521,7 +576,7 @@ function grokSetup(s){
   }
  }
  function draw(v,note=''){
-  current=v;paintCard(v)
+  current=v;paintCard(v);guidePhase(panel,'grok',v)
   const phase=v.phase,form=phase==='routine'||editing
   const waiting=phase==='checking',canTest=['verify','rejected'].includes(phase)
   const wake=waiting&&['sending','delivered','acknowledged'].includes(v.grokWake)?v.grokWake:'waiting'
@@ -554,19 +609,19 @@ function grokSetup(s){
  draw(s);poll()
 }
 
-async function cloudModal(k,action='state'){
+async function cloudModal(k,action='state',expected='',valid=()=>true){
  // A card can outlive its selection, and detect can adopt the default Bot.
  const ticket=++cloudOpenSeq,epoch=sessionEpoch,page=generation,origin=root.firstElementChild
  const opened=$('#cxDialog[open]'),selected=grokAgent
- const live=s=>ticket===cloudOpenSeq&&epoch===sessionEpoch&&page===generation&&origin?.isConnected&&
-  opened===$('#cxDialog[open]')&&(k!=='grok'||selected===grokAgent||(!selected&&grokAgent===s?.agent))
- try{await openCloud(k,action,live)}
+ const live=s=>valid()&&ticket===cloudOpenSeq&&epoch===sessionEpoch&&page===generation&&origin?.isConnected&&
+  opened===$('#cxDialog[open]')&&(k!=='grok'||selected===grokAgent||expected&&grokAgent===expected||(!selected&&grokAgent===s?.agent))
+ try{await openCloud(k,action,live,expected)}
  catch(ex){if(live())throw ex}
 }
-async function openCloud(k,action,live){
+async function openCloud(k,action,live,expected){
  const p=providers[k]
- const input=action==='invite'?{route:$('#botRoute')?.value||'named',add:$('#botName')?.dataset.add||'',name:$('#botName')?.value.trim()||p.name}:{}
- const guide=$('#cloudGuide')?.dataset
+ const input=action==='invite'?{binding:'',route:$('#botRoute')?.value||'named',add:$('#botName')?.dataset.add||'',name:$('#botName')?.value.trim()||p.name}:{}
+ const guide=$('#cxDialog[open] #cloudGuide')?.dataset
  if(action==='install-dot'||action==='event-test'){input.bot=guide.bot;input.binding=guide.binding}
  if(action==='invite'&&guide?.renew===k&&!$('#botName')){
   const valid=id=>id&&!/^(null|undefined)$/i.test(id)&&!/\s/.test(id)
@@ -575,9 +630,12 @@ async function openCloud(k,action,live){
   if(k==='grok')input.bot=guide.bot
  }
  if(action==='invite'&&$('#botName')?.required&&!$('#botName').value.trim())throw Error(msg('guide.name'))
- let s=action==='add-bot'?{phase:'new'}:action==='state'?await detectCloud(k,live):await cloudApi(action,k,input)
- if(!live(s))return
+ let s=action==='add-bot'?{phase:'new'}:action==='state'?await detectCloud(k,live,expected):await cloudApi(action,k,input)
+ if(!s||!live(s))return
  if(s.phase==='error'&&s.reason)throw Error(s.reason)
+ if(guide?.bot&&action==='state'&&(guide.bot!==s.agent||guide.binding&&guide.binding!==s.binding)){
+  throw Error(msg('api.connection_changed'))
+ }
  if(action==='state'&&$('#botName')&&['new','disabled'].includes(s.phase)){
   $('#cloudError').textContent=''
   $('#guideStatus').textContent=msg('gw.unchanged')
@@ -642,6 +700,7 @@ async function openCloud(k,action,live){
  }
  if(action!=='state')detect(k)
  const panel=$('#cloudGuide')
+ guidePhase(panel,k,s)
  if(s.code||['expired','subscribe','checking','approval','pairing'].includes(s.phase)){
   let timer,reading=false
   panel.resumePoll=()=>{if(!reading){clearTimeout(timer);poll()}}
@@ -652,11 +711,22 @@ async function openCloud(k,action,live){
    reading=false
    if(!panel.isConnected||!panel.closest('dialog')?.open)return
    const feedback=panel.querySelector('#guideStatus')
-   if(status.phase==='error')feedback.textContent=status.reason||msg('ui.check_failed')
-   else if(feedback.textContent!==msg('ui.checked'))feedback.textContent=''
+   if(status.phase!=='error'&&s.agent&&(status.agent!==s.agent||s.binding&&status.binding!==s.binding)){
+    panel.innerHTML='<p class="bad" role="alert">'+msg('api.connection_changed')+'</p>'
+    panel.dataset.phase='error';memberFeedback(panel.dataset.member,'failed')
+    return
+   }
+   if(status.phase==='error'){
+    feedback.textContent=status.reason||msg('ui.check_failed')
+    memberFeedback(panel.dataset.member,'failed')
+   }
+   else if(feedback.textContent!==msg('ui.checked')&&feedback.textContent){
+    feedback.textContent=''
+    guidePhase(panel,k,status)
+   }
    if(status.phase!=='error'&&(status.phase!==s.phase||!!status.subscribed!==!!s.subscribed||
       s.phase==='pairing'&&(!!s.code!==!!status.hasGuide||s.binding!==status.binding))){
-    try{await cloudModal(k)}catch(ex){if(panel.isConnected)panel.querySelector('#cloudError').textContent=ex.message}return
+    try{await cloudModal(k,'state',s.agent||'')}catch(ex){if(panel.isConnected)panel.querySelector('#cloudError').textContent=ex.message}return
    }
    timer=setTimeout(poll,4000)
   }
@@ -836,7 +906,12 @@ root.addEventListener('click',async e=>{
   const label=b.innerHTML
   b.disabled=true;b.textContent=msg('ui.checking')
   try{await cloudModal(id,k==='cloud'?'state':k)}
-  catch(ex){if($('#cloudError'))$('#cloudError').textContent=ex.message;else error(ex)}
+  catch(ex){
+   if(!b.isConnected)return
+   const context=memberContext()
+   if(context)memberFeedback(context.id,'failed')
+   if($('#cloudError'))$('#cloudError').textContent=ex.message;else error(ex)
+  }
   finally{b.disabled=false;b.innerHTML=label}
   return
  }
@@ -905,6 +980,14 @@ root.addEventListener('click',async e=>{
  if(k==='approve'){
   b.disabled=true
   try{await desktopApi('approve',{code:id})}
+  catch(ex){
+   if(!b.isConnected)return
+   memberFeedback('codex','failed')
+   let problem=b.parentElement.querySelector('[role=alert]')
+   if(!problem){problem=document.createElement('small');problem.setAttribute('role','alert');b.before(problem)}
+   problem.textContent=ex.message
+   return
+  }
   finally{b.disabled=false}
  }
  if(k==='forget'){
@@ -952,9 +1035,10 @@ document.addEventListener('keydown',e=>{
 })
 
 // Use the signed-in owner's outstanding invite and Paperclip's native consent.
-async function pairPage(id){
+async function pairPage(id,prior=null){
  const epoch=sessionEpoch
- const current=()=>epoch===sessionEpoch
+ let page=generation
+ const current=()=>epoch===sessionEpoch&&page===generation
  const manual=()=>current()&&location.replace(location.pathname+'?manual=1')
  const base='/api/dot-mcp/requests/'+id
  const native=async(path,code)=>{
@@ -967,9 +1051,9 @@ async function pairPage(id){
  const actions=`<button class="softBtn" id="manualPair">${msg('guide.manual_pair')}</button><button class="softBtn" id="readAgain">${msg('ui.check_again')}</button>`
  const wire=()=>{
   $('#manualPair').onclick=manual
-  $('#readAgain').onclick=()=>current()&&location.reload()
+  $('#readAgain').onclick=()=>current()&&pairPage(id,prior)
  }
- frame(`<p>${msg('ui.checking')}</p>`,label)
+ frame(`<p>${msg('ui.checking')}</p>`,label);page=generation
  try{
   const req=await native('')
   if(!current())return
@@ -979,10 +1063,16 @@ async function pairPage(id){
   if(!items.length||items.some(item=>item.kind!=='dot'&&item.kind!=='grok'))throw Error()
   const client=`<b>${esc(req.clientName)}</b><p>${esc(req.clientOrigin||req.redirectOrigin)}</p>
    <small>${msg('guide.callback')} ${esc(req.redirectOrigin)}</small>`
-  frame(`${client}<label>${msg('ui.connect_members')}<select id="pendingAgent">${items.length>1?`<option value="" disabled selected>— ${msg('ui.connect_members')} —</option>`:''}${items.map((item,i)=>`<option value="${i}">${item.kind==='dot'?'Dots':'Grok Bot'} · ${esc(item.name)}</option>`).join('')}</select></label>
+  frame(`${client}<label>${msg('ui.connect_members')}<select id="pendingAgent">${items.length>1||prior?`<option value="" disabled selected>— ${msg('ui.connect_members')} —</option>`:''}${items.map((item,i)=>`<option value="${i}">${item.kind==='dot'?'Dots':'Grok Bot'} · ${esc(memberLabel(items,item))}</option>`).join('')}</select></label>
    <div id="grantPreview"></div><div class="row actions">${actions}<button class="primary" id="grantApprove" disabled>${msg('guide.allow')}</button></div>`,label)
+  page=generation
   const select=$('#pendingAgent'),preview=$('#grantPreview'),approve=$('#grantApprove')
   wire()
+  if(prior){
+   const index=items.findIndex(item=>item.kind===prior.kind&&item.agent===prior.agent&&item.binding===prior.binding)
+   select.value=index<0?'':String(index)
+  }
+  $('#readAgain').onclick=()=>current()&&pairPage(id,select.value===''?null:items[Number(select.value)])
   let grant,timer,seq=0
   const remaining=guide=>Date.parse(guide.expires)-Date.now()-15000
   const invalid=()=>{
@@ -1024,10 +1114,11 @@ async function pairPage(id){
     location.replace(dest.href)
    }catch{if(current()){invalid();$('#readAgain').disabled=false}}
   }
-  await show()
+  if(prior&&select.value==='')invalid()
+  else await show()
  }catch{
   if(!current())return
-  frame(`<p role="alert">${msg('guide.invalid')}</p><div class="row actions">${actions}</div>`,label)
+  frame(`<p role="alert">${msg('guide.invalid')}</p><div class="row actions">${actions}</div>`,label);page=generation
   wire()
  }
 }

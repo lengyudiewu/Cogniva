@@ -347,9 +347,20 @@ async function exportCert(form){
   else link.click()
  }
 }
+function siteAddress(host){
+ const language=localStorage.getItem('cogniva.language')
+ return 'https://'+host+(availableLanguages.includes(language)?'/'+siteLanguagePrefix+language:'')
+}
+function siteLink(host){
+ const url='https://'+esc(host)
+ return '<a href="'+esc(siteAddress(host))+'" target="_blank" rel="noopener noreferrer">'+url+'</a>'
+}
 function sitePanel(){
  if(!state.site)return ''
+ const s=state.site
+ const other=location.hostname===s.domain&&ipSite(s)?s.address:s.domain
  return `<section class="panel"><h2>${msg('ui.site_address')}</h2><p class="muted">${esc(location.origin)}</p>
+ ${other&&other!==location.hostname?'<small class="siteHint">'+msg('ui.site_alternate')+' '+siteLink(other)+'</small>':''}
  <form id="siteSettings">${domainFields()}
  <small class="siteHint">${msg('ui.site_reconnect')}</small>
  <button type="submit" class="primary">${msg('ui.site_apply')}</button></form>${certPanel()}</section>`
@@ -374,7 +385,8 @@ async function bindSite(form){
  fields.forEach(el=>el.disabled=true)
  try{
   if(!name&&!setup)throw Error(msg('api.domain_invalid'))
-  if(name){
+  const keep=setup&&name===state.site.domain&&$('#certMode').value==='keep'
+  if(name&&!keep){
    status.hidden=false;status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
    const payload=await certPayload(form,name)
    if(!form.isConnected)return
@@ -383,14 +395,24 @@ async function bindSite(form){
    state.site=site
   }
   if(setup){
-   await api('zone',{zone})
+   try{await api('zone',{zone})}
+   catch(e){
+    if(!name||keep||!form.isConnected)throw e
+    // The domain is already live. Reopen with the committed certificate, not the upload.
+    siteSetup()
+    $('#zone').value=zone
+    clock()
+    $('#siteStatus').hidden=false
+    $('#siteStatus').textContent=msg('ui.site_zone_retry',{address:name})+' '+e.message
+    return
+   }
    if(!form.isConnected)return
    state.zone=zone
    return choose()
   }
   if(name!==location.hostname){
    status.hidden=false;status.textContent=msg('ui.site_open')
-   location.replace('https://'+state.site.domain+'/')
+   location.replace(siteAddress(state.site.domain))
   }else{
    form.closest('section').outerHTML=sitePanel()
    $('#siteStatus').hidden=false;$('#siteStatus').textContent=msg('ui.site_ready')
@@ -408,7 +430,7 @@ function choose(){
  const site=state.site
  if(site&&!state.zone)return siteSetup()
  const pickZone=!site||!state.zone
- frame(`${site?.domain?'<p class="muted">'+esc('https://'+site.domain)+'</p>':''}
+ frame(`${site?.domain?'<p class="siteHint">'+msg('ui.site_enabled')+' '+siteLink(site.domain)+'</p>':''}
  <p class="lead">${msg(pickZone?'ui.choose_your_time_zone_and_whether_to':'ui.site_choose_assistant')}</p>${pickZone?zonePicker():''}
  ${assistantCard()}
  <div class="row actions">${act('skip',msg('ui.skip_for_now'))}${act('install',msg('ui.next')+icon('arrow',16),'primary')}</div>`,msg('ui.choose_assistant'),1)
@@ -426,15 +448,15 @@ function serviceRows(data={}){
  return `<div class="service"><span>${title}</span><span class="state ${ok===false?'bad':ok?'good':''}">${ok===false?msg('ui.unavailable'):ok?msg('ui.ready'):msg('ui.checking')}</span></div>`
  }).join('')
 }
-async function check(refreshing=false){
+async function check(refreshing=false,attempt=0){
  const seq=++generation
- try{await checkServices(seq,refreshing)}
+ try{await checkServices(seq,refreshing,attempt)}
  catch(e){
   if(seq!==generation||!$('#checkText'))return
   $('#checkText').textContent=e.message
  }
 }
-async function checkServices(seq,refreshing){
+async function checkServices(seq,refreshing,attempt){
  if($('#returnChannel'))$('#returnChannel').hidden=true
  if($('#finish'))$('#finish').disabled=true
  if(!refreshing){$('#services').innerHTML=serviceRows();$('#checkText').textContent=msg('ui.checking_services')}
@@ -445,6 +467,10 @@ async function checkServices(seq,refreshing){
  if(seq!==generation||!$('#services'))return
  const channels=cfg().active?Object.keys(cfg().channels||{}):[]
  const display={...result}
+ // A domain change restarts Paperclip. Only the setup review waits for it.
+ const restarting=$('#finish')&&result.paperclip===false
+ const retryDelay=restarting&&[2000,4000,6000,8000][attempt]
+ if(retryDelay)display.paperclip=null
  if(pending)display.assistant=s.online?true:s.failed?false:null
  for(const k of channels)display['channel.'+k]=!pending||s.live?.[k]==='connected'?true:channelFailed(s.live?.[k])?false:null
  $('#services').innerHTML=serviceRows(display)
@@ -488,6 +514,11 @@ async function checkServices(seq,refreshing){
  if($('#finish')){
   $('#finish').disabled=!passed
   $('#returnChannel').hidden=!pending||!channels.length
+ }
+ if(restarting&&!retryDelay)return
+ if(retryDelay){
+  $('#checkText').textContent=msg('ui.checking_services')
+  return tick(()=>check(true,attempt+1),retryDelay)
  }
  if(pending){
   const waiting=channels.filter(k=>s.live?.[k]!=='connected').map(k=>platforms[k]||k)
@@ -538,13 +569,11 @@ function settings(){
 function workFeatures(){
  const hub=()=>{memberPage=0;connectionState=null;return Portal.mount()}
  const service=()=>$('.dashboard .health')
- const memberPlatform=id=>id==='hermes'||id==='codex'||Object.hasOwn(providers,id)
- const memberTarget=id=>memberPlatform(id)?
-  (id==='hermes'?$('#hrHealth'):id==='codex'?$('#cxBinding'):$('[data-platform="'+id+'"]'))?.closest('.memberBox'):Portal.member(id)
  const features={
   home:{name:msg('ui.home'),nav:true,render:overview,mount:hub},
   chat:{name:msg('ui.chats'),nav:true,render:chatPage,mount:mountChat},
-  team:{name:'Agent',nav:true,render:teamPage,mount:syncDesk,objectPage:id=>memberPlatform(id)?'team':'office',locate:memberTarget},
+  team:{name:'Agent',nav:true,render:teamPage,mount:syncDesk,targets:typeof memberTargets==='function'?memberTargets():{},
+   objectPage:id=>typeof memberPlatform==='function'&&memberPlatform(id)?'team':'office',locate:typeof memberTarget==='function'?memberTarget:Portal.member},
   schedule:{name:msg('ui.schedules'),nav:true,render:Planner.page,mount:Planner.mount,locate:Planner.locate},
   library:{name:msg('ui.knowledge'),nav:true,render:Library.page,mount:Library.mount,locate:Library.documentAt},
   lock:{name:msg('ui.credentials'),nav:true,render:Library.page,mount:Library.mount},
@@ -554,9 +583,13 @@ function workFeatures(){
   backups:{name:msg('cal.backups'),tab:msg('cal.backups'),render:settings,mount:Planner.mount},
   services:{name:msg('ui.show_services'),parent:'home',select:service},
   check:{name:msg('ui.recheck_services'),parent:'home',select:service},
-  task:{name:msg('hub.tasks'),parent:'home',select:()=>Portal.tasks(),locate:id=>Portal.detail(id)},
-  report:{name:msg('lib.briefing'),parent:'library',select:Library.reports,locate:Library.reportAt},
-  model:{name:msg('ui.model_settings'),open:openModelSettings,targets:modelTargets()},
+  task:{name:msg('hub.tasks'),icon:'doc',parent:'home',select:()=>Portal.tasks(),locate:id=>Portal.detail(id)},
+  report:{name:msg('lib.briefing'),icon:'book',parent:'library',select:Library.reports,locate:Library.reportAt},
+  model:{name:msg('ui.model_settings'),icon:'sliders',open:openModelSettings,targets:modelTargets(),placement:'settings',
+   section(){
+    return `<section class="panel"><div class="row"><h2>${msg('ui.model')}</h2>${act('edit',this.name,'link','model')}</div>
+    <small>${cfg().active?msg('ui.assistant_group')+' · ':''}${msg('ui.knowledge_group')}</small></section>`
+   }},
   learning:{name:msg('lib.learning'),parent:'library',select:Library.jobs,inPlace:true},
   channels:{name:msg('ui.channels_2'),enabled:!!active(),open:channelDestination}
  }
@@ -571,11 +604,12 @@ function workspace(){
  const features=workFeatures()
  if(!features[view]?.render)view='home'
  const item=features[view]
+ const sections=view==='settings'?'':Object.values(features).filter(f=>f.placement===view).map(f=>f.section()).join('')
  const nav=Object.entries(features).filter(([,f])=>f.nav).map(([k,f])=>`<button title="${esc(f.name)}" data-act="${k}" class="nav ${k===view||k===item.parent?'selected':''}">${icon(f.icon||k)}<span>${esc(f.name)}</span></button>`).join('')
  page(`<div id="desk" class="${state.collapsed?'compact':''}"><button class="veil" data-act="menu" aria-label="${msg('ui.close_menu')}"></button><aside><div class="row">${brand}<button class="toggle" data-act="collapse" aria-label="${msg('ui.toggle_navigation')}">${icon('collapse')}</button></div>
  <nav>${Portal.searchButton()}${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${esc(features.settings.name)}</button>${logout}</div>
  <button aria-expanded="false" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
- <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}</main></div>`,item.name)
+ <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}${sections}</main></div>`,item.name)
  clock()
  return mounted()
 }

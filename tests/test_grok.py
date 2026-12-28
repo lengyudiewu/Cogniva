@@ -329,6 +329,34 @@ class Grok(unittest.TestCase):
         self.assertEqual(self.web("list",bot=self.a)["items"][0]["id"],direct["id"])
         with self.assertRaises(cloud.Problem):self.assist("grok_send",id=auto["id"],prompt="Continue")
 
+    def test_missing_pending_invitation_cannot_create_another_bot(self):
+        self.phase("new")
+        writes=[]
+        def api(path,data=None,method=None):
+            if data is not None:writes.append(path)
+            if path==prefix+"grok-invitations" and data is None:return None
+            return self.pc(path,data,method)
+        with patch.object(cloud,"management",return_value=(prefix,api)):
+            with self.assertRaisesRegex(cloud.Problem,"api.connection_changed"):
+                self.web("invite",bot=self.a,binding="")
+        self.assertEqual(writes,[])
+
+    def test_resume_second_pending_by_identity_without_new_binding(self):
+        # Imported identities may share a name even if the UI prevents new duplicates.
+        self.phase("ready")
+        other=self.web("invite",add="1",name="South")["agent"]
+        self.db.execute("UPDATE external_members SET name='Same'")
+        self.phase("pairing")
+        before={k:v["binding"] for k,v in self.pc.bots.items()}
+        for key in (other,self.a):
+            state=self.web("state",bot=key)
+            self.assertTrue(state["hasGuide"])
+            self.assertEqual(self.web("guide",bot=key)["binding"],before[key])
+            self.assertEqual(self.web("invite",bot=key,binding="")["binding"],before[key])
+        self.assertEqual(before,{k:v["binding"] for k,v in self.pc.bots.items()})
+        with self.assertRaises(cloud.Problem):self.web("guide",bot=uid())
+        self.assertEqual(self.pc.verifies+self.pc.retries,0)
+
     def test_multiple(self):
         self.configure(self.a)
         b=self.web("invite",add="1",name="South")["agent"]

@@ -328,7 +328,7 @@ window.Portal=(()=>{
    finally{if(e.submitter)e.submitter.disabled=false}
   }
  }
- async function listTasks(reset=false){
+ async function listTasks(reset=false,offset=0){
   if(reset)taskPage=1
   const receipt=dialog(t('tasks')+(taskDay?' · '+dayLabel(taskDay):''),`<div class="hubControls hSplit">
     ${taskDay?act('tasks',t('showJobs'),'history'):pick('filter',t('status'),['all','todo','in_progress','in_review','done','blocked','backlog','cancelled'].map(v=>[v,t(v)]),filter||'all')}
@@ -340,6 +340,7 @@ window.Portal=(()=>{
   list.innerHTML=`${data.partial?`<small>${t('partial')}</small>`:''}<div class="hLines">${data.items.map(r=>line(r)).join('')||empty(t('noTasks'))}</div>
    ${Library.pager({page:taskPage,size:taskSize,data},true)}`
   Library.bindPages(list,(p,n)=>{taskPage=p;taskSize=n;listTasks().catch(warn)})
+  receipt.scrollTop=offset
  }
  async function approval(id){
   const body=dialog(t('approval'),busy(),'hMedium')
@@ -351,10 +352,10 @@ window.Portal=(()=>{
  }
  async function detail(id,b,people=[],trail){
   const via=b?.closest('.hDialogBody')?.trail
-  const chain=trail||{list:!!b?.closest('#hList')||!!via?.list,ids:(via?.ids||[]).slice(-16)}
+  const chain=trail||{offset:via?.offset??b?.closest('.hDialogBody')?.scrollTop,list:!!b?.closest('#hList')||!!via?.list,ids:(via?.ids||[]).slice(-16)}
   const parent=chain.ids.length?'task-back':chain.list?'tasks-back':''
   const body=dialog(t('record'),busy(),'hMedium',parent)
-  body.trail={list:chain.list,ids:[...chain.ids,id]}
+  body.trail={...chain,ids:[...chain.ids,id]}
   let task
   try{
    task=await call('task',{id})
@@ -365,6 +366,21 @@ window.Portal=(()=>{
    throw e
   }
   body.dataset.task=id
+  if(active()){
+   const ask=document.createElement('button')
+   ask.type='button';ask.className='aBtn';ask.textContent=msg('ui.guide_ask')
+   ask.onclick=()=>{
+    const top=body.scrollTop,query={taskPage,taskSize,taskDay,filter,owner}
+    close()
+    askAbout({type:'task',id},task.number||task.title,async valid=>{
+     if(!valid())return
+     ;({taskPage,taskSize,taskDay,filter,owner}=query)
+     const target=await detail(id,null,people,chain)
+     if(valid()&&target?.isConnected)target.scrollTop=top
+    }).catch(error)
+   }
+   body.closest('dialog').querySelector('.hDialogTop h2').after(ask)
+  }
   const creator=task.creator||personLabel(task.src)||(task.src?t('unlinked'):t('ownerTask'))
   const handler=task.assignee||personLabel(task.agent)||(task.agent?t('unlinked'):task.owner?t('ownerTask'):t('actorUnknown'))
   const kin=task.ancestor?'<h3>'+t('parent')+'</h3>'+line(task.ancestor):''
@@ -663,10 +679,10 @@ window.Portal=(()=>{
    case 'briefing':close();return showPanel('report')
    case 'readEdition':close();return showPanel('report:'+v)
    case 'tasks':filter=v;taskDay=b.dataset.day||'';owner='';return listTasks(true)
-   case 'tasks-back':return listTasks()
+   case 'tasks-back':return listTasks(false,modal.querySelector('.hDialogBody').trail?.offset)
    case 'task-back':{
-    const {ids,list}=modal.querySelector('.hDialogBody').trail
-    return detail(ids.at(-2),null,[],{list,ids:ids.slice(0,-2)})
+    const {ids,list,offset}=modal.querySelector('.hDialogBody').trail
+    return detail(ids.at(-2),null,[],{list,offset,ids:ids.slice(0,-2)})
    }
    case 'approval':return approval(v)
    case 'edit':if(dash){draft=structuredClone(layout);renderHome()}return

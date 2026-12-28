@@ -1,8 +1,9 @@
 """No network. Real workspace handlers, in-memory SQLite, fake native transport and models."""
+import json
 import sqlite3
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from test_learning import Store, knowledge, studio, team, viking
 import autolearn, desktop, delivery, plans, portal
 
@@ -197,6 +198,123 @@ class Automatic(unittest.TestCase):
             self.assertEqual(self.say("Check weights"),"毛重")
             self.assertEqual(self.call("recent-learning")["items"][0]["state"],"unconfirmed")
             self.assertEqual(call.call_count,1)
+
+    def test_literal_search_persists_filters_without_embedding_and_reverts(self):
+        self.assertEqual(self.call("settings")["documentSearch"],"combined")
+        self.switch()
+        before=studio.config(self.db)
+        self.call("document-search",mode="literal")
+        self.db.commit()
+        self.assertEqual(self.call("settings")["documentSearch"],"literal")
+        self.assertEqual(studio.config(self.db),dict(before,documentSearch="literal"))
+        root=viking.LIBRARY
+        files=[root+f"/{i:02d}.md" for i in range(15)]
+        observed=[]
+        def native(path,body=None,**kw):
+            observed.append(path)
+            tags=["origin=cogniva","kind=report","by=owner"]
+            if path=="search/grep":
+                self.assertEqual(body["pattern"],r"price\.73")
+                self.assertEqual(body["tags"],tags)
+                return dict(files=[*files,files[1],root+"/.hidden.md",viking.INBOX+"/outside.md"])
+            if path=="fs/attrs":
+                self.assertIn(kw["uri"],files)
+                return dict(attrs=dict(tags=tags if kw["uri"]!=files[-1] else []))
+            self.assertEqual(path,"search/find")
+            return dict(resources=[dict(uri=u,tags=tags,level=2) for u in files])
+        args=dict(shelf="library",query="price.73",kind="report",author="owner",size="10")
+        with patch.object(knowledge,"Client",return_value=native):
+            first=self.call("list",**args)
+            last=self.call("list",page="2",**args)
+            self.assertTrue(first["more"])
+            self.assertFalse(last["more"])
+            self.assertEqual([r["uri"] for r in first["items"]+last["items"]],files[:-1])
+            self.assertNotIn("search/find",observed)
+            with self.assertRaises(studio.Issue):self.call("document-search",mode="bad")
+            self.call("document-search",mode="combined")
+            self.call("list",**args)
+            self.assertIn("search/find",observed)
+
+    def test_receipt_uses_scoped_native_diff_not_independent_newest_memory(self):
+        self.switch()
+        self.say("工作台纠正")
+        db=self.db
+        sid,task=db.execute("SELECT session,task FROM learning_receipts").fetchone()
+        root="viking://user/workbench"
+        archive=root+"/sessions/"+sid+"/history/archive_001"
+        target=root+"/memories/experiences/quote.md"
+        changes=dict(adds=[dict(uri=target,memory_type="experiences",after="must not be exported"),
+                           dict(uri=target.replace("workbench","personal"),memory_type="experiences"),
+                           dict(uri=target.replace("quote","../escape"),memory_type="experiences")],
+                     updates=[dict(uri=target.replace("quote","net"),memory_type="experiences")])
+        client=Mock()
+        client.ls.return_value=dict(result=[])
+        def native(path,**kw):
+            if path=="tasks/"+task:return dict(status="completed",result=dict(memory_diff_uri=archive+"/memory_diff.json"))
+            self.assertEqual(path,"content/read")
+            return json.dumps(dict(archive_uri=archive,operations=changes))
+        client.side_effect=native
+        with patch.object(knowledge,"Client",return_value=client):
+            row=self.call("recent-learning")["items"][0]
+            self.assertEqual([m["change"] for m in row["changes"]],["adds","updates"])
+            self.assertEqual(row["changes"][0]["uri"],target)
+            self.assertNotIn("must not be exported",str(row))
+            archive=archive.replace(sid,"other")
+            client.reset_mock()
+            row=self.call("recent-learning")["items"][0]
+            self.assertIsNone(row["changes"])
+            self.assertEqual(client.call_count,1)
+            self.assertEqual(row["state"],"completed")
+
+    def test_team_correction_is_read_for_a_new_reference_and_retained_on_pause(self):
+        self.switch()
+        submit=dict(reference="case-1",task="纠正，改用净重",result="报价先扣包装")
+        team.execute(self.db,"dot","task_outcome",submit)
+        matched=team.execute(self.db,"dot","learning_find",dict(query="报价"))["items"]
+        uri=matched[0]["uri"]
+        args=dict(reference="case-2",task="给下一批纸箱报价")
+        with self.assertRaises(studio.Issue):
+            team.execute(self.db,"grok","experience_apply",dict(args,uri=uri))
+        applied=team.execute(self.db,"dot","experience_apply",dict(args,uri=uri))
+        self.assertEqual(applied["content"],"报价按净重")
+        outcome=team.execute(self.db,"dot","task_outcome",dict(args,result=applied["content"]))
+        self.assertEqual(outcome["session"],applied["session"])
+        self.assertEqual(self.store.commits,2)
+        self.switch(False)
+        team.execute(self.db,"dot","task_outcome",dict(submit,reference="case-3"))
+        self.assertEqual(self.store.commits,2)
+        self.assertEqual(self.call("learned-experience",role="dot",uri=uri)["messages"][0]["text"],"报价按净重")
+        self.switch()
+        self.assertEqual(self.store.commits,2)
+        self.assertEqual(len(self.call("recent-learning")["items"]),2)
+
+    def test_saved_route_cannot_claim_active_after_grant_expiry(self):
+        self.switch()
+        cfg=studio.config(self.db)
+        self.assertFalse(knowledge.learning_state(self.db,cfg,True)["extractionPaused"])
+        cfg["model"]=dict(id="other",url="https://other.invalid",ref="fixture2")
+        studio.save(self.db,cfg)
+        self.assertTrue(self.call("settings")["paused"])
+        flags=knowledge.learning_state(self.db,cfg,True)
+        self.assertTrue(flags["automatic"] and flags["experienceRecall"] and flags["extractionPaused"])
+        self.assertFalse(knowledge.learning_state(self.db,cfg,False)["experienceRecall"])
+        self.say("No active extraction route")
+        self.assertEqual(self.store.commits,0)
+        self.switch(False)
+        self.assertFalse(knowledge.learning_state(self.db,studio.config(self.db),True)["automatic"])
+
+    def test_vector_only_binding_excluded_from_submission_and_settings(self):
+        route=dict(id="vectors",url="https://fixture.invalid",cabinet="lab")
+        cfg=dict(knowledge=route,autoLearning="active")
+        studio.save(self.db,cfg)
+        self.db.execute("CREATE TABLE embedding_routes(binding TEXT)")
+        self.db.execute("INSERT INTO embedding_routes VALUES(?)",(json.dumps(route),))
+        with patch("cabinet.model_binding",return_value=(route,None)), \
+             patch("cabinet.available_models",return_value={"kv-lab":route}):
+            self.assertTrue(self.call("settings")["paused"])
+            self.assertTrue(knowledge.learning_state(self.db,cfg,True)["extractionPaused"])
+            autolearn.submit(self.db,autolearn.ticket(cfg),"owner","document","Doc","Doc","Example")
+        self.assertFalse(self.store.sessions)
 
     def test_missing_route_and_legacy(self):
         studio.save(self.db,dict(model=self.model))
