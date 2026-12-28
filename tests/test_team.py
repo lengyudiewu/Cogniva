@@ -3,7 +3,7 @@ import hashlib, io, json, secrets, sqlite3, sys, time, unittest, uuid
 from pathlib import Path
 from unittest.mock import patch
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/"ops")]
-import desktop, team
+import desktop, team, cloud
 
 class Collaboration(unittest.TestCase):
     def setUp(self):
@@ -11,6 +11,8 @@ class Collaboration(unittest.TestCase):
         self.db.row_factory=sqlite3.Row
         self.addCleanup(self.db.close)
         desktop.init(self.db)
+        cloud.delivery_schema(self.db)
+        self.enterContext(patch.object(cloud,"read",return_value=dict(company="lab",codex="codex",hermes="hermes")))
         self.key=secrets.token_hex(32)
         self.fp=hashlib.sha256(self.key.encode()).hexdigest()
         self.db.execute("insert into desktop(slot,fingerprint,roots,seen) values(1,?,'[\"*\"]',?)",(self.fp,time.time()))
@@ -38,12 +40,12 @@ class Collaboration(unittest.TestCase):
         actor=dict(company="lab",agent="codex")
         uid,run=str(uuid.uuid4()),str(uuid.uuid4())
         request=dict(member="hermes",task="Check a detail",parent="current")
-        current=dict(companyId="lab",assigneeAgentId="codex",createdByAgentId="hermes",
+        current=dict(id=uid,companyId="lab",assigneeAgentId="codex",createdByAgentId="hermes",
                      status="in_progress",checkoutRunId=run)
         def delegate(**kw):
             return team.execute(self.db,"codex","delegate",{**request,**kw})
         with patch.object(team,"vault",return_value=actor),patch.object(team,"members",return_value=[dict(id="hermes")]), \
-             patch.object(desktop,"pc",return_value=current) as pc,patch.object(desktop,"assign",return_value=dict(id="new",identifier="N")) as create:
+             patch.object(desktop,"pc",return_value=current) as pc:
             self.db.execute("insert into jobs(id,origin,state,issue,run) values('x','web','working',?,?)",(uid,run))
             with self.assertRaises(ValueError):delegate()
             self.db.execute("update jobs set origin='team'")
@@ -54,10 +56,38 @@ class Collaboration(unittest.TestCase):
                                  dict(checkoutRunId="newer"),dict(status="done"),dict(hiddenAt="old")]:
                 pc.return_value={**current,**patch_fields}
                 with self.assertRaises(ValueError):delegate()
-            create.assert_not_called()
-            pc.return_value=current
-            self.assertEqual(delegate()["issue"],"new")
-            create.assert_called_once_with(actor,"hermes","Check a detail",parent=uid)
+            self.assertTrue(all(len(c.args)==2 for c in pc.call_args_list))
+            response=dict(id=str(uuid.uuid4()),identifier="N",companyId="lab",createdByAgentId="codex",
+                          assigneeAgentId="hermes",parentId=uid,description="Check a detail",title="Check a detail",status="todo")
+            pc.side_effect=[current,response]
+            self.assertEqual(delegate()["issue"],response["id"])
+            self.assertEqual(pc.call_args.args[3],run)
+            self.assertEqual(pc.call_args.kwargs["method"],"POST")
+            self.assertEqual(pc.call_args.args[2]["parentId"],uid)
+            self.assertTrue(pc.call_args.args[2]["idempotencyKey"])
+            for bad in (dict(parentId=None),dict(createdByAgentId="wrong"),dict(assigneeAgentId="other"),
+                        dict(deduplicated=True),dict(companyId="other"),dict(description="other")):
+                pc.side_effect=[current,dict(response,**bad,id=str(uuid.uuid4()))]
+                with self.assertRaises((cloud.Problem,ValueError)):delegate()
+
+    def test_finish_checks_identity_before_and_after(self):
+        key,run=str(uuid.uuid4()),str(uuid.uuid4())
+        source=dict(id=key,companyId="lab",assigneeAgentId="hermes",checkoutRunId=run,status="in_progress")
+        with patch.object(team,"vault",return_value=dict(agent="hermes",company="lab")):
+            for changed in (dict(id="other"),dict(companyId="other"),dict(assigneeAgentId="peer"),dict(status="cancelled")):
+                run=source["checkoutRunId"]=str(uuid.uuid4())
+                final={**source,"status":"done",**changed}
+                with patch.object(desktop,"pc",side_effect=[source,final]),self.assertRaises(ValueError):
+                    team.execute(self.db,"hermes","finish",dict(issue=key,run=run,answer="Done"))
+
+    def test_gateway_blocks_heartbeat_from_old_endpoint(self):
+        self.db.execute("update desktop set team='yes',endpoint='https://old.invalid'")
+        self.db.execute("insert into jobs(id,device,origin,kind,state) values('job',?,'team','send','working')",(self.fp,))
+        status=[]
+        with patch.multiple(desktop.public_site,ENABLED=True,origin=lambda:"https://new.invalid"),patch.object(team,"team_key",return_value="fixture"):
+            team.desktop_gateway({"HTTP_AUTHORIZATION":"Bearer fixture","REQUEST_METHOD":"GET"},
+                lambda code,h:status.append(code),lambda:self.db)
+        self.assertEqual(status,["401 Unauthorized"])
 
     def test_old_client_cannot_take_unattended_work(self):
         run,uid=str(uuid.uuid4()),str(uuid.uuid4())

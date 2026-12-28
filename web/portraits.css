@@ -1,0 +1,13 @@
+/* Keep existing saved avatar URLs and use one illustration sheet for the eight static choices. */
+img[src^="/avatar-"][src$=".svg"] {
+  content: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'/%3E");
+  background-image: url("/portraits.png");
+  background-size: 400% 200%;
+  background-repeat: no-repeat;
+  background-position: var(--portrait-x, 0%) var(--portrait-y, 0%);
+}
+img[src="/avatar-02.svg"], img[src="/avatar-06.svg"] { --portrait-x: 33.333333%; }
+img[src="/avatar-03.svg"], img[src="/avatar-07.svg"] { --portrait-x: 66.666667%; }
+img[src="/avatar-04.svg"], img[src="/avatar-08.svg"] { --portrait-x: 100%; }
+img[src="/avatar-05.svg"], img[src="/avatar-06.svg"],
+img[src="/avatar-07.svg"], img[src="/avatar-08.svg"] { --portrait-y: 100%; }

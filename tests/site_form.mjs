@@ -4,13 +4,18 @@ import vm from 'node:vm'
 import assert from 'node:assert/strict'
 
 const src=readFileSync(new URL('../web/app.js',import.meta.url),'utf8')
+const ids=src.slice(src.indexOf('function requestId()'),src.indexOf('async function api('))
+const nativeId='11111111-2222-4333-8444-555555555555'
+assert.equal(vm.runInNewContext(ids+'requestId()', {crypto:{randomUUID:()=>nativeId}}),nativeId)
+assert.equal(vm.runInNewContext(ids+'requestId()', {crypto:{getRandomValues:bytes=>bytes.fill(255)}}),'ffffffff-ffff-4fff-bfff-ffffffffffff')
+console.log('PASS native and getRandomValues request IDs')
 const fields=src.slice(src.indexOf('const ipSite='),src.indexOf('function choose()'))
 const controls={},events={},requests=[]
 const root={addEventListener:(type,fn)=>events[type]=fn}
 const state={site:{address:'1.1.1.1',domain:''}}
 let continued=false,redirect
 const ctx=vm.createContext({
- root,state,btoa,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
+ root,state,btoa,preferredLanguage:null,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
  choose:()=>continued=true,
  api:async(name,payload)=>{
   requests.push({name,payload})
@@ -22,9 +27,9 @@ vm.runInContext(fields,ctx)
 assert.match(ctx.certPanel(),/id="certExport"/)
 assert.equal(ctx.domainFields().match(/type="file" multiple/g)?.length,1)
 assert.match(ctx.domainFields(),/id="certImport" hidden/)
-const form={id:'siteSetup',isConnected:true,querySelectorAll:()=>[],querySelector:id=>controls[id]}
+const form={id:'siteSetup',replaceWith(){},isConnected:true,querySelectorAll:()=>[],querySelector:id=>controls[id]}
 for(const id of ['domain','siteHttps','certHint','sitePreview','certMode','certOptions','certFiles','certPassword','certLocked','certImport','certList','siteStatus','zone']){
- controls['#'+id]={id,form,value:'',hidden:true,querySelector:()=>null,replaceChildren(){},append(){},focus(){}}
+ controls['#'+id]={id,form,value:'',hidden:true,scrollIntoView(){},querySelector:()=>null,replaceChildren(){},append(){},focus(){}}
 }
 controls['#zone'].value='UTC'
 controls['#siteHttps'].checked=true
@@ -148,11 +153,18 @@ function opened(href,previous=null){
  return [document.documentElement.lang,location.href,values.get('cogniva.language')]
 }
 const destination='https://desk.example/'
+const refused={documentElement:{},addEventListener(){}}
+vm.runInNewContext(localeSource,{
+ document:refused,location:new URL(destination+'#cogniva-lang=zh-CN'),history:{replaceState(){}},
+ navigator:{languages:['en']},languagePacks:{'zh-CN':{},en:{}},
+ get localStorage(){throw Error('refused')}
+})
+assert.equal(refused.documentElement.lang,'zh-CN')
 assert.deepEqual(opened(destination),['en',destination,undefined])
 assert.deepEqual(opened(destination,'zh-CN'),['zh-CN',destination,'zh-CN'])
 ctx.location.search='?other=ignored'
 ctx.location.hash='#ignored'
-ctx.localStorage.getItem=k=>k==='cogniva.language'?'zh-CN':'unrelated'
+ctx.preferredLanguage='zh-CN'
 const href=ctx.siteLink('https://desk.example').match(/href="([^"]+)"/)[1]
 assert.equal(href,destination+'#cogniva-lang=zh-CN')
 assert.deepEqual(opened(href,'en'),['zh-CN',destination,'zh-CN'])
@@ -166,9 +178,11 @@ redirect=null
 ctx.location.replace=url=>redirect=url
 controls['#certMode'].value='auto'
 ctx.api=async()=>({address:'1.1.1.1',domain:'desk.example'})
-await ctx.bindSite({...form,id:'siteSettings'})
+let submittedStatus
+await ctx.bindSite({...form,id:'siteSettings',replaceWith(node){submittedStatus=node}})
+assert.equal(submittedStatus,controls['#siteStatus'],'retire the saved form before leaving the site')
 assert.equal(redirect,href)
-ctx.localStorage.getItem=()=> 'zh-CN&other=value'
+ctx.preferredLanguage='zh-CN&other=value'
 assert.doesNotMatch(ctx.siteLink('https://desk.example'),/#|other=/)
 console.log('PASS explicit language on alternate link and redirect, root cleanup, direct and unsupported language handling')
 
@@ -264,6 +278,11 @@ protocol.checked=false
 await ctx.bindSite(settings)
 assert.equal(posts.length,0)
 ctx.askConfirm=async()=>true
+let remembered=''
+ctx.localStorage.setItem=(k,v)=>remembered=v
+ctx.localStorage.removeItem=k=>remembered=''
+ctx.rememberHttpDismissal(site(false).origin)
+assert.equal(remembered,'http://1.1.1.1:8080')
 let reloaded=false
 ctx.location.reload=()=>reloaded=true
 ctx.location.origin=site(true).origin
@@ -273,6 +292,7 @@ protocol.checked=true
 mode.value='keep'
 await ctx.bindSite(settings)
 assert.ok(reloaded)
+assert.equal(remembered,'')
 assert.equal(state.site.domain,'')
 let exported
 ctx.api=async(name,data)=>{exported=data;return {files:{pem:'AAEC'}}}
@@ -299,3 +319,97 @@ state.site=null
 assert.equal(await ctx.openSiteSettings(),false)
 assert.equal(ctx.sitePanel(),'')
 console.log('PASS member return, saved timezone, shared server settings and undeployed workspace')
+
+// Use the saved origin as the baseline, even when only the configured port changed.
+const impact=controls['#siteImpact']={members:[]}
+ctx.msg=(key,args)=>key+(args?.names?' '+args.names:'')
+state.site=site(true,'old.example')
+domain.value='new.example'
+protocol.checked=true
+ctx.siteButton()
+assert.equal(impact.hidden,true)
+impact.members=[{name:'Work PC'},{name:'Dot <one>'}]
+settings.querySelectorAll=()=>[protocol,domain]
+let dialogs=[]
+ctx.askConfirm=async(...args)=>{dialogs.push(args);return false}
+for(const [name,secure,origin] of [
+ ['new.example',true,'https://new.example:8443'],
+ ['',true,'https://1.1.1.1:8443'],
+ ['old.example',false,'http://old.example:8080'],
+ ['old.example',true,'https://old.example:9443']
+]){
+ state.site.httpsPort=origin.endsWith('9443')?9443:8443
+ domain.value=name
+ protocol.checked=secure
+ ctx.siteButton()
+ assert.equal(impact.hidden,false)
+ assert.match(impact.textContent,/Work PC.*Dot <one>/)
+ dialogs=[]
+ await ctx.bindSite(settings)
+ assert.equal(dialogs.length,1)
+ assert.equal(dialogs[0][0],secure?'ui.site_confirm':'ui.http_confirm')
+ assert.ok(dialogs[0][1].includes(origin))
+ assert.ok(dialogs[0][1].includes(impact.textContent))
+ assert.equal(protocol.disabled,false)
+}
+state.site.httpsPort=8443
+ctx.siteButton()
+assert.equal(impact.hidden,true)
+console.log('PASS connected members only, one confirmation including downgrade, changes to hostname, IP, scheme and port')
+
+// A failed first address change must not mark the workspace step complete.
+state.step='choose';state.zone=null;state.site=site(false)
+domain.value='new.example';protocol.checked=true;mode.value='auto'
+impact.members=[]
+ctx.askConfirm=async()=>true
+const firstChange=[]
+ctx.api=async(name,data)=>{
+ firstChange.push([name,data])
+ if(name==='site')throw Error('DNS')
+ return {}
+}
+await ctx.bindSite(form)
+assert.equal(state.zone,null)
+assert.deepEqual(firstChange.map(row=>row[0]),['site'])
+assert.equal(firstChange[0][1].zone,controls['#zone'].value)
+assert.equal(controls['#siteStatus'].textContent,'DNS')
+assert.equal(domain.value,'new.example')
+console.log('PASS failed address change does not commit first timezone')
+
+// A committed but unverified address must never be retried as a rejected certificate.
+redirect=null
+ctx.api=async()=>({...site(true,'new.example'),verificationPending:true})
+await ctx.bindSite(form)
+assert.equal(redirect,null)
+assert.match(controls['#siteStatus'].innerHTML,/https:\/\/new.example:8443/)
+assert.equal(state.site.verificationPending,true)
+console.log('PASS unverified publication gives a link instead of a redirect')
+
+const desktop=readFileSync(new URL('../web/desktop.js',import.meta.url),'utf8')
+ctx.sessionEpoch=1
+ctx.desktopApi=action=>{assert.equal(action,'status');return {device:{machine:'Demo',reconnect:true}}}
+ctx.deskButton=(op,text)=>text
+ctx.api=async(name,{provider,bot})=>{
+ assert.equal(name,'members/state')
+ if(provider==='dot')return {phase:'pairing',name:'Invitation'}
+ if(bot==='lost')throw Error('offline')
+ if(bot==='second')return {agent:bot,phase:'reconnect',name:'Green'}
+ return {phase:'ready',agent:'first',name:'Blue',bots:[{id:'second'},{id:'lost'}]}
+}
+vm.runInContext(desktop.slice(desktop.indexOf('async function linkedMembers'),desktop.indexOf('function restrictedCard')),ctx)
+const {found,incomplete}=await ctx.linkedMembers()
+assert.equal(incomplete,true)
+assert.deepEqual(Array.from(found,m=>m.name).sort(),['Blue','Codex · Demo','Green'])
+assert.equal(found.filter(m=>m.reconnect).length,2)
+const endpoint=state.site.origin
+state.desktopHash='0'.repeat(64)
+const pc=ctx.reconnectHelp('codex',{endpoint})
+assert.ok(pc.includes('.\\cogniva-codex.exe --reconnect '+endpoint))
+assert.match(pc,/download="cogniva-codex.exe"/)
+assert.ok(ctx.reconnectHelp('dot',{endpoint:endpoint+'/mcp/runner'}).includes(endpoint+'/mcp/runner'))
+for(const bad of ['https://other.example',endpoint+'?x=secret',endpoint+'; echo unexpected']){
+ assert.doesNotMatch(ctx.reconnectHelp('codex',{endpoint:bad}),/--reconnect|secret|unexpected/)
+}
+delete state.desktopHash
+assert.doesNotMatch(ctx.reconnectHelp('codex',{endpoint}),/--reconnect|download=/)
+console.log('PASS partial reads, multi-bot lookup, pending invitations excluded, endpoint and connector checks')

@@ -36,6 +36,8 @@ class Test(unittest.TestCase):
         archive.ROOT=archive.FEED/"sessions"
         archive.ACTIVE=archive.FEED/"active"
         ingest.HOME=self.root/"native"
+        self.enterContext(patch.object(local.viking,"Client")).return_value.side_effect=lambda route,uri:(
+            dict(uri=uri,isDir=False) if route=="fs/stat" else dict(attrs=dict(tags=[])))
         self.db=workspace()
         self.addCleanup(self.db.close)
         self.scopes=["history","compiled","settings","memory","knowledge"]
@@ -84,6 +86,511 @@ class Test(unittest.TestCase):
         with patch.dict(sys.modules,{"openviking.ingest.cursor_store":types.SimpleNamespace(CursorStore=Store)}), \
              patch.object(local.time,"sleep",lambda _:ingest.restore_cursors()):
             return local.run(self.db,self.bundle,self.meta,scopes or self.scopes,apply=apply)
+
+    def test_failed_pause_and_retry(self):
+        archive.switch(True)
+        generation=archive.ACTIVE.read_text()
+        ingest.snapshot("failed",generation)
+        self.assertTrue(archive.state()["enabled"])
+        with self.assertRaisesRegex(studio.Issue,"api.archive_inactive"):
+            archive.accept(SID,0,[dict(role="user",text="x")],generation)
+        self.assertEqual(archive.switch(False)["state"],"pausing")
+        ingest.publish_cursors()
+        self.assertEqual(archive.state()["state"],"paused")
+        self.assertEqual(archive.switch(True)["state"],"starting")
+        with self.assertRaises(studio.Issue):
+            archive.accept(SID,0,[dict(role="user",text="x")],generation)
+
+    def test_device_failure_pause_and_reenable(self):
+        import desktop
+        self.enterContext(patch.object(desktop,"recent",return_value=True))
+        secret="s"*64
+        key=hashlib.sha256(secret.encode()).hexdigest()
+        self.db.execute("CREATE TABLE desktop(slot,feed_status,feed,machine,fingerprint,roots)")
+        self.db.execute("INSERT INTO desktop VALUES(1,?,'','demo',?,?)",
+                        (json.dumps(dict(seen=2)),key,json.dumps(["*"])))
+        archive.switch(True)
+        archive.authorize(self.db,True,key[:20])
+        self.assertTrue(archive.poll(self.db,dict(seen=2),secret))
+        ingest.snapshot("failed",archive.ACTIVE.read_text())
+        with patch.object(knowledge,"settings",return_value=dict(model=None)):
+            self.assertFalse(archive.poll(self.db,dict(seen=3),secret))
+            with self.assertRaisesRegex(studio.Issue,"api.object_denied"):
+                archive.receive(self.db,dict(id=SID),secret)
+            self.assertEqual(knowledge.handle(self.db,"capture",dict(enable="0"))["state"],"pausing")
+        ingest.publish_cursors()
+        self.assertEqual(archive.state()["state"],"paused")
+        archive.switch(True)
+        self.assertFalse(archive.poll(self.db,dict(seen=3),secret))
+        self.assertFalse(archive.device_status(self.db)["enabled"])
+
+    def test_stalled_start(self):
+        archive.switch(True)
+        expiry=archive.ACTIVE.stat().st_mtime+60
+        with patch.object(archive.time,"time",return_value=expiry):
+            self.assertEqual(archive.state()["state"],"failed")
+            self.assertFalse(archive.active_generation())
+
+    def test_verify_prefix(self):
+        archive.switch(True)
+        self.path.write_bytes(self.block)
+        for i,(role,text) in enumerate((("user","虚构一"),("assistant","答复123456789"))):
+            result=archive.accept(SID,i,dict(verify=[dict(role=role,text=text)]))
+            self.assertEqual(result,dict(offset=2,verified=i+1))
+        with self.assertRaisesRegex(studio.Issue,"api.archive_mismatch"):
+            archive.accept(SID,1,dict(verify=[dict(role="assistant",text="different")]))
+        self.assertEqual(self.path.read_bytes(),self.block)
+
+    def test_archive_cycle_query_and_pause(self):
+        generation=archive.switch(True)["generation"]
+        self.assertTrue(generation)
+        self.assertEqual(archive.accept(SID,0,None,generation=""),dict(offset=0,generation=generation))
+        first=[dict(role="user",text="first")]
+        self.assertTrue(archive.accept(SID,0,first,generation=generation)["written"])
+        self.assertFalse(archive.switch(False)["generation"])
+        with self.assertRaisesRegex(studio.Issue,"api.archive_inactive"):
+            archive.accept(SID,1,first,generation=generation)
+        ingest.publish_cursors()
+        current=archive.switch(True)["generation"]
+        self.assertNotEqual(generation,current)
+        saved=self.path.read_bytes()
+        # Reject even a byte-identical retry or prefix check from the old cycle.
+        for stale in ("",generation):
+            for start,items in ((0,dict(verify=first)),(0,first),(1,first)):
+                with self.assertRaisesRegex(studio.Issue,"api.archive_changed"):
+                    archive.accept(SID,start,items,generation=stale)
+        with self.assertRaisesRegex(studio.Issue,"api.archive_changed"):
+            archive.accept(SID,0,None,generation=generation)
+        self.assertEqual(self.path.read_bytes(),saved)
+        self.assertEqual(archive.accept(SID,0,None,generation=""),dict(offset=1,generation=current))
+        self.assertEqual(archive.accept(SID,0,dict(verify=first),generation=current)["verified"],1)
+        self.assertTrue(archive.accept(SID,1,first,generation=current)["written"])
+
+    def test_archive_cycle_guarded_by_append_lock(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Event
+        archive.switch(True)
+        generation=archive.active_generation()
+        attempting=Event()
+        def blocked():
+            attempting.set()
+            return archive.accept(SID,0,[dict(role="user",text="old")],generation=generation)
+        with ThreadPoolExecutor(1) as pool:
+            with archive.LOCK:
+                future=pool.submit(blocked)
+                self.assertTrue(attempting.wait(timeout=5))
+                archive.ACTIVE.write_text("another-cycle")
+            with self.assertRaisesRegex(studio.Issue,"api.archive_changed"):future.result(timeout=5)
+        self.assertFalse(self.path.exists())
+
+    def test_archive_race_two_browser_uploads(self):
+        from concurrent.futures import ThreadPoolExecutor
+        from threading import Barrier
+        self.enterContext(patch.object(knowledge,"settings",return_value=dict(model="fixture")))
+        archive.switch(True)
+        for n,prefix in enumerate(([],[dict(role="user",text="same")])):
+            with self.subTest(prefix=len(prefix)):
+                sid=SID[:-1]+str(n)
+                generation=archive.active_generation()
+                def send(start=0,items=None):
+                    return knowledge.handle(None,"import",dict(id=sid,offset=start,items=json.dumps(items),generation=generation))
+                if prefix:send(items=prefix)
+                ready=Barrier(2,timeout=5)
+                def upload(label):
+                    start=send()["offset"]
+                    if prefix:self.assertEqual(send(0,dict(verify=prefix))["verified"],start)
+                    ready.wait()
+                    try:
+                        for size in (80,2):
+                            ack=send(start,[dict(role="user",text=label)]*size)
+                            self.assertEqual(ack["offset"],start+size)
+                            start=ack["offset"]
+                    except studio.Issue as exc:
+                        return str(exc)
+                    return label
+                with ThreadPoolExecutor(2) as pool:
+                    results=list(pool.map(upload,("A","B")))
+                self.assertEqual(results.count("api.archive_mismatch"),1,results)
+                winner=next(label for label in results if label in ("A","B"))
+                expected=archive.encode(sid,0,prefix+[dict(role="user",text=winner)]*82)
+                self.assertEqual(archive.path(sid).read_bytes(),expected)
+
+    def test_archive_race_lost_ack_and_wrong_offsets(self):
+        archive.switch(True)
+        first=[dict(role="user",text="same",timestamp="2026-01-01T10:00:00Z")]
+        ack=archive.accept(SID,0,first)
+        original=self.path.read_bytes()
+        self.assertEqual(ack,dict(offset=1,written=True))
+        self.assertEqual(archive.accept(SID,0,None),dict(offset=1,generation=archive.active_generation()))
+        self.assertEqual(archive.accept(SID,0,first),dict(offset=1,verified=1,written=False))
+        for other in (dict(text="else"),dict(role="assistant"),dict(timestamp="2026-01-02T10:00:00Z")):
+            with self.assertRaisesRegex(studio.Issue,"api.archive_mismatch"):
+                archive.accept(SID,0,[dict(first[0],**other)])
+        for start,batch in ((2,first),(0,first*2)):
+            with self.assertRaisesRegex(studio.Issue,"api.object_conflict"):
+                archive.accept(SID,start,batch)
+        self.assertEqual(self.path.read_bytes(),original)
+        self.assertEqual(archive.accept(SID,1,first),dict(offset=2,written=True))
+        with self.assertRaisesRegex(studio.Issue,"api.object_conflict"):
+            archive.accept(SID,0,first)
+        self.assertEqual(archive.accept(SID,1,first),dict(offset=2,verified=2,written=False))
+        self.assertEqual(archive.position(self.path),2)
+
+    def test_archive_race_desktop_and_web(self):
+        archive.switch(True)
+        self.enterContext(patch.object(archive,"approved",return_value=dict(feed=archive.active_generation())))
+        self.enterContext(patch.object(knowledge,"settings",return_value=dict(model="fixture")))
+        def device(offset=0,items=None):
+            return archive.receive(self.db,dict(id=SID,offset=offset,items=items),"fixture")
+        start=device()["offset"]
+        web=[dict(role="assistant",text="web")]
+        other=[dict(role="assistant",text="desktop")]
+        archive.accept(SID,start,web)
+        with self.assertRaisesRegex(studio.Issue,"api.archive_mismatch"):device(start,other)
+        self.assertEqual(device(start,web),dict(offset=1,verified=1,written=False))
+        self.assertEqual(device(1,other),dict(offset=2,written=True))
+        with self.assertRaisesRegex(studio.Issue,"api.archive_mismatch"):archive.accept(SID,1,web)
+        self.assertEqual(self.path.read_bytes(),archive.encode(SID,0,web+other))
+
+    def test_avatar_and_activation(self):
+        studio.save(self.db,dict(active=True,model=dict(id="local"),profile=dict(name="keep",call="",style="")))
+        settings=dict(profile=dict(avatar="/avatar-01.svg",name="new",call="昵称",style="短句"),
+                      workAvatar="/motion-cloud.svg")
+        with patch.object(studio,"write") as write:
+            local.settings(self.db,settings,local.Result(False))
+            write.assert_not_called()
+            local.settings(self.db,settings,local.Result(True))
+            cfg=studio.config(self.db)
+            self.assertEqual(cfg["profile"],dict(name="keep",call="昵称",style="短句",avatar="/avatar-01.svg"))
+            self.assertEqual(cfg["workAvatar"],settings["workAvatar"])
+            self.assertEqual(write.call_args.args[1]["rev"],cfg["rev"])
+            self.assertEqual(write.call_args.args[1]["model"],dict(id="local"))
+            local.settings(self.db,settings,local.Result(True))
+            write.assert_called_once()
+            with self.assertRaisesRegex(studio.Issue,"api.backup_corrupt"):
+                local.settings(self.db,dict(workAvatar="/unknown.svg"),local.Result(False))
+
+    def test_bookmark_names(self):
+        knowledge.bookmarks(self.db)
+        uri="viking://resources/library/id.md"
+        self.db.execute("insert into library_stars values(?,?,?,?,?,?)",("owner",uri,1,"原题","reference","dot"))
+        raw=io.BytesIO()
+        with zipfile.ZipFile(raw,"w") as b:parcels.preferences(b,self.db)
+        with zipfile.ZipFile(raw) as b:star=json.loads(b.read("workspace/preferences.json"))["saved"][0]
+        self.assertEqual(star["label"],"原题")
+        self.db.execute("delete from library_stars")
+        with patch.object(local.viking,"Client") as client:
+            client.return_value.side_effect=lambda route,uri:dict(uri=uri,isDir=False) if route=="fs/stat" else dict(
+                attrs=dict(tags=["title=本地标题","by=codex"]))
+            local.settings(self.db,dict(saved=[star]),local.Result(True))
+        item=knowledge.listing(self.db,None,"owner",dict(shelf="stars",query="本地标题"))["items"][0]
+        self.assertEqual((item["title"],item["author"]),("本地标题","codex"))
+
+    def backup(self):
+        self.db.execute("CREATE TABLE occurrences(id,state,route,detail,bytes,checksum,kind)")
+        uid="a"*32
+        self.db.execute("insert into occurrences(id,state,kind) values(?,'working','backup')",(uid,))
+        target=self.root/"sealed.zip"
+        self.enterContext(patch.object(parcels,"location",return_value=target))
+        self.enterContext(patch.object(parcels.os,"fchmod",create=True))
+        client=self.enterContext(patch.object(parcels.viking,"Client"))
+        client.return_value.ls.return_value={"result":[]}
+        self.enterContext(patch.object(parcels.time,"sleep",lambda _:ingest.checkpoint()))
+        return uid,target
+
+    def test_recover_sealed(self):
+        uid,target=self.backup()
+        replace=Path.replace
+        def crash(path,dest):
+            replace(path,dest)
+            if dest==target:raise SystemExit
+        with patch.object(Path,"replace",crash),self.assertRaises(SystemExit):
+            parcels.build(self.db,uid,["settings"])
+        self.db.rollback()
+        original=target.read_bytes()
+        target.write_bytes(original[:-1]+bytes([original[-1]^1]))
+        parcels.recover(self.db)
+        self.assertEqual(self.db.execute("select state from occurrences").fetchone()[0],"working")
+        target.write_bytes(original)
+        parcels.recover(self.db)
+        self.assertEqual(b"".join(parcels.download(self.db,dict(id=uid))),original)
+
+    def test_recover_before_rename(self):
+        uid,target=self.backup()
+        with patch.object(Path,"replace",side_effect=SystemExit),self.assertRaises(SystemExit):
+            parcels.build(self.db,uid,["settings"])
+        self.assertFalse(target.exists())
+        parcels.recover(self.db)
+        parcels.recover(self.db)
+        self.assertTrue(zipfile.is_zipfile(target))
+        self.assertEqual(self.db.execute("select state from occurrences").fetchone()[0],"done")
+
+    def test_pause_requires_ack_even_if_worker_has_not_polled(self):
+        ingest.snapshot("paused")
+        archive.switch(True)
+        self.assertEqual(archive.switch(False)["state"],"pausing")
+        ingest.publish_cursors()
+        self.assertEqual(archive.state()["state"],"paused")
+
+    def test_transfers_exclude_each_other_without_reactivating(self):
+        with archive.transfer(restore=True):
+            with self.assertRaisesRegex(studio.Issue,"api.migration_busy"):archive.switch(True)
+            with self.assertRaisesRegex(studio.Issue,"api.migration_busy"),archive.transfer():pass
+            self.assertFalse(archive.ACTIVE.exists())
+        self.assertTrue(archive.switch(True)["enabled"])
+
+    def test_legacy_saved_item_missing(self):
+        uri="viking://resources/library/offline.md"
+        star=dict(role="owner",uri=uri,ts=1)
+        with patch.object(local.viking,"Client",side_effect=OSError):
+            out=local.Result(True)
+            local.settings(self.db,dict(saved=[star]),out)
+        self.assertIn("api.migration_unlinked",out["warnings"])
+        self.assertEqual(self.db.execute("select uri from library_stars").fetchone()[0],uri)
+
+    def test_large_escaped_message_position(self):
+        archive.switch(True)
+        msg=dict(role="user",text="\x01"*100000)
+        archive.accept(SID,0,[msg])
+        self.assertEqual(archive.position(self.path),1)
+        self.assertEqual(archive.accept(SID,0,dict(verify=[msg]))["verified"],1)
+
+    def test_unowned_building_is_untouched(self):
+        uid,target=self.backup()
+        temp=target.with_suffix(".building")
+        temp.write_bytes(b"previous")
+        with self.assertRaises(FileExistsError):parcels.build(self.db,uid,["settings"])
+        self.assertEqual(temp.read_bytes(),b"previous")
+
+    def test_stale_worker_is_not_accepting(self):
+        archive.switch(True)
+        with patch.object(ingest.time,"time",return_value=1):ingest.snapshot("watching",archive.ACTIVE.read_text())
+        self.assertEqual(archive.state()["state"],"failed")
+        self.assertFalse(archive.active_generation())
+        self.assertTrue(archive.state()["enabled"])
+
+    def test_recovery_rejects_unsealed(self):
+        uid,target=self.backup()
+        with zipfile.ZipFile(target,"w") as bundle:parcels.store(bundle,"manifest.json",self.meta)
+        parcels.recover(self.db)
+        self.assertEqual(self.db.execute("select state from occurrences").fetchone()[0],"working")
+        with self.assertRaisesRegex(studio.Issue,"api.backup_missing"):parcels.download(self.db,dict(id=uid))
+
+    def test_unrelated_avatar_only_does_not_restart_assistant(self):
+        studio.save(self.db,dict(active=True,profile=dict(name="keep",call="keep",style="keep")))
+        with patch.object(studio,"write") as write:
+            local.settings(self.db,dict(profile=dict(avatar="data:image/png;base64,QQ==",style="other")),local.Result(True))
+            write.assert_not_called()
+        self.assertEqual(studio.config(self.db)["profile"]["style"],"keep")
+
+    def test_snapshot_drift(self):
+        self.call(True)
+        uid,target=self.backup()
+        sources=parcels.sources
+        def advance(*args):
+            sources(*args)
+            db=sqlite3.connect(ingest.HOME/"cursors/state.db")
+            self.addCleanup(db.close)
+            db.execute("update ingest_cursor set last_appended_count=22")
+            db.commit()
+        with patch.object(parcels,"sources",advance),self.assertRaisesRegex(studio.Issue,"api.backup_changed"):
+            parcels.build(self.db,uid,["history"])
+        self.assertFalse(target.exists())
+
+    def archive_item(self):
+        import migration, migration_ov
+        from test_migration_ov import Model,make
+        root="viking://user/archive/sessions"
+        leaf="import__codex__"+SID+"/messages.jsonl"
+        model=Model()
+        self.enterContext(patch.object(migration_ov,"request",model.request))
+        self.enterContext(patch.object(migration_ov.viking,"Client",side_effect=model.client))
+        self.enterContext(patch.dict(sys.modules,{"openviking.ingest.cursor_store":types.SimpleNamespace(CursorStore=Store)}))
+        self.enterContext(patch.object(local.time,"sleep",lambda _:ingest.restore_cursors()))
+        bundle,meta=make({root:{leaf:"new"}})
+        path=self.root/"t.zip"
+        with bundle,zipfile.ZipFile(path,"w") as z:
+            for source in [bundle,self.bundle]:
+                for name in source.namelist():
+                    if name!="manifest.json":z.writestr(name,source.read(name))
+            parcels.store(z,"manifest.json",meta)
+        return model,root+"/"+leaf,dict(kind="content",path=path,meta=meta,size=path.stat().st_size)
+
+    def test_remote_session_conflict(self):
+        import migration
+        model,uri,item=self.archive_item()
+        model.store(uri,b"old")
+        for apply in (False,True):
+            report=migration.run(self.db,item,dict(scopes="history"),apply)
+            self.assertEqual(report["added"],1) # independent workspace chat only
+            self.assertFalse(self.path.exists())
+            self.assertFalse(ingest.HOME.exists())
+
+    def test_local_session_conflict(self):
+        import migration
+        model,uri,item=self.archive_item()
+        self.path.write_bytes(b"different")
+        report=migration.run(self.db,item,dict(scopes="history"),True)
+        self.assertNotIn(uri,model.files)
+        self.assertEqual(report["added"],1)
+        self.assertFalse(ingest.HOME.exists())
+
+    def test_local_conflict_keeps_other_archive_session(self):
+        import migration
+        from test_migration_ov import make
+        model,uri,item=self.archive_item()
+        root="viking://user/archive/sessions"
+        sibling="import__codex__"+SID[:-1]+"3/messages.jsonl"
+        z,meta=make({root:{uri[len(root)+1:]:"new",sibling:"sibling"}})
+        with z,zipfile.ZipFile(item["path"],"w") as bundle:
+            for source in [z,self.bundle]:
+                for name in source.namelist():
+                    if name!="manifest.json":bundle.writestr(name,source.read(name))
+            parcels.store(bundle,"manifest.json",meta)
+        item.update(meta=meta,size=item["path"].stat().st_size)
+        self.path.write_bytes(b"different")
+        self.assertEqual(migration.run(self.db,item,dict(scopes="history"),False),
+                         migration.run(self.db,item,dict(scopes="history"),True))
+        self.assertEqual(model.files,{root+"/"+sibling:b"sibling"})
+
+    def test_disconnected_chunk_rechecks_position(self):
+        import migration
+        data=self.output.getvalue()
+        self.enterContext(patch.dict(migration.uploads,{}))
+        self.enterContext(patch.object(migration,"schedule_cleanup"))
+        def handle(action,payload,env=None):return migration.handle(self.db,self.root,"sid",action,payload,env or {})
+        item=handle("begin",dict(kind="content",size=len(data)))
+        def chunk(offset,block):
+            return handle("chunk",{},{"CONTENT_LENGTH":str(len(block)),"HTTP_X_OFFSET":str(offset),
+                        "HTTP_X_UPLOAD_ID":item["id"],"wsgi.input":io.BytesIO(block)})
+        chunk(0,data[:50])
+        with self.assertRaisesRegex(studio.Issue,"api.migration_offset"):chunk(0,data[:50])
+        self.assertEqual(handle("status",{})["offset"],50)
+        self.assertEqual(chunk(50,data[50:])["offset"],len(data))
+        handle("cancel",item)
+
+    def test_session_only_archive_requires_pause(self):
+        import migration
+        from test_migration_ov import make
+        model,uri,item=self.archive_item()
+        root="viking://user/archive/sessions"
+        z,meta=make({root:{uri[len(root)+1:]:"new"}})
+        with z,zipfile.ZipFile(item["path"],"w") as bundle:
+            for name in z.namelist():bundle.writestr(name,z.read(name))
+            bundle.writestr("workspace/conversations.jsonl",b"")
+        item.update(meta=meta,size=item["path"].stat().st_size)
+        archive.switch(True)
+        with self.assertRaisesRegex(studio.Issue,"api.migration_pause_feed"):
+            migration.run(self.db,item,dict(scopes="history"),True)
+        self.assertFalse(model.files)
+
+    def test_conflict_appearing_during_preflight(self):
+        import migration, migration_ov
+        model,uri,item=self.archive_item()
+        model.store(uri,b"new")
+        check=migration_ov.archive_conflicts
+        def changed(*args):
+            check(*args)
+            model.store(uri,b"changed")
+        with patch.object(migration_ov,"archive_conflicts",changed):
+            migration.run(self.db,item,dict(scopes="history"),True)
+        self.assertFalse(self.path.exists())
+        self.assertFalse(ingest.HOME.exists())
+
+    def test_bookmark_follows_verified_skill_copy(self):
+        import migration, migration_ov
+        from test_migration_ov import make,Model
+        model=Model()
+        self.enterContext(patch.object(migration_ov,"request",model.request))
+        self.enterContext(patch.object(migration_ov.viking,"Client",side_effect=model.client))
+        z,meta=make({knowledge.SKILLS:{"fern/SKILL.md":"leaf"}},scopes=["settings","memory"])
+        path=self.root/"skills.zip"
+        star=dict(role="owner",uri=knowledge.SKILLS+"/fern/SKILL.md",ts=123)
+        with z,zipfile.ZipFile(path,"w") as bundle:
+            for filename in z.namelist():bundle.writestr(filename,z.read(filename))
+            parcels.store(bundle,"workspace/preferences.json",dict(saved=[star]))
+        item=dict(kind="content",id="item",meta=meta,path=path,size=path.stat().st_size)
+        data=dict(scopes="memory,settings")
+        preview=migration.run(self.db,item,data,False)
+        self.assertEqual(migration.run(self.db,item,data,True),preview)
+        saved=self.db.execute("SELECT uri,label FROM library_stars").fetchone()
+        self.assertEqual(saved["uri"],migration_ov.RECOVERED+"/team-fern.md")
+        self.assertIn("fern",saved["label"])
+        self.assertEqual(migration.run(self.db,item,data,True)["added"],0)
+        self.assertNotIn(star["uri"],model.files)
+
+    def test_native_second_package_lost_ack(self):
+        import migration
+        from test_migration_ov import make,Model,LIB,M
+        import migration_ov
+        model=Model()
+        self.enterContext(patch.object(migration_ov,"request",model.request))
+        self.enterContext(patch.object(migration_ov.viking,"Client",side_effect=model.client))
+        z,meta=make({LIB:{"one.md":"one"},M:{"group/two.md":"two"}})
+        path=self.root/"second.zip"
+        with z:path.write_bytes(z.fp.getvalue())
+        item=dict(kind="content",id="item",meta=meta,path=path,size=path.stat().st_size)
+        self.enterContext(patch.dict(migration.uploads,{"sid":item}))
+        data=dict(id="item",scopes="knowledge,memory")
+        def handle(action):return migration.handle(self.db,self.root,"sid",action,data,{})
+        data["proof"]=handle("preview")["proof"]
+        model.stop="branch"
+        with self.assertRaisesRegex(studio.Issue,"api.migration_partial"):handle("apply")
+        self.assertTrue(handle("status")["partial"])
+        self.assertEqual(len(model.files),2)
+        preview=handle("preview")
+        self.assertEqual((preview["added"],preview["skipped"]),(0,2))
+        data["proof"]=preview["proof"]
+        self.assertEqual(handle("apply")["added"],0)
+        self.assertEqual(len(model.files),2)
+
+    def test_fork_uses_native_session_key(self):
+        import migration
+        from test_migration_ov import make
+        model,_,item=self.archive_item()
+        root="viking://user/archive/sessions"
+        fork=SID[:-1]+"3"
+        sid=SID+"_"+fork
+        key=sid+"_"+fork
+        session="import__codex__"+key
+        leaf=session+"/messages.jsonl"
+        path=archive.path(sid)
+        name="feed/"+path.relative_to(archive.FEED).as_posix()
+        raw=archive.encode(sid,0,[dict(role="user",text="fork")])
+        src=Store(self.root/"fork")
+        self.addCleanup(src.close)
+        row=list(local.cursors(self.bundle)[SID])
+        row[1],row[2],row[4],row[5]=key,session,json.dumps(dict(offset=0)),"/"+name
+        row[10]=json.dumps(dict(offset=len(raw)))
+        src.db.execute("insert into ingest_cursor values("+",".join("?"*15)+")",row)
+        src.db.commit()
+        z,meta=make({root:{leaf:"new"}})
+        with z,zipfile.ZipFile(item["path"],"w") as bundle:
+            for filename in z.namelist():bundle.writestr(filename,z.read(filename))
+            bundle.writestr("workspace/conversations.jsonl",b"")
+            bundle.writestr("state/ingest.sqlite",src.db.serialize())
+            bundle.writestr(name,raw)
+        item.update(meta=meta,size=item["path"].stat().st_size)
+        model.store(root+"/"+leaf,b"different")
+        self.assertEqual(migration.run(self.db,item,dict(scopes="history"),True)["added"],0)
+        self.assertFalse(path.exists())
+        self.assertFalse(ingest.HOME.exists())
+
+    def test_partial_import_repreview(self):
+        import migration
+        model,uri,item=self.archive_item()
+        item.update(id="item",preview=("proof","history"))
+        self.enterContext(patch.dict(migration.uploads,{"sid":item}))
+        data=dict(id="item",scopes="history",proof="proof")
+        def handle(action):return migration.handle(self.db,self.root,"sid",action,data,{})
+        with patch.object(local.os,"link",side_effect=OSError("simulated")),self.assertRaisesRegex(studio.Issue,"api.migration_partial"):
+            handle("apply")
+        self.assertIn(uri,model.files)
+        with self.assertRaisesRegex(studio.Issue,"api.migration_stale"):handle("apply")
+        preview=handle("preview")
+        data["proof"]=preview.pop("proof")
+        self.assertEqual(handle("apply"),preview)
+        self.assertEqual(self.path.read_bytes(),self.block)
 
     def test_roundtrip(self):
         before=list(self.db.iterdump())
@@ -263,7 +770,8 @@ class Test(unittest.TestCase):
         # JsonlLogSource inode/truncation rule with real JSONL byte boundaries.
         archive.ACTIVE.write_text("generation")
         items=[dict(role="user",text="new"),dict(role="assistant",text="reply")]
-        self.assertEqual(archive.accept(SID,0,items)["offset"],2)
+        self.assertEqual(archive.accept(SID,0,None)["offset"],2)
+        with self.assertRaisesRegex(studio.Issue,"api.archive_mismatch"):archive.accept(SID,0,items)
         self.assertEqual(archive.accept(SID,2,items)["offset"],4)
         def read_indices(raw):
             c=json.loads(raw)

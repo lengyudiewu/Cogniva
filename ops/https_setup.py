@@ -1,5 +1,6 @@
 """Private Unix-socket worker. No network, public listener, Docker socket or owner DB."""
 import base64
+import hashlib
 import http.client
 import json
 import os
@@ -36,18 +37,40 @@ def configuration(snippet, primary, previous=None):
     return body.replace("import /data/custom/*.caddy", slots.get(False, ""))
 
 
-def reload_caddy(snippet, primary, previous=None):
-    # /load adapts the same template as startup. Don't persist a candidate until
-    # the web process has completed a trusted handshake and returned its leaf hash.
-    body = configuration(snippet, primary, previous)
+def caddy_post(path, body, content_type):
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(12)
         sock.connect("/data/admin.sock")
         conn = http.client.HTTPConnection("localhost")
         conn.sock = sock
-        conn.request("POST", "/load", body.encode(), {"Content-Type": "text/caddyfile", "Cache-Control": "must-revalidate"})
+        conn.request("POST", path, body, {"Content-Type": content_type, "Cache-Control": "must-revalidate"})
         with conn.getresponse() as response:
             require(response.status == 200, "api.domain_tls")
+            return response.read()
+
+
+def reload_caddy(snippet, primary, previous=None):
+    # Let ingress expand its own environment and imports, including the other site's file.
+    body = configuration(snippet, primary, previous)
+    config = json.loads(caddy_post("/adapt", body.encode(), "text/caddyfile")).get("result")
+    require(isinstance(config, dict) and "apps" in config, "api.domain_tls")
+    apps = config["apps"]
+    # Caddyfile's positional cert0, cert1 ... can be reused while a previous
+    # leaf is still cached. Each import has its own immutable material path.
+    tags = {}
+    for item in apps.get("tls", {}).get("certificates", {}).get("load_files", []):
+        stable = "cogniva-" + hashlib.sha256(item["certificate"].encode()).hexdigest()
+        for tag in item.get("tags", []):
+            require(tags.setdefault(tag, stable) == stable, "api.domain_tls")
+        if item.get("tags"):
+            item["tags"] = [stable]
+    for server in apps["http"]["servers"].values():
+        for policy in server.get("tls_connection_policies", []):
+            selection = policy.get("certificate_selection", {})
+            for key in ("any_tag", "all_tags"):
+                if key in selection:
+                    selection[key] = [tags.get(tag, tag) for tag in selection[key]]
+    caddy_post("/load", json.dumps(config).encode(), "application/json")
 
 
 def current(ip=False):
@@ -68,9 +91,17 @@ def imported(name, folder):
     return f"# {name}\n{line}\n", "ip" if is_ip(name) else name == BASE
 
 
+def automatic(name):
+    if is_ip(name):return "", "ip"
+    if name==BASE:return "", False
+    # An explicit site lets Caddy maintain the selected domain without
+    # waiting for a client handshake. Only imports contain a tls file pair.
+    return f"# {name}\nhttps://{name} {{\n    import managed-domain\n    import workspace\n}}\n", False
+
+
 def material(name, digest=None):
     snippet, _ = current(is_ip(name))
-    custom = snippet.startswith(f"# {name}\n")
+    custom = snippet.startswith(f"# {name}\n") and "tls " in snippet
     if custom:
         folder = Path(snippet.split("tls ", 1)[1].split()[0]).parent
         chain = (folder / "chain.crt").read_bytes()
@@ -103,7 +134,7 @@ def persist(snippet, primary):
 
 
 def discard(snippet):
-    if snippet:
+    if "tls " in snippet:
         folder = Path(snippet.split("tls ", 1)[1].split()[0]).parent
         if folder.parent == CUSTOM:
             try:
@@ -149,7 +180,7 @@ def handle(stream):
         return dict(files=export(chain, key, request["format"], request.get("password", "")))
     require(action in ("auto", "import"))
     old = current(ip)
-    candidate = ("", "ip" if ip else False)
+    candidate = automatic(name)
     preserve = not ip and old[0] and not old[0].startswith(f"# {name}\n")
     folder = None
     journal = CUSTOM / "switch.json"
@@ -170,17 +201,17 @@ def handle(stream):
                 reload_caddy(*candidate, previous=old)
             else:
                 reload_caddy(*candidate)
-        elif ip and action == "auto" and not any(MANAGED.glob(f"*/{name}/{name}.crt")):
+        elif action == "auto" and not any(MANAGED.glob(f"*/{name}/{name}.crt")):
             # An explicit retry after initial issuance failed should not wait for backoff.
             reload_caddy(*candidate)
         send(stream, verify=True)
         digest = stream.readline(66).strip().decode("ascii")
         require(len(digest) == 64, "api.domain_tls")
-        if candidate[0]:
+        if action == "import":
             require(digest == fingerprint(chain), "api.domain_tls")
         else:
             chain, key, _ = managed(name, digest)
-        result = dict(manual=bool(candidate[0]), expires=expiry(chain))
+        result = dict(manual=action == "import", expires=expiry(chain))
         if old != candidate:
             persist(*candidate)
         send(stream, publish=True)
@@ -214,6 +245,21 @@ def cleanup(folder):
     folder.rmdir()
 
 
+def restore_automatic_domain():
+    # Pre-upgrade automatic domains used only the on-demand catch-all.
+    # Leave existing slots (in particular manual key pairs) untouched.
+    if current()[0] or not SITE.is_file():
+        return
+    name = SITE.read_text("ascii").strip()
+    if name.startswith("https://"):
+        name = urlsplit(name).hostname or ""
+    if name == BASE or len(name)>253 or not DOMAIN.fullmatch(name):
+        return
+    candidate = automatic(name)
+    reload_caddy(*candidate)
+    persist(*candidate)
+
+
 def serve():
     os.umask(0o077)
     CUSTOM.mkdir(exist_ok=True)
@@ -222,6 +268,15 @@ def serve():
             recover()
         except (Problem, OSError, http.client.HTTPException):
             time.sleep(1)  # Ingress may still be starting.
+    for attempt in range(10):
+        try:
+            restore_automatic_domain()
+            break
+        except (Problem, OSError, ValueError, http.client.HTTPException):
+            if attempt==9:
+                print("Automatic domain configuration pending. Check ingress and save HTTPS again.",flush=True)
+            else:
+                time.sleep(1)
     API.unlink(missing_ok=True)
     with socket.socket(socket.AF_UNIX) as server:
         server.bind(str(API))

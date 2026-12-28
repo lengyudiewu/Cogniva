@@ -28,11 +28,15 @@ const $=s=>document.querySelector(s)
 const root=$('#root')
 const brand=`<div class="brand">${logo}<b>知衍</b><span>Cogniva</span></div>`
 const local=Intl.DateTimeFormat().resolvedOptions().timeZone
-let names={web:msg('ui.cogniva_web'),database:msg('ui.workspace_database'),paperclip:msg('ui.paperclip_collaboration'),openviking:msg('ui.openviking_knowledge'),openbao:msg('ui.openbao_credentials')}
-translations.push(()=>{names={web:msg('ui.cogniva_web'),database:msg('ui.workspace_database'),paperclip:msg('ui.paperclip_collaboration'),openviking:msg('ui.openviking_knowledge'),openbao:msg('ui.openbao_credentials')}})
-let favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}
-translations.push(()=>{favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}})
+let names,favorites
+function translateWorkspace(){
+ names={web:msg('ui.cogniva_web'),database:msg('ui.workspace_database'),paperclip:msg('ui.paperclip_collaboration'),openviking:msg('ui.openviking_knowledge'),openbao:msg('ui.openbao_credentials')}
+ if(state?.assistant?.active)names.assistant=msg('ui.server_assistant')
+ favorites={'Asia/Shanghai':msg('ui.beijing'),'Asia/Seoul':msg('ui.seoul'),'Asia/Hong_Kong':msg('ui.hong_kong'),'Asia/Tokyo':msg('ui.tokyo'),'America/Los_Angeles':msg('ui.los_angeles'),'America/New_York':msg('ui.new_york'),'Europe/London':msg('ui.london'),'UTC':msg('ui.utc')}
+}
+translations.push(translateWorkspace)
 let state,view='home',generation=0,zoneQueue=Promise.resolve()
+translateWorkspace()
 let expiryTimer,activityTimer,lastActivity=0,sessionEpoch=0,reconnectTimer
 function clearReconnect(){
  clearTimeout(reconnectTimer);reconnectTimer=null
@@ -53,7 +57,8 @@ async function recover(){
  try{
   await api('session')
   clearReconnect()
-  if($('#health'))await refresh()
+  if($('#siteStarting'))await load()
+  else if($('#health'))await refresh()
   else if($('#installStatus'))await progress()
   else if($('#services'))await check()
   else if($('.channelList'))await pollChannels()
@@ -89,14 +94,29 @@ function idlePicker(){
  const options=[5,15,30,60,120,240,720].map(n=>`<option value="${n}" ${n===state.idle_minutes?'selected':''}>${n<60?n:n/60} ${msg(n<60?'ui.minutes':n===60?'ui.hour':'ui.hours')}</option>`)
  return `<label for="idleMinutes">${msg('ui.idle_logout')}</label><select id="idleMinutes">${options.join('')}</select>`
 }
+// Plain HTTP lacks randomUUID but still exposes the browser's secure random source.
+function requestId(){
+ if(typeof crypto.randomUUID==='function')return crypto.randomUUID()
+ const bytes=crypto.getRandomValues(new Uint8Array(16))
+ bytes[6]=(bytes[6]&15)|64
+ bytes[8]=(bytes[8]&63)|128
+ return Array.from(bytes,(n,i)=>([4,6,8,10].includes(i)?'-':'')+n.toString(16).padStart(2,'0')).join('')
+}
 async function api(name,payload){
  const epoch=sessionEpoch
  const read=!payload||['studio/status','studio/chat-list','studio/chat-read','codex/status','members/state'].includes(name)
+ // Bound other reads without replaying POSTs that may refresh native state.
+ const dialogRead=!!payload&&/^portal\/(task|approval|pending)$/.test(name)
+ const timed=read||dialogRead||name==='activity'||
+  /^portal\/(home|tasks|children|usage|search|activity|perspectives)$/.test(name)||
+  /^(knowledge|cabinet)\/(list|read|history|revisions|jobs|report-status|document-search|recent-learning)$/.test(name)||
+  /^plans\/(list|targets|receipts|history|answer)$/.test(name)||
+  name==='knowledge/vector'&&['status','options','estimate'].includes(payload?.action)
  const options=payload?{method:'POST',headers:{'Accept-Language':locale,'Content-Type':'application/json','X-Cogniva':'1'},body:JSON.stringify(payload)}:{headers:{'Accept-Language':locale}}
  let res,data
  for(let attempt=0;attempt<2;attempt++){
   try{
-   res=await fetch('/api/'+name,read||name==='activity'?{...options,signal:AbortSignal.timeout(20000)}:options)
+   res=await fetch('/api/'+name,timed?{...options,signal:AbortSignal.timeout(20000)}:options)
    if(res.status===401&&name!=='login')break
    data=await res.json()
    if(res.status!==502&&res.status!==504)break
@@ -107,9 +127,11 @@ async function api(name,payload){
    if(epoch!==sessionEpoch)throw Error(msg('api.login_required'))
    continue
   }
-  reconnect()
+  // The originating dialog owns its retry. A session probe cannot restore its contents.
+  if(!dialogRead)reconnect()
   const failure=Error(msg('ui.cannot_reach_your_workspace_check_the_connection'))
   failure.reconnecting=read&&!!state
+  if(res&&!res.ok)failure.status=res.status
   throw failure
  }
  if(epoch!==sessionEpoch)throw Error(msg('api.login_required'))
@@ -125,7 +147,7 @@ async function api(name,payload){
  }
  if(res.ok&&['state','session','activity','idle'].includes(name))scheduleExpiry(data)
  if(!res.ok){
-  throw Object.assign(Error(data.error||msg('ui.action_failed_try_again')),{code:data.code})
+  throw Object.assign(Error(data.error||msg('ui.action_failed_try_again')),{code:data.code,status:res.status})
  }
  return data
 }
@@ -175,24 +197,21 @@ const lakeLight=`<svg class="reflection" aria-hidden="true" xmlns="http://www.w3
 function setupSteps(step){
  const short=step>=3&&!cfg().active
  const labels=['assistant','profile','model','channels','members','check']
- return httpWarning()+'<div class="steps">'+labels.map((key,i)=>short&&[1,3].includes(i)?'':
-  `<span class="${i<step?'active':''}">${msg('ui.'+key)}</span>`).join('')+'</div>'
-}
-function httpWarning(){
- if(location.protocol!=='http:'||state?.step==='home')return ''
- return `<p class="httpWarning">${icon('shield',17)}<span>${msg('ui.http_warning')}</span></p>`
+ return '<div class="steps">'+labels.map((key,i)=>short&&[1,3].includes(i)?'':
+  `<span class="${i<step?'active':''}"${i===step-1?' aria-current="step"':''}>${msg('ui.'+key)}</span>`).join('')+'</div>'
 }
 function frame(content,title,step,scenic=true){
  page(`<div id="start" class="${scenic?'scenic':''}">${scenic?morningSky:''}<div class="wrap"><div class="art">${brand}${scenic?lakeLight:''}</div>
  <div class="flow ${step?'':'login'}">${step?`<div class="row subtle">${msg('ui.setup')}${logout}</div>`:''}
  ${step?'':languagePicker(true)}<div class="main">${step?setupSteps(step):''}
- <h1>${title}</h1>${step?"":httpWarning()}${content}<p id="error" role="alert" hidden></p></div>
+ <h1>${title}</h1>${content}<p id="error" role="alert" hidden></p></div>
  <small>知衍 Cogniva</small></div></div></div>`,title)
 }
 const pwd=(title,id,ac)=>`<label for="${id}">${title}</label><div class="pwd"><input id="${id}" name="${id}" type="password" autocomplete="${ac}" maxlength="256" required><button type="button" data-act="show" title="${msg('ui.show_password')}" aria-label="${msg('ui.show_password')}">${icon('eye')}</button></div>`
 function login(){
  clearReconnect();sessionEpoch++;clearTimeout(expiryTimer);clearTimeout(activityTimer);activityTimer=null;lastActivity=0
  view='home';state=null;resetChat()
+ window.MotionAvatar?.dispose()
  frame(`<p class="lead">${msg('ui.your_private_ai_workspace')}</p>
  <form id="auth" method="post" autocomplete="on"><label for="username">${msg('ui.username')}</label><input id="username" name="username" autocomplete="username" required value="admin">
  ${pwd(msg('ui.password'),'password','current-password')}
@@ -250,18 +269,18 @@ function clock(){
  }catch{$('#clock').textContent=zoneLabel(zone)}
 }
 setInterval(clock,1000)
-// The language picker restores text fields after rendering the new language.
-translations.push(()=>{
- const toggle=$('#siteHttps')
- if(!toggle)return
- const checked=toggle.checked
- queueMicrotask(()=>{
-  if(!$('#siteHttps'))return
-  $('#siteHttps').checked=checked
-  siteButton()
- })
-})
 const ipSite=host=>/^[.0-9]+$/.test(host)||host.includes(':')
+// A dismissal belongs to this address and ends when its protocol changes.
+const httpDismissalKey='cogniva.dismissedHttpSite'
+let dismissedHttpSite=''
+try{dismissedHttpSite=localStorage.getItem(httpDismissalKey)||''}catch{}
+function rememberHttpDismissal(site){
+ dismissedHttpSite=site
+ try{
+  if(site)localStorage.setItem(httpDismissalKey,site)
+  else localStorage.removeItem(httpDismissalKey)
+ }catch{} // Storage unavailable: keep the choice in this page.
+}
 const siteSecure=s=>s?.https??(s?.origin?s.origin.startsWith('https:'):true)
 function siteUrl(s,domain=s.domain,secure=siteSecure(s)){
  const host=domain||s.address,port=secure?s.httpsPort:s.httpPort
@@ -278,6 +297,14 @@ function siteHint(s,https,mode,domain=s.domain){
  if(!ipSite(host))return msg('ui.cert_domain_renew',{http:s.httpPort||80,https:s.httpsPort||443})
  return s.httpPort&&Number(s.httpPort)!==80?msg('ui.cert_forward',{port:s.httpPort}):msg('ui.cert_renew')
 }
+function siteImpact(s,next){
+ if(next===(s.origin||siteUrl(s)))return ''
+ const info=$('#siteImpact'),affected=info?.members||[]
+ const warning=info?.incomplete?msg('ui.site_partial'):''
+ if(!affected.length)return warning
+ const names=affected.map(m=>m.name).join(locale==='en'?', ':'、')
+ return [msg(next.startsWith('http:')?'ui.site_pause':'ui.site_impact',{names}),warning].filter(Boolean).join(' ')
+}
 function domainFields(){
  const s=state.site,https=siteSecure(s)
  return `<label for="domain">${msg('ui.site_domain')}</label>
@@ -285,7 +312,6 @@ function domainFields(){
  <small class="siteHint">${msg(ipSite(s.address)?'ui.site_hint':'ui.site_existing',{address:esc(s.address)})}</small>
  <div class="siteProtocol"><label><input type="checkbox" id="siteHttps" aria-describedby="sitePreview certHint" ${https?'checked':''}> HTTPS</label>
  <span id="sitePreview">${esc(s.origin||siteUrl(s))}</span></div>
- ${s.httpPort&&s.httpsPort&&(s.httpPort!==80||s.httpsPort!==443)?`<small class="siteHint">${msg('ui.site_ports',{http:s.httpPort,https:s.httpsPort})}</small>`:''}
  <div id="certOptions" ${https?'':'hidden'}>
  <label for="certMode">${msg('ui.cert_mode')}</label>
  <select id="certMode"><option value="keep" ${https?'selected':''}>${msg('ui.cert_keep')}</option>
@@ -296,13 +322,20 @@ function domainFields(){
  <div id="certLocked" hidden><label for="certPassword">${msg('ui.cert_password')}</label>
  <input id="certPassword" type="password" autocomplete="new-password"></div></div></div>
  <small class="siteHint" id="certHint">${esc(siteHint(s,https,https?'keep':'auto'))}</small>
+ ${s.httpPort&&s.httpsPort&&(s.httpPort!==80||s.httpsPort!==443)?`<small class="siteHint">${msg('ui.site_ports',{http:s.httpPort,https:s.httpsPort})}</small>`:''}
+ <div role="status" id="siteImpact" hidden></div>
  <div role="status" id="siteStatus">${msg('ui.site_reconnect')}</div>`
 }
 function siteButton(){
  const field=$('#domain')
  if(!field||!$('#certMode'))return
  const s=state.site,name=field.value.trim().toLowerCase(),mode=$('#certMode'),https=$('#siteHttps').checked
- $('#sitePreview').textContent=siteUrl(s,name,https)
+ const next=siteUrl(s,name,https),impact=$('#siteImpact')
+ $('#sitePreview').textContent=next
+ if(impact){
+  impact.textContent=siteImpact(s,next)
+  impact.hidden=!impact.textContent
+ }
  $('#certOptions').hidden=!https
  const keep=mode.querySelector('[value=keep]')
  if(keep){
@@ -359,6 +392,7 @@ function siteSetup(){
  <div class="row actions"><button type="button" class="exitInitial" data-act="${members?'siteBack':'out'}">${msg(members?'ui.back':'ui.sign_out')}</button>
  <button class="primary" type="submit"><span id="siteAction"></span> ${icon('arrow',16)}</button></div></form>`,msg(members?'ui.site_address':'ui.site_setup'))
  siteButton()
+ if(members)scanSiteMembers()
  clock()
 }
 function certPanel(){
@@ -397,11 +431,15 @@ async function exportCert(form){
  }
 }
 function siteAddress(origin){
- const language=localStorage.getItem('cogniva.language')
+ const language=preferredLanguage
  return origin+(availableLanguages.includes(language)?'/'+siteLanguagePrefix+language:'')
 }
 function siteLink(origin){
  return '<a href="'+esc(siteAddress(origin))+'" target="_blank" rel="noopener noreferrer">'+esc(origin)+'</a>'
+}
+function pendingAddress(status){
+ const site=state.site
+ status.innerHTML=msg('ui.site_unverified')+' '+siteLink(site.origin||siteUrl(site))
 }
 function sitePanel(){
  if(!state.site)return ''
@@ -429,31 +467,49 @@ async function bindSite(form){
  const setup=form.id==='siteSetup',members=setup&&state.step==='check'
  const s=state.site,input=$('#domain'),name=input.value.trim().toLowerCase()
  const domain=name===s.address?'':name,secure=$('#siteHttps').checked
- const change=siteUrl(s,domain,secure)!==siteUrl(s)
+ const next=siteUrl(s,domain,secure),change=next!==(s.origin||siteUrl(s))
  const zone=$('#zone')?.value,status=$('#siteStatus')
  const fields=[...form.querySelectorAll('input,select,button:not([type=submit])'),$('#language')].filter(Boolean)
  fields.forEach(el=>el.disabled=true)
  try{
-  if(!secure&&siteSecure(s)&&!await askConfirm(msg('ui.http_confirm'),msg('ui.http_limited'),msg('ui.http_switch')))return
+  const info=$('#siteImpact')
+  if(change&&info?.scan){
+   if(info.incomplete||Date.now()-info.checkedAt>15000)scanSiteMembers()
+   await info.scan
+  }
+  if(!form.isConnected)return
+  const downgrade=!secure&&siteSecure(s),impact=siteImpact(s,next)
+  if(downgrade||impact){
+   const title=msg(downgrade?'ui.http_confirm':'ui.site_confirm')
+   const detail=[next,downgrade?msg('ui.http_limited'):'',impact,msg('ui.site_reconnect')].filter(Boolean).join('\n')
+   if(!await askConfirm(title,detail,msg(downgrade?'ui.http_switch':'ui.site_apply')))return
+  }
   if(!form.isConnected)return
   const keep=!change&&(!secure||$('#certMode').value==='keep')
   if(!keep||(!setup&&secure)){
    const payload=await certPayload(form,domain)
    if(!form.isConnected)return
    status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
-   // A new origin may invalidate the current session before the next request.
-   if(setup&&!members&&change&&state.zone!==zone){
-    await api('zone',{zone})
-    if(!form.isConnected)return
-    state.zone=zone
-   }
+   // The server saves the initial zone on publication, before revoking the old session.
+   if(setup&&state.step==='choose'&&change)payload.zone=zone
    const site=await api('site',payload)
    if(!state)return
    state.site=site
    const origin=site.origin||siteUrl(site)
-   if(origin!==(s.origin||siteUrl(s))){
-    if(origin===location.origin)return location.reload()
+   const moved=origin!==(s.origin||siteUrl(s))
+   if(moved)rememberHttpDismissal('')
+   if(site.verificationPending){
+    pendingAddress(status)
+    if(!setup)$('#certExport')?.closest('details')?.remove()
+    status.className='siteUnverified'
+    form.replaceWith(status)
+    status.scrollIntoView({block:'nearest'})
+    return
+   }
+   if(moved){
     status.textContent=msg('ui.site_open')
+    form.replaceWith(status)
+    if(origin===location.origin)return location.reload()
     location.replace(siteAddress(origin))
     return
    }
@@ -475,11 +531,13 @@ async function bindSite(form){
    return choose()
   }
   form.closest('section').outerHTML=sitePanel()
+  scanSiteMembers()
   $('#siteStatus').textContent=msg('ui.site_ready')
  }catch(e){
   if(!form.isConnected)return
   status.textContent=e.message
   if(e.code==='api.cert_password')$('#certLocked').hidden=false
+  if(change&&setup&&!members&&e.code==='api.domain_dns')status.textContent+=' '+msg('ui.site_current',{address:s.origin||siteUrl(s)})
  }finally{
   fields.forEach(el=>el.disabled=false)
   if(form.isConnected&&!$('#certLocked').hidden&&!$('#certImport').hidden)$('#certPassword').focus()
@@ -495,6 +553,13 @@ function choose(){
  <div class="row actions">${act('skip',msg('ui.skip_for_now'))}${act('install',msg('ui.next')+icon('arrow',16),'primary')}</div>`,msg('ui.choose_assistant'),1)
  clock()
 }
+translations.push(()=>{
+ const pending=$('#siteStatus.siteUnverified')
+ if(!pending)return
+ pendingAddress(pending)
+ const title=$('#start h1')
+ if(title)title.textContent=msg(state.step==='check'?'ui.site_address':'ui.site_setup')
+})
 const channelFailed=mode=>['failed','disconnected','error','stopped'].includes(mode)
 function serviceRows(data={}){
  const rows={...names}
@@ -504,7 +569,7 @@ function serviceRows(data={}){
  }else delete rows.assistant
  return Object.entries(rows).map(([key,title])=>{
  const ok=data[key]
- return `<div class="service"><span>${title}</span><span class="state ${ok===false?'bad':ok?'good':''}">${ok===false?msg('ui.unavailable'):ok?msg('ui.ready'):msg('ui.checking')}</span></div>`
+ return `<div class="service"><span>${title}</span><span data-service="${esc(key)}" class="state ${ok===false?'bad':ok?'good':''}">${ok===false?msg('ui.unavailable'):ok?msg('ui.ready'):msg('ui.checking')}</span></div>`
  }).join('')
 }
 async function check(refreshing=false,attempt=0){
@@ -513,53 +578,92 @@ async function check(refreshing=false,attempt=0){
  catch(e){
   if(seq!==generation||!$('#checkText'))return
   $('#checkText').textContent=e.message
+  if($('#finish'))$('[data-act=retry]').hidden=false
+  for(const pill of document.querySelectorAll('#services .state:not(.good,.bad)'))pill.textContent=msg('ui.check_failed')
  }
+}
+// Inspect each existing identity without changing the bot selected in the member editor.
+async function setupMembers(){
+ async function inspect(kind,bot=''){
+  try{
+   const item=await api('members/state',{provider:kind,...(bot?{bot:bot.id}:{})})
+   if(bot&&item.agent!==bot.id)throw Error(msg('api.connection_changed'))
+   return {...item,kind}
+  }catch(e){return {kind,agent:bot?.id,phase:'error',reason:e.message}}
+ }
+ const groups=await Promise.all(Object.keys(providers).map(async kind=>{
+  const first=await inspect(kind)
+  const bots=first.bots||[]
+  const others=kind==='grok'?bots.filter(b=>b.id&&b.id!==first.agent):[]
+  const items=[first,...await Promise.all(others.map(bot=>inspect(kind,bot)))]
+  return items.map(item=>{
+   const bot=bots.find(b=>b.id===item.agent)
+   return bot?{...item,name:memberLabel(bots,bot)}:item
+  })
+ }))
+ return groups.flat()
 }
 async function checkServices(seq,refreshing,attempt){
  if($('#returnChannel'))$('#returnChannel').hidden=true
- if($('#finish'))$('#finish').disabled=true
+ if($('#finish')){
+  $('#finish').disabled=true
+  $('.joinNote').hidden=true
+ }
  if(!refreshing){$('#services').innerHTML=serviceRows();$('#checkText').textContent=msg('ui.checking_services')}
  const result=await api('checks')
  if(seq!==generation||!result)return
- const pending=result.assistant===false
- const s=pending?await studio('status'):null
+ const s=cfg().active?await studio('status'):null
  if(seq!==generation||!$('#services'))return
  const channels=cfg().active?Object.keys(cfg().channels||{}):[]
+ if(s&&(s.failed||!s.online||channels.some(k=>s.live?.[k]!=='connected')))result.assistant=false
+ const pending=result.assistant===false
  const display={...result}
- // A domain change restarts Paperclip. Only the setup review waits for it.
+ let attention=false
+ // Keep the final setup check disabled while Paperclip restarts.
  const restarting=$('#finish')&&result.paperclip===false
  const retryDelay=restarting&&[2000,4000,6000,8000][attempt]
  if(retryDelay)display.paperclip=null
- if(pending)display.assistant=s.online?true:s.failed?false:null
+ if(pending)display.assistant=s?.failed?false:s?.online?true:null
+ if(s?.degraded)display.assistant=false
  for(const k of channels)display['channel.'+k]=!pending||s.live?.[k]==='connected'?true:channelFailed(s.live?.[k])?false:null
  $('#services').innerHTML=serviceRows(display)
- let device,request
+ if(s?.degraded){
+  const pill=$('#services .state[data-service=assistant]')
+  if(pill)pill.textContent=s.stage||msg('ui.check_failed')
+ }
  if($('#finish')){
   const validZone=state.zones.includes(state.zone)
   result.timezone=validZone
   $('#services').insertAdjacentHTML('beforeend',`<div class="service"><span>${msg('ui.time_zone')} <small>${esc(zoneLabel(state.zone))}</small></span><span class="state ${validZone?'good':'bad'}">${validZone?msg('ui.ready'):msg('ui.unavailable')}</span></div>`)
-  ;({device,request}=await desktopApi('status'))
+  const limited=memberRestricted()
+  const {device,request}=limited?{}:await desktopApi('status')
   if(seq!==generation||!$('#finish'))return
   const rows=$('#services')
   function member(label,pill,note,agent){
    rows.insertAdjacentHTML('beforeend',`<div class="service joinCheck"><div>${label}<small>${note}</small></div>${pill}</div>`)
    if(agent)rows.lastElementChild.dataset.receipt=agent
+   return rows.lastElementChild
   }
   if(device){
-   result.desktop=device.online
-   const badge=livePill(msg(device.online?'ui.connected':'ui.offline_2'),device.online?'good':'bad')
-   const disconnect=device.online?'':deskButton('forget',msg('ui.disconnect_2'),'link',device.code)
+   result.desktop=!!device.online&&!device.reconnect
+   const badge=livePill(msg(device.reconnect?'ui.site_pending':device.online?'ui.connected':'ui.offline_2'),result.desktop?'good':'bad')
+   const disconnect=device.reconnect?deskButton('members',msg('ui.site_recover'),'link','codex'):device.online?'':deskButton('forget',msg('ui.disconnect_2'),'link',device.code)
    member(`<span class="identity">${cxMark}${esc(device.machine)}</span>`,badge,pcScope(device)+disconnect+waitingDevice(request),':codex')
-  }else if(request||waitingForPC){
+  }else if(!limited&&(request||waitingForPC)){
+   attention=true
    member(msg('ui.local_codex'),livePill(msg(request?'ui.cx_pending':'ui.cx_no_signal'),'pending'),request?esc(request.machine)+' · '+esc(request.code)+'<br>'+pcScope(request)+deskButton('members',msg('ui.connect_members'),'link'):'')
   }
-  const clouds=await Promise.all(Object.keys(providers).map(detect))
+  const clouds=limited?[]:await setupMembers()
   if(seq!==generation||!$('#finish'))return
-  clouds.forEach((item,i)=>{
+  clouds.forEach(item=>{
    if(['local','new','disabled'].includes(item.phase))return
-   const k=Object.keys(providers)[i]
-   const note=item.phase!=='ready'?esc(item.reason||msg('join.pending'))+deskButton('members',msg('join.resume'),'link',k):k==='dot'?msg(item.offerDotTools?'join.offered':'join.dotReady'):msg('join.botReady')
-   member(esc(item.name||providers[k].name),cloudPill(item.phase),note,item.agent)
+   const k=item.kind
+   if(item.phase!=='ready')attention=true
+   const note=item.phase!=='ready'?esc(item.reason||msg(item.phase==='reconnect'?'ui.site_recover':'join.pending'))+deskButton('members',msg('join.resume'),'link',k):k==='dot'?msg(item.offerDotTools?'join.offered':'join.dotReady'):msg('join.botReady')
+   const row=member(esc(item.name||providers[k].name),cloudPill(item.phase),note,item.agent)
+   if(k==='grok'&&item.agent&&item.phase!=='ready'){
+    row.querySelector('[data-desk=members]').onclick=()=>{grokAgent=item.agent}
+   }
   })
   if(rows.querySelector('[data-receipt]')){
    const button=document.createElement('button')
@@ -568,10 +672,12 @@ async function checkServices(seq,refreshing,attempt){
    rows.append(button)
   }
  }
- const passed=Object.values(result).every(Boolean)
+ const passed=Object.keys(names).every(key=>result[key]===true)&&Object.values(result).every(Boolean)
  $('#checkText').textContent=passed?'':msg('ui.some_services_are_not_ready_retry_later')
  if($('#finish')){
   $('#finish').disabled=!passed
+  $('[data-act=retry]').hidden=passed&&!attention&&!s?.degraded
+  $('.joinNote').hidden=!attention
   $('#returnChannel').hidden=!pending||!channels.length
  }
  if(restarting&&!retryDelay)return
@@ -579,12 +685,16 @@ async function checkServices(seq,refreshing,attempt){
   $('#checkText').textContent=msg('ui.checking_services')
   return tick(()=>check(true,attempt+1),retryDelay)
  }
- if(pending){
+ if(pending&&s){
   const waiting=channels.filter(k=>s.live?.[k]!=='connected').map(k=>platforms[k]||k)
   const failed=channels.filter(k=>display['channel.'+k]===false).map(k=>platforms[k]||k)
-  $('#checkText').textContent=s.failed?s.stage:failed.length?failed.join('、')+msg('ui.reconnect_or_check_settings'):!s.online?msg('ui.starting_the_assistant_status_will_refresh_automatically'):
-   waiting.length?msg('ui.waiting_for')+waiting.join('、')+msg('ui.to_connect_go_back_to_check_access'):msg('ui.checking_services')
-  if(!s.failed&&!failed.length)tick(()=>check(true),s.online&&!waiting.length?100:1200)
+  const separator=locale==='en'?', ':'、'
+  $('#checkText').textContent=s.failed?s.stage:failed.length?failed.join(separator)+msg('ui.reconnect_or_check_settings'):!s.online?msg('ui.starting_the_assistant_status_will_refresh_automatically'):
+   waiting.length?msg('ui.waiting_for')+waiting.join(separator)+msg('ui.to_connect_go_back_to_check_access'):msg('ui.checking_services')
+  if(!s.failed&&!failed.length){
+   if(attempt<32)tick(()=>check(true,attempt+1),attempt<10?1200:5000)
+   else $('#checkText').textContent=msg('ui.check_again_later')
+  }
  }
 }
 async function checkReceipts(button){
@@ -606,13 +716,14 @@ async function checkReceipts(button){
    line.textContent=result
   }
   button.remove()
+  $('.joinNote').hidden=false
  }catch(e){if(button.isConnected){button.disabled=false;error(e)}}
 }
 function verify(){
  frame(`<p class="lead" id="checkText" role="status">${msg('ui.checking_your_workspace_and_services')}</p>
  <div id="services">${serviceRows()}</div>
- <small class="joinNote">${msg('join.noSend')}</small>
- <div class="row retry"><button id="returnChannel" class="link" data-desk="channels" hidden>${msg('ui.manage_channels')}</button><button data-act="retry" class="link">${msg('ui.check_again')}</button></div>
+ <small class="joinNote" hidden>${msg('join.noSend')}</small>
+ <div class="row retry"><button id="returnChannel" class="link" data-desk="channels" hidden>${msg('ui.manage_channels')}</button><button data-act="retry" class="link" hidden>${msg('ui.check_again')}</button></div>
  <div class="row actions"><button class="link" data-desk="members">${msg('ui.back')}</button><button id="finish" class="primary" data-act="finish" disabled>${msg('ui.enter_workspace')} ${icon('arrow',16)}</button></div>`,msg('ui.check_settings'),6)
  return check()
 }
@@ -640,8 +751,12 @@ function workFeatures(){
   settings:{name:msg('ui.settings'),tab:msg('ui.profile_assistant'),render:settings,mount:mountSettings},
   server:{name:msg('ui.settings_server'),tab:msg('ui.server'),render:settings,mount:check},
   backups:{name:msg('cal.backups'),tab:msg('cal.backups'),render:settings,mount:Planner.mount},
-  services:{name:msg('ui.show_services'),parent:'home',select:service},
-  check:{name:msg('ui.recheck_services'),parent:'home',select:service},
+  services:{name:msg('ui.show_services'),parent:'home',inPlace:true,select:service},
+  check:{name:msg('ui.recheck_services'),parent:'home',inPlace:true,select:()=>Portal.health()},
+  usage:{name:msg('hub.usage'),parent:'home',inPlace:true,select:()=>Portal.usage()},
+  customize:{name:msg('hub.custom'),parent:'home',inPlace:true,select:()=>Portal.customize()},
+  pending:{name:msg('hub.attention'),parent:'home',inPlace:true,select:()=>Portal.pending()},
+  approval:{name:msg('hub.approval'),parent:'home',inPlace:true,select:()=>Portal.pending(),locate:id=>Portal.approval(id)},
   task:{name:msg('hub.tasks'),icon:'doc',parent:'home',select:()=>Portal.tasks(),locate:id=>Portal.detail(id)},
   report:{name:msg('lib.briefing'),icon:'book',parent:'library',select:Library.reports,locate:Library.reportAt},
   model:{name:msg('ui.model_settings'),icon:'sliders',open:openModelSettings,targets:modelTargets(),placement:'settings',
@@ -650,13 +765,13 @@ function workFeatures(){
     <small>${cfg().active?msg('ui.assistant_group')+' · ':''}${msg('ui.knowledge_group')}</small></section>`
    }},
   learning:{name:msg('lib.learning'),parent:'library',select:Library.jobs,inPlace:true},
-  channels:{name:msg('ui.channels_2'),enabled:!!active(),open:channelDestination}
+  channels:{name:msg('ui.channels_2'),enabled:!!active(),targets:platforms,open:channelDestination}
  }
  return Object.fromEntries(Object.entries(features).filter(([,item])=>item.enabled!==false))
 }
 function workEntries(){
  return Object.entries(workFeatures()).flatMap(([target,{name,targets}])=>[
-  {target,name},...Object.entries(targets||{}).map(([id,name])=>({target:target+':'+id,name}))
+  {target,name},...Object.entries(targets||{}).filter(([id])=>!lockedMember(target,id)).map(([id,name])=>({target:target+':'+id,name}))
  ])
 }
 function workspace(){
@@ -670,12 +785,32 @@ function workspace(){
  <button aria-expanded="false" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
  <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}${sections}</main></div>`,item.name)
  clock()
+ if(view==='home'||view==='server')scanSiteMembers()
  return mounted()
 }
 async function load(){
  state=await api('state')
  if(!state)return
  if(state.mustChangePassword){checkExpiry();return firstPassword()}
+ if(state.site?.collaborationStarting){
+  frame('<progress id="siteStarting" aria-label="'+esc(msg('ui.collaboration_starting'))+'"></progress>',msg('ui.collaboration_starting'))
+  const progress=$('#siteStarting')
+  let failed=false
+  while(state?.site?.collaborationStarting){
+   await new Promise(resolve=>setTimeout(resolve,2000))
+   if(!progress.isConnected)return
+   let next
+   try{next=await api('state');failed=false}
+   catch(e){
+    if(!progress.isConnected||e.reconnecting)return
+    if(!failed&&e.status===503){failed=true;continue}
+    frame('<button class="primary wide" data-act="reload-site">'+msg('ui.check_again')+'</button>',msg('ui.cannot_reach_your_workspace_check_the_connection'))
+    return
+   }
+   if(!progress.isConnected||!next)return
+   state=next
+  }
+ }
  const request=location.pathname.match(/^\/dot-connect\/([\w-]{12,128})\/?$/)
  if(request)return pairPage(request[1])
  if(state.assistant.active)names.assistant=msg('ui.server_assistant');else delete names.assistant
@@ -686,26 +821,46 @@ async function load(){
  return workspace()
 }
 async function perform(button,fn){
- if(button.disabled)return
+ if(!button||button.disabled)return
+ let rechecking=false
  button.disabled=true
  const el=$('#error');if(el)el.hidden=true
  const form=button.closest('form')
+ const previous=form?.querySelector('[aria-invalid=true][aria-describedby=error]')
+ if(previous)clearFieldError(previous)
  try{await fn()}catch(e){
-  const field=form?.querySelector('#domain,#confirm,#password')
-  if(field?.isConnected&&el){(field.closest('.pwd')||field).after(el);field.setAttribute('aria-invalid','true');field.oninput=()=>{field.removeAttribute('aria-invalid');el.hidden=true}}
+  if(el&&!el.isConnected)return
+  if(button.id==='finish'&&e.code==='api.not_ready'){
+   rechecking=true
+   return check()
+  }
+  const fieldId={'api.login_invalid':'password','api.password_wrong':'old','api.password_reused':'new','api.password_length':'new',mismatch:'confirm'}[e.code]
+  const field=fieldId&&el&&form?.querySelector('.pwd #'+fieldId)
+  if(field){
+   field.closest('.pwd').after(el)
+   field.setAttribute('aria-invalid','true')
+   field.setAttribute('aria-describedby','error')
+   field.oninput=()=>{clearFieldError(field);el.hidden=true}
+   field.focus()
+  }else if(el&&form&&['auth','initialPassword','pwdForm'].includes(form.id))form.append(el)
   error(e)
- }finally{if(button.isConnected)button.disabled=false}
+ }finally{if(button.isConnected&&!rechecking)button.disabled=false}
+}
+function clearFieldError(field){
+ field.removeAttribute('aria-invalid')
+ field.removeAttribute('aria-describedby')
+ field.oninput=null
 }
 root.onsubmit=e=>{
+ if(e.defaultPrevented||!['auth','initialPassword','pwdForm','siteSettings','siteSetup','certExport'].includes(e.target.id))return
  e.preventDefault()
- if(e.target.dataset.form)return
  const data=Object.fromEntries(new FormData(e.target))
  perform(e.target.querySelector('[type=submit]'),async()=>{
   if(e.target.id==='certExport')return exportCert(e.target)
   if(['siteSetup','siteSettings'].includes(e.target.id))return bindSite(e.target)
   if(e.target.id==='auth'){await api('login',data);await load()}
   else{
-   if(data.new!==data.confirm)throw Error(msg('ui.passwords_do_not_match'))
+   if(data.new!==data.confirm)throw Object.assign(Error(msg('ui.passwords_do_not_match')),{code:'mismatch'})
    if(e.target.id==='initialPassword'){
     await api('password',data)
     return load()
@@ -744,13 +899,17 @@ root.onclick=e=>{
  if(act==='account'){$('#popup').hidden=!$('#popup').hidden;b.setAttribute('aria-expanded',String(!$('#popup').hidden));return}
  perform(b,async()=>{
   await zoneQueue
-  if(act==='out'){await choiceQueue;await api('logout',{});login();return}
+  if(act==='out'){
+   if(unsavedPage()&&!await canLeave())return
+   await choiceQueue;await api('logout',{});login();return
+  }
   if(Object.hasOwn(workFeatures(),act))return showPanel(act)
   if(act==='collapse'){
    if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return
   }
   if(act==='siteBack')return enrollment()
+  if(act==='reload-site')return load()
   if(act==='back'&&cfg().active)return go('channels')
   if(act==='retry'){await check();return}
   if(act==='defer')await api('zone',{zone:$('#zone').value})
@@ -761,6 +920,9 @@ root.onclick=e=>{
 }
 function closeMenu(){if($('#popup')){$('#popup').hidden=true;$('[data-act=account]').setAttribute('aria-expanded','false')}}
 document.onkeydown=e=>{if(e.key==='Escape'){closeMenu();$('#desk')?.classList.remove('open')}}
+window.addEventListener('beforeunload',event=>{
+ if(state&&unsavedPage()){event.preventDefault();event.returnValue=true}
+})
 window.addEventListener('pageshow',e=>{if(e.persisted)load().catch(error)})
 
 function askConfirm(title,detail='',label=msg('ui.confirm')){
@@ -779,6 +941,7 @@ const secretAttrs=`type="${CSS.supports('-webkit-text-security','disc')?'text':'
 // Embedding changes stay separate from extraction and chat credentials.
 const vText=(key,args)=>msg('vector.'+key,args)
 const vectorPending=s=>['queued','prepare','index','verify','starting'].includes(s.stage)
+const vectorNotice=s=>s.available===false&&s.model&&!vectorPending(s)?vText('bindingLost'):s.stage==='ready'?'':vText(s.stage)
 const vectorApi=(action,args={})=>api('knowledge/vector',{action,...args})
 function vectorRow(){
  return `<div class="roleItem" data-model-role="search"><div><b>${vText('title')}</b><small id="vectorStatus" role="status">${msg('ui.checking_2')}</small></div><button type="button" class="softBtn" data-vector-open>${vText('setup')}</button></div>`
@@ -789,7 +952,7 @@ async function refreshVector(){
  try{
   const s=await vectorApi('status')
   if(!status.isConnected)return
-  status.textContent=[s.local?vText('local'):s.model,s.stage==='ready'?'':vText(s.stage)].filter(Boolean).join(' · ')
+  status.textContent=[s.local?vText('local'):s.model,vectorNotice(s)].filter(Boolean).join(' · ')
   if(vectorPending(s))setTimeout(()=>{if(status.isConnected)refreshVector()},2400)
  }catch(e){status.textContent=e.message}
 }
@@ -812,49 +975,63 @@ document.addEventListener('click',e=>{
  }
  async function show(s){
   if(!box.open)return
-  const running=vectorPending(s)
-  if(!running&&!s.models)s=await vectorApi('options')
+  if(!vectorPending(s)&&!s.models)s=await vectorApi('options')
   if(!box.open)return
-  const active=s.model?`<div class="vectorCurrent"><small>${vText('current')}</small><strong>${esc(s.model)} · ${vText('dim',{n:s.dim})}</strong></div>`:''
+  const running=vectorPending(s)
+  const notice=vectorNotice(s)
+  const active=s.model?`<div class="vectorCurrent"><small>${vText(s.available===false?'indexed':'current')}</small><strong>${esc(s.model)} · ${vText('dim',{n:s.dim})}</strong><small>${esc(s.endpoint)}</small></div>`:''
   if(running){
    body.innerHTML=active+`<div role="status"><b>${vText(s.stage)} ${s.stage==='index'?s.count+' / '+s.total:''}</b><progress ${s.stage==='index'?'value="'+s.count+'" max="'+s.total+'"':''}></progress><small>${vText('background')}</small></div>`
    timer=setTimeout(()=>vectorApi('status').then(show).catch(fail),2200)
    return
   }
-  body.innerHTML=active+(s.stage!=='ready'?`<p class="vectorNote" role="status">${vText(s.stage)}</p>`:'')
+  body.innerHTML=active+(notice?`<p class="vectorNote" role="status">${esc(notice)}</p>`:'')
   if(s.stage==='unavailable')return
   body.insertAdjacentHTML('beforeend',`<form autocomplete="off">
   <label>${vText('model')}<select name="pick"><option value="local">${vText('local')}</option>
   ${s.models.map(m=>`<option value="${esc(m.key)}">${esc(m.name===m.id?m.id:m.name+' · '+m.id)}</option>`).join('')}
   <option value="new">${vText('other')}</option></select></label>
+  <small data-endpoint role="status" hidden></small>
   <div data-entry hidden>
    <label>${vText('url')}<input name="endpoint" type="url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
    <label>${vText('id')}<input name="model" maxlength="90" autocomplete="off"></label>
    <label>${msg('ui.api_key')}<input name="secret" ${secretAttrs}></label><small>${vText('store')}</small>
   </div>
   <div data-switch hidden>
-   <p class="vectorNote"><span data-estimate></span>${vText('preview')}</p>
+   <p class="vectorNote"><span role="status" data-estimate></span> <button type="button" class="link" data-estimate-retry hidden>${msg('lib.retry')}</button> ${vText('preview')}</p>
    <div data-remote><small>${vText('notify')}</small><label class="aCheck"><input type="checkbox" name="allow" value="1">${vText('grant')}</label></div>
    <label>${msg('ui.current_password')}<input name="password" ${secretAttrs}></label>
   </div>
   <footer><button type="button" class="aBtn">${msg('ui.close')}</button><button type="submit" class="aBtn isBlue">${vText('accept')}</button></footer></form>`)
   const form=body.querySelector('form'),pick=form.elements.pick,apply=form.querySelector('[type=submit]')
   if(!s.local){
-   const m=s.models.find(m=>m.key===s.key)
+   const m=s.available!==false&&s.models.find(m=>m.key===s.key&&m.id===s.model&&m.endpoint===s.endpoint)
    if(m)pick.value=m.key
    else {pick.add(new Option(s.model,'current',true,true),0);pick.value='current'}
   }
   const initial=pick.value
-  let estimate
+  const hint=form.querySelector('[data-estimate]'),retry=form.querySelector('[data-estimate-retry]')
+  const endpoint=form.querySelector('[data-endpoint]')
+  const selected=()=>s.models.find(m=>m.key===pick.value)
+  async function estimate(){
+   apply.disabled=true
+   retry.hidden=true
+   hint.textContent=vText('estimating')
+   try{
+    const r=await vectorApi('estimate')
+    hint.textContent=vText(r.more?'atLeast':'estimate',{n:r.count})
+   }catch{
+    hint.textContent=vText('unknownSize')
+    retry.hidden=false
+   }finally{apply.disabled=false}
+  }
+  retry.onclick=estimate
   function toggle(){
-   if(!estimate&&pick.value!==initial){
-    const hint=form.querySelector('[data-estimate]')
-    hint.textContent=msg('ui.checking_2')+' '
-    estimate=vectorApi('estimate').then(r=>{
-     hint.textContent=vText('estimate',{n:(r.more?'≥ ':'')+r.count})+' · '
-    }).catch(()=>{hint.textContent=''})
-   }
    const changed=pick.value!==initial
+   if(changed&&!hint.textContent)estimate()
+   const target=selected()
+   endpoint.hidden=!target
+   endpoint.textContent=target?[target.endpoint,vText('revision',{revision:target.revision})].join(' · '):''
    for(const [id,visible] of [['switch',changed],['entry',pick.value==='new'],['remote',changed&&pick.value!=='local']]){
     const area=form.querySelector('[data-'+id+']')
     area.hidden=!visible
@@ -864,6 +1041,7 @@ document.addEventListener('click',e=>{
    form.elements.allow.checked=false
    alert.hidden=true
   }
+  form.querySelector('[data-entry]').oninput=()=>{form.elements.allow.checked=false}
   pick.onchange=toggle
   toggle()
   form.querySelector('footer [type=button]').onclick=()=>box.close()
@@ -871,10 +1049,33 @@ document.addEventListener('click',e=>{
    ev.preventDefault()
    if(apply.disabled||apply.hidden)return
    const data=Object.fromEntries(new FormData(form))
-   apply.disabled=pick.disabled=true
+   const target=selected()
+   if(target)data.revision=target.revision
+   const fields=[...form.querySelectorAll('input:enabled,select,button:not([type=button])'),retry]
+   for(const el of fields)el.disabled=true
    apply.textContent=vText('testing')
+   alert.hidden=true
    try{await show(await vectorApi('change',data))}
-   catch(e){fail(e);apply.disabled=pick.disabled=false;apply.textContent=vText('accept')}
+   catch(e){
+    if(!box.open)return
+    if(e.code==='api.connection_changed'||!e.status||e.status>=500){
+     // Look up the current binding or in-flight job. Never repeat a write on a lost response.
+     fail(Error(vText(e.code==='api.connection_changed'?'changed':'unconfirmed')))
+     apply.hidden=true
+     const refresh=document.createElement('button')
+     refresh.type='button';refresh.className='aBtn isBlue';refresh.textContent=vText('refresh')
+     refresh.onclick=async()=>{
+      refresh.disabled=true
+      try{await show(await vectorApi('options'));alert.hidden=true}
+      catch(err){refresh.disabled=false;fail(err)}
+     }
+     apply.after(refresh)
+     return
+    }
+    fail(e)
+    for(const el of fields)el.disabled=false
+    apply.textContent=vText('accept')
+   }
   }
  }
  vectorApi('options').then(show).catch(fail)

@@ -28,6 +28,54 @@ DNS = "site.example"
 EXE = shutil.which("openssl")
 
 
+class Reload(unittest.TestCase):
+    def test_stable_manual_tags_after_adaptation(self):
+        self.enterContext(patch.object(worker,"TEMPLATE",ROOT/"Caddyfile"))
+        post = self.enterContext(patch.object(worker,"caddy_post"))
+        def reload(names, primary):
+            files, policies = [], []
+            for i,name in enumerate(names):
+                tag = "cert" + str(i)
+                files.append(dict(certificate=f"/data/custom/{name}/chain.crt", tags=[tag]))
+                policies.append(dict(match=dict(sni=["", IP] if name==IP else [name]),
+                                     certificate_selection=dict(any_tag=[tag])))
+            policies.append(dict(default_sni=IP))
+            servers = dict(plain={}, secure=dict(tls_connection_policies=policies))
+            apps = dict(http=dict(servers=servers),tls=dict(certificates=dict(load_files=files)))
+            post.side_effect = [json.dumps(dict(result=dict(apps=apps),warnings=[])).encode(), b""]
+            worker.reload_caddy("",primary)
+            adapt,load = post.call_args_list[-2:]
+            self.assertEqual(adapt.args[::2],("/adapt","text/caddyfile"))
+            self.assertIn(b"import /data/custom/*.caddy" if primary=="ip" else b"import /data/custom/*.ip",
+                          adapt.args[1])
+            self.assertEqual(load.args[::2],("/load","application/json"))
+            result = json.loads(load.args[1])["apps"]
+            actual = result["http"]["servers"]["secure"]["tls_connection_policies"]
+            self.assertEqual(actual[-1],dict(default_sni=IP))
+            mapping = {}
+            for item,policy in zip(result["tls"]["certificates"]["load_files"],actual):
+                name = policy["match"]["sni"][-1]
+                self.assertEqual(item["certificate"],f"/data/custom/{name}/chain.crt")
+                self.assertEqual(item["tags"],policy["certificate_selection"]["any_tag"])
+                mapping[name] = item["tags"][0]
+            return mapping
+        dns = reload([DNS],False)
+        dual = reload([IP,DNS],"ip")
+        self.assertEqual(dual[DNS],dns[DNS])
+        self.assertNotEqual(dual[DNS],dual[IP])
+        self.assertNotIn(dual[IP],("cert0","cert1"))
+        self.assertEqual(dual,reload([DNS,IP],False))
+        self.assertEqual(reload([IP],False)[IP],dual[IP])
+        self.assertEqual(reload([],"ip"),{})
+
+    def test_adapt_failure_never_loads(self):
+        with patch.object(worker,"TEMPLATE",ROOT/"Caddyfile"), \
+             patch.object(worker,"caddy_post",return_value=b'{"warnings":[]}') as post:
+            with self.assertRaisesRegex(tls.Problem,"domain_tls"):
+                worker.reload_caddy("","ip")
+            self.assertEqual(post.call_count,1)
+
+
 @unittest.skipUnless(EXE, "OpenSSL is required for local certificate tests")
 class Import(unittest.TestCase):
     @classmethod
@@ -240,7 +288,8 @@ class Import(unittest.TestCase):
             (path / (DNS+".crt")).write_bytes(self.chain)
             (path / (DNS+".key")).write_bytes(self.key)
             self.assertFalse(self.request("auto")["manual"])
-            self.assertEqual(worker.current(), ("", False))
+            self.assertIn("https://"+DNS,worker.current()[0])
+            self.assertNotIn("tls ",worker.current()[0])
             self.assertEqual(self.request("export", format="pem")["files"]["pem"], files[0])
             self.assertFalse(self.request("info")["manual"])
 
@@ -343,7 +392,7 @@ class Import(unittest.TestCase):
             self.assertEqual(ask("unrelated.example"), 403)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.num_tickets = 0
-            if reload.called:
+            if reload.called and "tls " in reload.call_args.args[0]:
                 chain = Path(reload.call_args.args[0].split("tls ",1)[1].split()[0])
                 key = chain.with_name("private.key")
             else:

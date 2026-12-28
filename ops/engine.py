@@ -297,7 +297,7 @@ def apply(cfg):
     if not cfg.get("model"):
         status("安装完成",100,installed=True)
         return
-    status("正在启动助手",88,installed=True)
+    status("正在启动助手",88,installed=True,starting=True)
     model=cfg["model"]
     provider=model.get("native") or "custom"
     groups={}
@@ -315,7 +315,7 @@ def apply(cfg):
     choices=caps.get(provider,{}).copy()
     for alias,m in chat_routes(cfg).items():
         choices[alias]=caps.get(m.get("native") or "custom",{}).get(m["id"],{})
-    write("chat-options.json",dict(provider=provider,choices=choices))
+    write("chat-options.json",dict(provider=provider,choices=choices,rev=cfg.get("rev")))
     def secret(key):
         return vault(key,role="runner")
     env.update(API_SERVER_KEY=read("internal.json"),API_SERVER_HOST="0.0.0.0",API_SERVER_PORT="8642")
@@ -328,16 +328,17 @@ def apply(cfg):
         env.update(OPENAI_API_KEY=secret(model["ref"]),OPENAI_BASE_URL=model["url"])
         model_cfg={"default":model["id"],"provider":"custom","base_url":model["url"],"api_mode":"chat_completions"}
     channels=cfg.get("channels",{})
+    refs=cfg.get("channelRefs",{})
     if "weixin" in channels:
-        wx=secret("weixin")
+        wx=secret(refs.get("weixin","weixin"))
         env.update(WEIXIN_ACCOUNT_ID=wx["account"],WEIXIN_TOKEN=wx["token"],WEIXIN_BASE_URL=wx["base"],
             WEIXIN_ALLOWED_USERS=wx["user"],WEIXIN_DM_POLICY="allowlist",WEIXIN_GROUP_POLICY="disabled")
     if "feishu" in channels:
-        fs=secret("feishu")
+        fs=secret(refs.get("feishu","feishu"))
         env.update(FEISHU_APP_ID=fs["app"],FEISHU_APP_SECRET=fs["token"],FEISHU_ALLOWED_USERS=fs["user"],
                    FEISHU_CONNECTION_MODE="websocket")
     if "telegram" in channels:
-        tg=secret("telegram")
+        tg=secret(refs.get("telegram","telegram"))
         env.update(TELEGRAM_BOT_TOKEN=tg["token"],TELEGRAM_ALLOWED_USERS=tg["user"])
     persona=cfg["profile"]
     store("SOUL.md","你的名字是"+persona["name"]+"。\n"+
@@ -439,11 +440,15 @@ def attempt(cfg,pending,env):
     key=pending["channel"]
     ok=inactive=False
     resume=None
-    if proc and key in cfg.get("channels",{}) and pending["rev"]==revision:
+    if (proc and key in cfg.get("channels",{}) and pending["rev"]==revision
+            and pending.get("until",0)>time.time()
+            and pending.get("binding")==cfg.get("bindings",{}).get(key,"")):
         try:
             # Pin the peer and credentials to the same live profile revision.
             peer=env[key.upper()+"_ALLOWED_USERS"]
-            if pending["rev"]!=revision or not peer:raise ValueError()
+            job=read("job.json",{})
+            if not peer or not job.get("active") or pending["rev"]!=job.get("rev") or revision!=cfg.get("rev"):
+                raise ValueError()
             cmd=([sys.executable,"-B","/bundle/weixin_send.py"] if key=="weixin" else
                  [cli,"send","--to",key+":"+peer,"--file","-","--json"])
             body=pending["body"]

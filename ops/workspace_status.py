@@ -25,11 +25,20 @@ def pick(row,*keys):
     return {k:row[k] for k in keys if row.get(k) is not None}
 
 
+def gateway_status(live):
+    # Revision matching and health checks belong to studio.report. Never
+    # forward native failure details, profile fields or gateway credentials.
+    data=pick(live,"online","failed","degraded","progress")
+    stage=live.get("stage")
+    if isinstance(stage,str) and re.fullmatch(r"api[.][a-z0-9_]+",stage):data["stage"]=stage
+    return data
+
+
 def channels(db,cfg,uid):
     """Gateway connectivity and notification destination."""
     live=studio.report(cfg)
     bound=cfg.get("channels",{})
-    return dict(source="Hermes gateway",online=live["online"],notify=cfg.get("notify") or None,
+    return dict(source="Hermes gateway",**gateway_status(live),notify=cfg.get("notify") or None,
                 channels=[dict(id=k,state=live.get("live",{}).get(k,"unknown"),
                                home=bool(cfg.get("homes",{}).get(k)))
                           for k in bound if not uid or uid==k])
@@ -45,7 +54,7 @@ def server(db,cfg,uid):
                 target=dict(action="server"))
 
 
-def team(db,cfg,uid):
+def team(db,cfg,uid,*,page=1):
     """Member connections and pending approvals. Use team with the exact connectionTarget for setup, not the office ID. Clarify ambiguous matches. Never recreate an application."""
     people=[]
     # A connection target includes the provider. A plain agent UUID opens the office.
@@ -62,15 +71,17 @@ def team(db,cfg,uid):
     restricted=access.get("requiresHTTPS",())
     def locked(provider):
         people.append(dict(provider=provider,phase="restricted",requires="https",target=access["target"]))
-    if not sep and (not uid or uid=="codex"):
+    if page==1 and not sep and (not uid or uid=="codex"):
         if "codex" in restricted:
             locked("codex")
         else:
             local=desktop.listing(db)
-            people.append(dict(id="codex",connectionTarget="codex",phase=local[0]["status"] if local else "new",
+            people.append(dict(id="codex",connectionTarget="codex",phase=portal.desktop_phase(db,local),
                                pairing=bool(desktop.recent(desktop.device(db,2)))))
-    if not sep and (not uid or uid=="hermes"):
-        people.append(dict(id="hermes",connectionTarget="hermes",online=studio.report(cfg)["online"]))
+    if page==1 and not sep and (not uid or uid=="hermes"):
+        try:live=gateway_status(studio.report(cfg))
+        except UNAVAILABLE:live=dict(phase="unknown")
+        people.append(dict(id="hermes",connectionTarget="hermes",**live))
     more=False
     for provider in cloud.LABELS:
         if sep and platform!=provider:continue
@@ -84,18 +95,19 @@ def team(db,cfg,uid):
             member=cloud.member(db,provider,None)
             bots=[dict(id=member[0],name=member[1]) if member else {}]
         if uid and (sep or uid!=provider):bots=[item for item in bots if item.get("id")==uid]
-        more|=len(bots)>12
-        for item in bots[:12]:
+        more|=len(bots)>12*page
+        for item in bots[12*(page-1):12*page]:
             key=item.get("id","")
             try:
                 state=cloud.handle(db,"state",dict(provider=provider,bot=key))
                 if state.get("agent") and state["agent"]!=key:raise ValueError()
-                data=pick(state,"phase","busy","hasGuide","subscribed","grokWake","queued")
+                data=pick(state,"phase","busy","hasGuide","subscribed","grokWake","queued","approvalId","cleanup")
+                if not data.get("phase"):data["phase"]="unknown"
             except UNAVAILABLE:
                 data=dict(phase="unknown")
             people.append(dict(provider=provider,id=key or provider,name=label(item.get("name")),
                                connectionTarget=provider+(":"+key if key else ""),**data))
-    return dict(source="Paperclip bindings, desktop heartbeat, Hermes gateway",members=people,moreGrok=more)
+    return dict(source="Paperclip bindings, desktop heartbeat, Hermes gateway",members=people,page=page,moreGrok=more)
 
 
 def model(db,cfg,uid):
@@ -109,18 +121,24 @@ def model(db,cfg,uid):
         rows.append(dict(id=role,mode=mode,model=label(m.get("id")),provider=label(m.get("provider"))))
     if not uid or uid=="extract":
         try:
-            status=knowledge.settings(db)
-            selected=next((m for m in status["models"] if m["key"]==status["model"]),{})
-            provider=selected.get("provider") or (status.get("extraction") or {}).get("provider")
-            rows.append(dict(id="extract",model=label(status["modelId"]),provider=label(provider),
-                             **pick(status,"mode","paused","incompatible","canFollow")))
+            mode=knowledge.model_mode(cfg)
+            route=cfg.get("knowledge")
+            selected=route if route and knowledge.route_active(db,cfg,route) else {}
+            can_follow=bool(cfg.get("active") and knowledge.extraction_route(cfg.get("model")))
+            follows=bool(mode=="follow" and cfg.get("active") and cfg.get("model"))
+            rows.append(dict(id="extract",model=label(selected.get("id")),provider=label(selected.get("provider") or selected.get("native")),
+                             mode=mode,paused=bool(not selected and (route or follows)),canFollow=can_follow,
+                             incompatible=follows and not can_follow))
         except UNAVAILABLE:rows.append(dict(id="extract",state="unknown"))
     if not uid or uid=="search":
         try:
             search=vector_api.status(db)
-            rows.append(dict(id="search",model=label(search.get("model")),**pick(search,"stage","local")))
+            rows.append(dict(id="search",model=label(search.get("model")),**pick(search,"stage","local","available")))
         except UNAVAILABLE:rows.append(dict(id="search",state="unknown"))
     result=dict(source="Studio saved assignments, knowledge settings and vector worker (no inference test)",routes=rows)
+    if not uid or uid in ("main",*studio.roles):
+        try:result["gateway"]=gateway_status(studio.report(cfg))
+        except UNAVAILABLE:result["gateway"]=dict(state="unknown")
     # The current mode alone cannot tell whether a binding changed on a previous switch.
     change=cfg.get("lastMainChange")
     if change:
@@ -129,26 +147,77 @@ def model(db,cfg,uid):
     return result
 
 
-def task(db,cfg,uid):
-    """Paperclip issue ID. Use target for the verified output or current progress."""
-    _,client=portal.identities(db)
-    if not client:raise studio.Issue("api.paperclip_read")
+def task_label(row):
+    data=pick(row,"id","status","at","finished","src","agent","parent")
+    for key in ("number","title"):
+        if text:=label(row.get(key)):data[key]=text
+    return dict(data,target=dict(action="task",id=row["id"]))
+
+
+def task(db,cfg,uid,*,page=1,q=""):
+    """Paperclip issue ID, or q for title/number search. Use target for verified output or progress."""
     if not uid:
-        rows=portal.work(client,limit=10)
-        return dict(source="Paperclip recent issues",items=[pick(r,"id","number","status","at") for r in rows])
+        data=portal.handle(db,"tasks",dict(q=q,page=page,size=10))
+        return dict(source="Paperclip issues",page=page,more=data["more"],items=[task_label(r) for r in data["items"]])
     ident=str(uuid.UUID(uid))
+    _,client=portal.identities(db)
     item=portal.details(client,dict(id=ident))
     studio.ensure(item["id"]==ident,"api.invalid")
     reply=next((r for r in item["messages"] if item["agent"] and r["agent"]==item["agent"]),None)
-    result=pick(item,"id","number","status","finished","at")
-    result.update(source="Paperclip issue and assignee replies",assigneeReply=bool(reply))
-    result["target"]=dict(action="task",id=ident)
+    result=task_label(item)
+    # An assignee comment can indicate progress, never proof of delivery.
+    current=bool(reply and portal.decode(reply.get("at"))>=portal.decode(item.get("latestRequest")))
+    result.update(source="Paperclip issue and assignee replies",assigneeReply=current)
     if item["status"]=="done":
         doc=plans.publication(db,issue=ident)
         if doc:
             result["report"]=article(doc)
             if result["report"].get("id"):result["target"]=pick(result["report"],"action","id")
     return result
+
+
+def customize(db,cfg,uid):
+    """Saved portal layout only. Offer the editor for changes. No drafts or writes."""
+    if uid:raise ValueError()
+    layout=portal.prefs(db)
+    return dict(source="Saved home preferences",target=dict(action="customize"),
+                **pick(layout,"cards","sizes","counts"))
+
+
+def usage(db,cfg,uid):
+    """Known CNY costs and tokens for 7 days (id 1, 7 or 30). Partial totals are not bills or remaining credit."""
+    data=portal.handle(db,"usage",dict(days=uid or "7"))
+    rows=data["rows"]
+    result=pick(data,"days","missing","legacyDays","sources","paperclipMissingDays")
+    result.update(source="Hermes, Cogniva and Paperclip usage",currency="CNY",target=dict(action="usage"))
+    for key in ("input","output","cached","metered","share"):
+        result[key]=sum(r[key] for r in rows)
+    result["total"]=round(result["metered"]+result["share"],8)
+    for key in ("estimated","unpriced","usageUnknown"):
+        result[key]=any(r.get(key) for r in rows)
+    result["partial"]=bool(data["missing"] or data["legacyDays"] or result["unpriced"] or result["usageUnknown"])
+    return result
+
+
+def pending(db,cfg,uid,*,page=1,cursor=0):
+    """Owner tasks and requests awaiting approval. Use page, then next cursor starting at page 1."""
+    if uid:raise ValueError()
+    data=portal.handle(db,"pending",dict(size=10,page=page,cursor=cursor))
+    items=[]
+    for row in data["items"]:
+        if row["kind"]=="task":item=task_label(row)
+        else:item=dict(id=row["id"],type=label(row["type"]),at=row["at"],target=dict(action="approval",id=row["id"]))
+        items.append(dict(item,kind=row["kind"]))
+    return dict(source="Paperclip pending approvals and owner tasks",page=page,items=items,
+                target=dict(action="pending"),**pick(data,"missing","partial","total","more","cursor"))
+
+
+def approval(db,cfg,uid):
+    """Exact approval ID. Read status only. The owner decides on the original request."""
+    data=portal.handle(db,"approval",dict(id=uid))
+    return dict(source="Paperclip approval",**pick(data,"id","status","time","agent","itemsMissing"),
+                kind=label(data["kind"]),target=dict(action="approval",id=data["id"]),
+                tasks=[task_label(r) for r in data["items"][:10]],more=len(data["items"])>10)
 
 
 def article(uri):
@@ -186,7 +255,8 @@ def clock(db,uid,daily):
             if uid and row["id"]!=uid:continue
             target=plans.data_for(db,row)["target"]
             if daily and not target.get("edition"):continue
-            job=pick(row,"id","state","busy","requested","zone","next","last","status")
+            job=pick(row,"id","state","busy","requested","zone","next","last","status","unconfirmed")
+            if target.get("detached"):job["detached"]=True
             job.update(action="schedule",kind=target["kind"],edition=bool(target.get("edition")),name=label(row.get("name")))
             if row.get("latest"):
                 latest=row["latest"]
@@ -195,7 +265,7 @@ def clock(db,uid,daily):
     return jobs
 
 
-def schedule(db,cfg,uid):
+def schedule(db,cfg,uid,*,page=1,cursor=""):
     """Hermes cron, Compile and receipt:<id> for a specific occurrence."""
     result=dict(source="Hermes cron, Cogniva receipts and OpenViking Compile")
     if uid.startswith("receipt:"):
@@ -209,13 +279,14 @@ def schedule(db,cfg,uid):
         return result
     try:
         jobs=clock(db,uid,False)
-        result.update(jobs=jobs[:20],more=len(jobs)>20)
+        result.update(jobs=jobs[(page-1)*20:page*20],page=page,more=len(jobs)>page*20)
         if jobs and uid:
-            history=plans.control("history",id=uid)
+            history=plans.control("history",id=uid,cursor=cursor)
             result["runs"]=[pick(row,"status","claimed_at","finished_at","scheduled_instant")
-                            for row in history["items"][:5]]
+                            for row in history["items"][:20]]
+            if history.get("more") and result["runs"]:result["cursor"]=result["runs"][-1]["claimed_at"]
     except UNAVAILABLE:result["cronIncomplete"]=True
-    if not uid or uid.startswith("compile:"):
+    if page==1 and (not uid or uid.startswith("compile:")):
         try:
             result["compile"]=[pick(row,"id","state","next","last") for row in synthesis.schedules(viking.Client())
                                if not uid or uid==row["id"]]
@@ -294,7 +365,7 @@ def briefing(db,tz,today,selected=None):
     return result
 
 
-def report(db,cfg,uid):
+def report(db,cfg,uid,*,page=1):
     """Daily plans, runs, publications and delivery today, or an exact edition URI. Use receipt for a failed run."""
     zone=plans.zone(db)
     tz=ZoneInfo(zone)
@@ -306,12 +377,13 @@ def report(db,cfg,uid):
     if uid.startswith("viking://"):
         studio.ensure(viking.path_ok(uid,[viking.LIBRARY]),"api.invalid")
         selected=uid
-    result=dict(source="Hermes cron, Cogniva occurrences and forwards",zone=zone,now=now.isoformat(),
+    result=dict(source="Hermes cron, Cogniva occurrences and forwards",zone=zone,now=now.isoformat(),page=page,
                 currentNotify=cfg.get("notify") or None,
                 evidence="sent = sender accepted only, receipt by recipient unknown. contact = Weixin needs a new message. "
                          "A schedule or a successful trigger alone is not a publication. Never resend or regenerate.")
     result["today"]=[]
-    for r in plans.editions(db,today,tz,uid,selected):
+    for i,r in enumerate(plans.editions(db,today,tz,uid,selected)):
+        if i<(page-1)*12:continue
         if len(result["today"])>=12:
             result["moreRuns"]=True
             break
@@ -340,19 +412,19 @@ def report(db,cfg,uid):
     if not selected or uid:
         try:
             jobs=clock(db,uid,True)
-            result.update(plans=jobs[:12],morePlans=len(jobs)>12)
+            result.update(plans=jobs[(page-1)*12:page*12],morePlans=len(jobs)>page*12)
         except UNAVAILABLE:result["plansUnavailable"]=True
     if cfg.get("notify"):
         try:result["currentChannel"]=channels(db,cfg,cfg["notify"])
         except UNAVAILABLE:result["currentChannel"]=dict(state="unknown")
-    if not selected and (not uid or uid=="compile:briefing"):
+    if page==1 and not selected and (not uid or uid=="compile:briefing"):
         try:result["briefing"]=briefing(db,tz,today)
         except UNAVAILABLE:result["briefing"]=dict(state="unknown")
     return result
 
 
 # Business queries only. The current UI supplies all discoverable pages and their names.
-READERS={f.__name__:f for f in (report,team,task,schedule,channels,model,library,server)}
+READERS={f.__name__:f for f in (report,team,task,schedule,channels,model,library,server,usage,pending,approval,customize)}
 
 TOOL=dict(name="workspace_status",annotations=dict(readOnlyHint=True,destructiveHint=False),
           description="Read Cogniva status on demand. For member onboarding use team ("+
@@ -361,20 +433,38 @@ TOOL=dict(name="workspace_status",annotations=dict(readOnlyHint=True,destructive
           "A missing record or unavailable source cannot prove failure.",
           inputSchema=dict(type="object",required=["topic"],additionalProperties=False,properties={
               "topic":dict(type="string",enum=list(READERS)),
-              "id":dict(type="string",description="Optional exact object reference from the page or a previous result.")}))
+              "id":dict(type="string",description="Optional exact object reference from the page or a previous result."),
+              "q":dict(type="string",maxLength=80,description="Task search by title or number, without id."),
+              "page":dict(type="integer",minimum=1,maximum=100000,description="Next page of task, pending, team, report or schedule results."),
+              "cursor":dict(type=["integer","string"],description="Returned pending window or schedule history cursor.")}))
 
 
 def call(db,params):
     args=params.get("arguments",{})
     if (params.get("name")!=TOOL["name"] or not isinstance(args,dict)
-            or set(args)-{"topic","id"} or not isinstance(args.get("topic"),str)
+            or set(args)-{"topic","id","page","q","cursor"} or not isinstance(args.get("topic"),str)
             or args["topic"] not in READERS):raise ValueError()
     uid=args.get("id","")
     if not isinstance(uid,str) or len(uid)>360 or re.search(r"[\x00-\x1f\[\]]",uid):raise ValueError()
+    topic=args["topic"]
+    options={k:v for k,v in args.items() if k not in ("topic","id")}
+    if "page" in options:
+        page=options["page"]
+        if topic not in ("task","team","schedule","report","pending") or type(page)!=int or not 1<=page<=100000:
+            raise ValueError()
+        if topic=="task" and uid:raise ValueError()
+    if "q" in options:
+        q=options["q"]
+        if topic!="task" or uid or not label(q) or len(q)>80 or not q.strip():raise ValueError()
+    if "cursor" in options:
+        cursor=options["cursor"]
+        if topic=="schedule" and uid and isinstance(cursor,str) and len(cursor)<=64:
+            dt.datetime.fromisoformat(cursor)
+        elif topic!="pending" or type(cursor)!=int:raise ValueError()
     db.execute("PRAGMA query_only=ON")
     cfg=studio.config(db)
     if not cfg.get("active") or not cfg.get("model"):raise ValueError()
-    return dict(action=args["topic"],**READERS[args["topic"]](db,cfg,uid))
+    return dict(action=topic,**READERS[topic](db,cfg,uid,**options))
 
 
 def upstream(env,start,connect):

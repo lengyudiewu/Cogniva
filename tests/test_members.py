@@ -118,7 +118,8 @@ class Members(unittest.TestCase):
             with self.db:self.db.execute("insert into external_members values(?,?,?)",(provider,'00000000-0000-0000-0000-000000000001','Test'))
             for verified in (False,True):
                 def call(path):
-                    binding=dict(status='ready',connected=True,wakeVerified=verified,subscriptionVerified=True,subscriptionExpired=False)
+                    binding=dict(id="binding",providerKind="openai_dot",companyId="test",agentId="00000000-0000-0000-0000-000000000001",
+                                 status='ready',connected=True,wakeVerified=verified,subscriptionVerified=True,subscriptionExpired=False)
                     if provider=="grok":
                         binding.update(id="binding",providerKind="grok_bot",companyId="test",agentId="00000000-0000-0000-0000-000000000001",
                             routine=dict(bindingId="binding",configured=True,revision=1,verified=verified))
@@ -129,7 +130,8 @@ class Members(unittest.TestCase):
     def test_dot_waits_for_lifecycle_without_resubscribing(self):
         agent="00000000-0000-0000-0000-000000000002"
         self.db.execute("insert into external_members values('dot',?,'Test')",(agent,))
-        ready=dict(status="ready",connected=True,wakeVerified=True,subscriptionVerified=True,subscriptionExpired=False)
+        ready=dict(status="ready",connected=True,wakeVerified=True,subscriptionVerified=True,subscriptionExpired=False,
+                   id="binding",agentId=agent,companyId="test",providerKind="openai_dot")
         def state(lifecycle="verifying",**kw):
             def call(path):
                 return dict(enabled=True,resourceUrl="https://example.invalid/mcp/runner",

@@ -4,6 +4,8 @@
 #migration h3{font-size:16px;margin:0 0 10px}
 #migration p:not(.hAlert){margin:8px 0;line-height:1.65;font-size:14px;color:var(--secondary)}
 #migration form>label{max-width:500px;display:block}
+#migration input[type=file]{width:100%;min-width:0}
+#migration form[inert],#migration .moveActions[inert]{opacity:.7}
 #migration form .moveActions{margin-top:18px}
 #migration form .moveActions button:first-child{margin-right:auto}
 #migration progress{display:block;width:100%;height:9px;margin-top:10px;accent-color:var(--blue)}

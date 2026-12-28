@@ -92,6 +92,8 @@ fn fixture_stdio() {
     let mut opened = false;
     let mut sent = false;
     let readonly = mode != "write";
+    let mut queue_checks = 0;
+    let mut interrupted = false;
     for line in std::io::stdin().lock().lines() {
         let req: V = serde_json::from_str(&line.unwrap()).unwrap();
         let p = &req["params"];
@@ -99,6 +101,32 @@ fn fixture_stdio() {
             "initialize" => json!({}),
             "initialized" => continue,
             "account/read" => json!({"account":{"type":"chatgpt"}}),
+            "thread/queue/add" => {
+                json!({"queuedSubmission":{"id":"q","clientUserMessageId":p["clientUserMessageId"]}})
+            }
+            "thread/queue/delete" => {
+                assert_eq!(p["queuedSubmissionId"], "q");
+                println!("{}", json!({"id":req["id"],"error":{"message":"started"}}));
+                continue;
+            }
+            "turn/interrupt" => {
+                assert_eq!(p["turnId"], "observed");
+                assert!(!interrupted);
+                interrupted = true;
+                json!({})
+            }
+            "thread/turns/list" => {
+                queue_checks += 1;
+                assert!(queue_checks <= 3);
+                if mode == "queue-race" && queue_checks == 1 {
+                    json!({"data":[]})
+                } else {
+                    let done = interrupted || mode == "queue-interrupted";
+                    json!({"data":[{"id":"observed","status":if done {"interrupted"} else {"inProgress"},
+                         "completedAt":if done {json!(1)} else {V::Null},
+                         "items":[{"type":"userMessage","clientId":"ffffffff-ffff-ffff-ffff-ffffffffffff"}]}]})
+                }
+            }
             "thread/list" => {
                 assert_eq!(p["cwd"], root);
                 assert_eq!(p["currentAccountOnly"], true);
@@ -123,7 +151,7 @@ fn fixture_stdio() {
                 }
             }
             "thread/read" => {
-                assert!((checked || mode.starts_with("all-")) && mode != "foreign");
+                assert!(checked && mode != "foreign");
                 assert_eq!(p["threadId"], "local");
                 assert_eq!(p["includeTurns"], false);
                 let mut t = item.clone();
@@ -206,7 +234,7 @@ fn fixture_stdio() {
             for (tid, answer) in [("other", "not for sharing"), ("local", "sample reply")] {
                 println!(
                     "{}",
-                    json!({"method":"item/completed","params":{"threadId":tid,"turnId":"turn","item":{"type":"agentMessage","text":answer}}})
+                    json!({"method":"item/completed","params":{"threadId":tid,"turnId":"turn","item":{"type":"agentMessage","text":answer,"phase":if mode=="commentary" {"commentary"} else {"final_answer"}}}})
                 );
                 println!(
                     "{}",
@@ -282,7 +310,7 @@ fn no_readonly_queue() {
 
 #[test]
 fn withdrawn_before_busy() {
-    for key in ["ack", "syncing"] {
+    for key in ["ack", "syncing", "held"] {
         let mut pending = Some(json!({"id":"a"}));
         assert!(accepted_job(&mut pending, &json!({(key):"other"})).is_err());
         assert!(pending.is_some());
@@ -308,5 +336,59 @@ fn withdrawn_before_busy() {
                 .unwrap()["id"],
             "b"
         );
+    }
+}
+
+#[test]
+fn commentary_is_not_a_reply() {
+    assert!(send("commentary", "").is_err());
+}
+#[test]
+fn account_limited_whole_machine() {
+    let query = index_query(&["*".into()], &V::Null);
+    assert_eq!(query["currentAccountOnly"], true);
+    assert!(query["cwd"].is_null());
+}
+
+#[test]
+fn poll_budget_prioritizes_the_original_result() {
+    let item = json!({"id":"job","text":"长".repeat(1_333_334)});
+    let mut body =
+        json!({"threads":[item],"models":["a"],"groups":[],"result":{"id":"job","text":"ok"}});
+    fit_poll(&mut body).unwrap();
+    assert_eq!(body["catalogStale"], true);
+    assert!(body["threads"].is_null() && body["models"].is_null() && body["groups"].is_null());
+    assert_eq!(body["result"]["text"], "ok");
+    body["result"] = item;
+    fit_poll(&mut body).unwrap();
+    assert_eq!(body["result"]["oversize"], true);
+    assert!(serde_json::to_vec(&body).unwrap().len() < 4_000_000);
+    assert_eq!(body["result"]["id"], "job");
+    assert!(!body["result"]["text"].as_str().unwrap().is_empty());
+}
+
+#[test]
+fn queue_removal_race_targets_only_observed_turn() {
+    for mode in ["queue-race", "queue-interrupted"] {
+        let mut codex = fake(mode);
+        let mut progress = json!({});
+        let stop = Arc::new(AtomicBool::new(false));
+        let request = stop.clone();
+        if mode == "queue-race" {
+            thread::spawn(move || {
+                thread::sleep(Duration::from_millis(100));
+                request.store(true, Ordering::Relaxed)
+            });
+        }
+        codex
+            .enqueue(
+                "local",
+                &json!({"id":"f".repeat(32),"prompt":"fixture"}),
+                &stop,
+                &mut progress,
+            )
+            .unwrap();
+        assert_eq!(progress["state"], "stopped");
+        assert_eq!(progress["turn"], "observed");
     }
 }

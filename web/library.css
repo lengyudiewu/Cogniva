@@ -159,7 +159,12 @@
 .aAttach{position:relative;display:inline-flex;align-items:center;margin:8px 0;cursor:pointer}
 .aAttach input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .aAttach.attached{color:#008268;background:#edfaf5}
+.aField [data-attachment-error]{margin-top:8px;color:#ac3424;font-size:14px;overflow-wrap:anywhere}
+.aField [data-keep]{display:block;margin-top:6px}
 .aAttach:focus-within{outline:3px solid #a6befe}
+.aModalBody [role=status],.aModal .aField small{overflow-wrap:anywhere}
+.aModal .aField .aCheck{display:flex;gap:6px;font-size:13px}
+.aModal .aField .aCheck input{min-height:16px;width:16px}
 .aModal .aSensitive{-webkit-text-security:disc;font-size:13px;word-break:break-all}
 .aMap{background:radial-gradient(#d8e4f8 1px,transparent 1px) 0 0/19px 19px,linear-gradient(142deg,#f7faff,#f1f6ff 60%,#fafcff);padding:16px;display:flex;flex:1;flex-direction:column;min-width:0}
 .mapControls,.mapLegend{flex-wrap:wrap}
@@ -175,9 +180,9 @@
 .mapNode:focus-visible{outline:0}
 .mapLine path{stroke-width:1.6;fill:none;opacity:.5}
 .mapLine text{font-size:14px;fill:#4b6896;font-weight:500}
-.mapLine.mapOn path,.mapLine:hover path{opacity:.95;stroke-width:2.4}
+.mapLine.mapOn path,.mapLine:focus-visible path,.mapLine:hover path{opacity:.95;stroke-width:2.4}
 .mapNode:hover circle:first-of-type,.mapNode:focus-visible circle:first-of-type,.mapNode.mapOn circle:first-of-type{opacity:.36}
-.mapNode:not(:hover,:focus-visible,.mapOn) text.quiet,.mapLine:not(:hover,.mapOn) text.quiet{display:none}
+.mapNode:not(:hover,:focus-visible,.mapOn) text.quiet,.mapLine:not(:hover,:focus-visible,.mapOn) text.quiet{display:none}
 .mapLegend{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--secondary);padding-right:60px}
 .mapLegend small{margin-left:auto}
 .aGraphReader{border-left:1px solid var(--line);width:clamp(285px,30%,465px);flex:none;overflow:auto;padding:20px}
@@ -230,7 +235,13 @@
  .aTop h1{min-height:35px;padding-top:3px}
  .aTop{gap:8px}
  .aCenter{gap:9px}
- .aTop .aBtn{flex:auto;gap:5px;padding-inline:8px}
+ .aTop .aBtn{flex:auto;gap:5px;padding:5px 8px;white-space:normal;overflow-wrap:anywhere;min-width:0}
+ .aTop .aBtn svg{flex:none}
+ #assetDesk:not(.isVault) .aTop .aBtn:lang(en){padding-inline:5px;gap:3px}
+ #assetDesk:not(.isVault) .aTop .aBtn:lang(en) svg{display:none}
+ #assetDesk:not(.isVault) .aTop .aBtn:lang(en){min-width:min-content;flex:1 1 auto;overflow-wrap:normal}
+ .aTop .aTools .aBtn{min-height:40px}
+ .aTop .aTools{align-items:stretch}
  #assetDesk.isVault .aTop .aTools{flex:0 0 auto;margin-left:auto;width:auto}
  .aBar{gap:6px;justify-content:flex-start}
  .aBar .aTools{max-width:100%;margin-left:auto;justify-content:space-between}
@@ -318,6 +329,10 @@
 .vectorDialog form .aCheck input{width:16px;min-height:16px;margin:0}
 .vectorDialog [hidden]{display:none!important}
 .vectorDialog footer{flex-wrap:wrap;position:sticky;bottom:0;background:white;padding:12px 0 4px;margin-top:10px}
+@media(max-width:355px){
+ #assetDesk:not(.isVault) .aTop .aBtn{padding-inline:5px}
+ #assetDesk:not(.isVault) .aTop .aBtn svg{display:none}
+}
 @media(max-width:580px){
  .vectorDialog .vectorCurrent{margin:0 0 12px;gap:4px 12px;padding:10px 12px}
  .vectorDialog form label{margin-top:10px}

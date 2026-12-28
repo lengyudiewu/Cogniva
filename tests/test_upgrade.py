@@ -3,6 +3,7 @@ from contextlib import redirect_stdout
 from pathlib import Path
 import io,json,sys,tempfile,unittest
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/"ops")]
+from unittest.mock import patch
 import upgrade
 
 
@@ -29,6 +30,90 @@ class Upgrade(unittest.TestCase):
         (self.src/"ops/previous.json").write_text(json.dumps({version:self.files}))
         with redirect_stdout(io.StringIO()):
             upgrade.apply(self.src,self.dest)
+
+    def test_resume_interrupted_replace(self):
+        replace=Path.replace
+        def interrupted(path,dest):
+            if dest==self.dest/self.plugin:raise OSError("interrupted")
+            return replace(path,dest)
+        with patch.object(Path,"replace",interrupted), self.assertRaises(OSError):
+            self.apply()
+        self.assertEqual((self.dest/"app.py").read_text(),"new")
+        self.assertIn("preview.7",(self.dest/".release").read_text())
+        self.apply()
+        self.assertEqual((self.dest/".local/preview.7-r9-original/app.py").read_text(),"old")
+        self.assertEqual((self.dest/".release").read_text(),"next build")
+
+    def test_backup_interruption_retry(self):
+        backup=self.dest/".local/preview.7-r9-original/app.py"
+        replace=Path.replace
+        def interrupted(path,dest):
+            if dest==backup:raise OSError("interrupted")
+            return replace(path,dest)
+        with patch.object(Path,"replace",interrupted),self.assertRaises(OSError):
+            self.apply()
+        self.assertFalse(backup.exists())
+        self.assertEqual((self.dest/"app.py").read_text(),"old")
+        self.apply()
+        self.assertEqual(backup.read_text(),"old")
+
+    def test_legacy_interruption_exact_content(self):
+        backup=self.dest/".local/preview.7-r9-original/app.py"
+        backup.parent.mkdir()
+        backup.write_text("old")
+        (self.dest/"app.py").write_text("new")
+        legacy=Path(str(self.dest/self.plugin)+".cogniva-next")
+        legacy.parent.mkdir(parents=True)
+        legacy.write_text("{}")
+        self.apply()
+        self.assertFalse(legacy.exists())
+        self.assertEqual((self.dest/self.plugin).read_text(),"{}")
+        self.assertEqual(backup.read_text(),"old")
+
+    def test_incomplete_backup_cannot_stand_in_for_original(self):
+        backup=self.dest/".local/preview.7-r9-original/app.py"
+        backup.parent.mkdir()
+        backup.write_bytes(b"o")
+        with self.assertRaisesRegex(SystemExit,"backup"):self.apply()
+        self.assertEqual((self.dest/"app.py").read_text(),"old")
+        self.assertEqual(backup.read_bytes(),b"o")
+
+    def test_foreign_staging_is_preserved(self):
+        other=self.dest/"app.py.cogniva-next"
+        other.write_bytes(b"unknown")
+        with self.assertRaisesRegex(SystemExit,"Unexpected path"):self.apply()
+        self.assertEqual(other.read_bytes(),b"unknown")
+
+    def test_original_preview7_resume_after_icon(self):
+        initial="v0.3.0-preview.7"
+        (self.dest/".release").write_text(initial+" example.invalid\n")
+        icon="web/cogniva.svg"
+        (self.src/"web").mkdir()
+        (self.src/icon).write_text("new icon")
+        versions={initial:{"app.py":self.files["app.py"],icon:None,self.plugin:None},
+                  initial+"-r2":dict(self.files)}
+        (self.src/"ops/previous.json").write_text(json.dumps(versions))
+        replace=Path.replace
+        def interrupted(path,dest):
+            if dest==self.dest/self.plugin:raise OSError("after icon")
+            return replace(path,dest)
+        with patch.object(Path,"replace",interrupted), self.assertRaises(OSError):
+            upgrade.apply(self.src,self.dest)
+        self.assertEqual((self.dest/icon).read_text(),"new icon")
+        (self.src/".release").write_text("different build")
+        with self.assertRaisesRegex(SystemExit,"original upgrade package"):
+            upgrade.apply(self.src,self.dest)
+        (self.src/".release").write_text("next build")
+        upgrade.apply(self.src,self.dest)
+        self.assertEqual((self.dest/".local/preview.7-original/app.py").read_text(),"old")
+        self.assertFalse((self.dest/".local/preview.7-r2-original").exists())
+
+    def test_preview7_r2_with_original_icon(self):
+        (self.dest/".release").write_text("v0.3.0-preview.7 example.invalid\n")
+        (self.dest/"web").mkdir()
+        (self.dest/"web/cogniva.svg").write_text("existing r2 icon")
+        self.apply("v0.3.0-preview.7-r2")
+        self.assertEqual((self.dest/".local/preview.7-r2-original/app.py").read_text(),"old")
 
     def test_add_plugin_preserve_previous(self):
         self.apply()

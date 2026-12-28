@@ -41,17 +41,23 @@ def inventory(port,root,roles):
         c=member(port,root,role)
         paths=["viking://resources","viking://agent"] if role=="custodian" else ["viking://user/"+role]
         items=result[role]={}
-        for path in paths:
+        # Native recursive ls truncates deep branches. Page each directory
+        # independently, without traversing private or conversation subtrees.
+        while paths:
+            path=paths.pop()
             cursor=0
             while True:
-                page=c("fs/ls",uri=path,output="original",recursive="true",include_tags="true",
+                page=c("fs/ls",uri=path,output="original",recursive="false",include_tags="true",
                        limit=250,offset=cursor,sort_by="name",sort_order="asc")
                 for row in page["result"]:
                     uri=row["uri"]
                     require(uri.startswith(path+"/") and uri not in items and row.get("access")!="denied")
-                    if "/sessions/" in uri or "/privacy/" in uri:continue
+                    child=uri[len(path)+1:]
+                    require(child and "/" not in child and child not in (".",".."))
+                    if child in ("sessions","privacy"):continue
+                    if row["isDir"]:paths.append(uri)
                     rec={"tags":sorted(row.get("tags") or []),"size":None if row["isDir"] else row["size"]}
-                    if path=="viking://resources":
+                    if uri.startswith("viking://resources/"):
                         acl=c("acl",uri=uri)["result"]
                         rec.update(acl_mode=acl["acl_mode"],entries=sorted(acl["direct_entries"],key=str),
                                    effective=sorted(acl["effective_entries"],key=str))
@@ -159,12 +165,16 @@ def check(port,key,before):
     for role,items in before.items():
         scopes={}
         for uri,r in items.items():
-            if r["size"] and r["tags"] and uri.endswith(".md"):
+            if not r["size"] or not uri.endswith(".md"):continue
+            if "/memories/experiences/" in uri:
+                scopes.setdefault("experiences",uri)
+            elif r["tags"]:
                 scopes.setdefault("/".join(uri.split("/")[:5]),uri)
         c=member(port,key,role)
         for uri in scopes.values():
             data=c("search/find",dict(target_uri=uri,query="index",level=2,limit=1))["result"]
-            require(any(row["uri"]==uri for row in data["resources"]))
+            require(any(row.get("access")!="denied" and row.get("uri")==uri
+                        for group in ("resources","memories","skills") for row in data.get(group,[])))
 
 def change(old,job,progress):
     new=candidate(old,job)
@@ -207,13 +217,28 @@ def run():
     previous=json.loads(path.read_text()) if path.exists() else {}
     config=json.loads(HOME.read_text())
     info=startup(previous,route(config))
+    fallback=None
     signal.signal(signal.SIGTERM,lambda *_:sys.exit(0))
     signal.signal(signal.SIGINT,lambda *_:sys.exit(0))
     while True:
         write(path,info)
-        proc=start(HOME)
+        proc=None
         try:
-            wait_ready(proc,1933)
+            try:
+                proc=start(HOME)
+                wait_ready(proc,1933)
+            except (OSError,ValueError):
+                # Only the first public start of this exact candidate may fall
+                # back. Once serving, a previous index could miss newer writes.
+                if fallback is None or json.loads(HOME.read_text())!=config:raise
+                if proc is not None:
+                    stop(proc)
+                    proc=None
+                write(HOME,fallback)
+                config,fallback=fallback,None
+                info=startup(dict(id=info["id"],stage="failed"),route(config))
+                continue
+            fallback=None
             info["stage"]=info.pop("result")
             write(path,info)
             while proc.poll() is None:
@@ -237,7 +262,8 @@ def run():
                 write(path,info)
                 break
             else:raise SystemExit(1)
-        finally:stop(proc)
+        finally:
+            if proc is not None:stop(proc)
         def progress(stage,count):
             info.update(stage=stage,count=count,total=len(ROLES))
             write(path,info)
@@ -247,9 +273,11 @@ def run():
             print("Index change stopped",type(exc).__name__,flush=True)
         # Re-read the authoritative file even if a directory fsync failed
         # after the rename. The relay must serve only the committed route.
+        old=config
         config=json.loads(HOME.read_text())
         active=route(config)
         result="done" if active==job["route"] else "failed"
+        fallback=old if result=="done" else None
         info=startup(dict(id=job["id"],stage=result),active)
 
 if __name__=="__main__":run()

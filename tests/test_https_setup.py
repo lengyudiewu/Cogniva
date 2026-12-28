@@ -26,6 +26,10 @@ import app
 class Install(unittest.TestCase):
     def test_unattended_ip(self):
         script = (ROOT / "install.sh").read_text("utf8")
+        # Hashing the mounted worker sources for Compose does not execute them.
+        fingerprint="sha256sum Caddyfile ops/https_setup.py ops/tls_import.py"
+        self.assertIn(fingerprint,script)
+        script=script.replace(fingerprint,"sha256sum",1)
         for token in ("read -r -p", "https_setup.py", "tls_import.py", "/run/cogniva-tls", "setup_https", "import_https"):
             self.assertNotIn(token, script)
         self.assertIn("export SITE_TYPE=ip", script)
@@ -49,12 +53,12 @@ class Install(unittest.TestCase):
     def test_rate_limit_and_retry(self):
         script = (ROOT / "install.sh").read_text("utf8")
         functions = script[script.index("public_ip()"):script.index("main() {")]
-        fixture = dict(identifier="1.1.1.1", logger="tls.obtain",
+        fixture = dict(identifier="1.1.1.1", logger="tls.obtain", ts=102,
                        error="HTTP 429 rateLimited retry after 2099-01-01 02:00:00 UTC")
         shell = functions + """
 set -eu
 python3(){ command python3 -X utf8 "$@"; }
-domain=1.1.1.1
+domain=1.1.1.1 issuance_start=100
 docker(){ cat; }
 public_ip <<<"$domain"
 ! public_ip <<<"127.0.0.1"
@@ -72,7 +76,7 @@ certificate_limit
     def test_resume_when_engine_is_stopped(self):
         # Run the original fragment with in-process shell doubles only.
         script = (ROOT / "install.sh").read_text("utf8")
-        fragment = script[script.index("    if [[ -z $prior ]]; then"):script.index("    begin '识别访问地址")]
+        fragment = script[script.index("    if [[ -z $prior ]]; then"):script.index("    begin 3 识别访问地址")]
         harness = """
 set -eu
 dir=. prior=existing pending= engine=off
@@ -131,6 +135,72 @@ class Worker(unittest.TestCase):
             with self.assertRaisesRegex(tls_import.Problem, "domain_invalid"):
                 worker.handle(io.BytesIO(json.dumps(dict(domain="1.1.1.1", action=action)).encode()))
 
+    def test_explicit_automatic_domain(self):
+        with tempfile.TemporaryDirectory() as folder, patch.multiple(worker,CUSTOM=Path(folder),BASE="1.1.1.1"), \
+             patch.object(worker,"reload_caddy"),patch.object(worker,"managed",return_value=(b"chain",b"key",False)), \
+             patch.object(worker,"expiry",return_value=123):
+            stream=io.BytesIO(b'{"domain":"desk.example","action":"auto"}\n'+b"a"*64+b"\ncommitted\n")
+            with patch.object(worker,"send"):
+                self.assertFalse(worker.handle(stream)["manual"])
+            self.assertIn("https://desk.example",worker.current()[0])
+            self.assertIn("import workspace",worker.current()[0])
+
+    def test_migrate_old_automatic_domain_only(self):
+        with tempfile.TemporaryDirectory() as folder,patch.multiple(worker,CUSTOM=Path(folder),BASE="1.1.1.1",
+                SITE=Path(folder)/"domain"),patch.object(worker,"reload_caddy") as reload:
+            for address in ("http://desk.example","https://1.1.1.1","invalid"):
+                worker.SITE.write_text(address)
+                worker.restore_automatic_domain()
+                reload.assert_not_called()
+            worker.SITE.write_text("https://desk.example:8443")
+            worker.restore_automatic_domain()
+            reload.assert_called_once_with(*worker.current())
+            self.assertIn("https://desk.example",worker.current()[0])
+            worker.persist(*worker.imported("desk.example",Path(folder)/"import"))
+            worker.restore_automatic_domain()
+            self.assertEqual(reload.call_count,1)
+            self.assertIn("private.key",worker.current()[0])
+
+    def test_dns_auto_waits_for_background_issuance(self):
+        with tempfile.TemporaryDirectory() as folder,patch.multiple(site,BASE="1.1.1.1",ENABLED=True,ROOT=Path(folder)), \
+             patch.object(site,"resolve",return_value={"1.1.1.1"}),patch.object(site,"socket") as transport, \
+             patch.object(site.time,"sleep") as sleep,patch.object(site,"verify",side_effect=[site.ssl.SSLError(),"a"*64]):
+            stream=transport.socket.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+            stream.readline.side_effect=[b'{"verify":true}',b'{"publish":true}',b'{"manual":false,"expires":123}']
+            response=site.apply("desk.example",{"mode":"auto"})
+            self.assertEqual(response["origin"],"https://desk.example")
+            sleep.assert_called_once_with(1)
+
+    def test_same_host_rotation_may_commit_before_publish_ack(self):
+        for lost,confirmed in [(True,True),(False,True),(True,False)]:
+            with self.subTest(lost=lost,confirmed=confirmed),tempfile.TemporaryDirectory() as folder, \
+                 patch.multiple(site,BASE="1.1.1.1",ENABLED=True,ROOT=Path(folder)), \
+                 patch.object(site,"resolve",return_value={"1.1.1.1"}),patch.object(site,"socket") as transport, \
+                 patch.object(site,"verify",side_effect=["a"*64,("a" if confirmed else "b")*64]):
+                (Path(folder)/"domain").write_text("desk.example")
+                (Path(folder)/"domain.new").mkdir()
+                stream=transport.socket.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+                stream.readline.side_effect=[b'{"verify":true}', b'' if lost else b'{"publish":true}',
+                                             b'{"manual":true,"expires":123}']
+                result=site.apply("desk.example",{"mode":"import","files":'["dummy"]'})
+                self.assertEqual(result["origin"],"https://desk.example")
+                self.assertEqual(bool(result.get("verificationPending")),not confirmed)
+                if confirmed:self.assertTrue(result["certificate"]["manual"])
+                writes=[a.args[0] for a in stream.write.call_args_list]
+                self.assertEqual(sum(b'"action": "import"' in data for data in writes),1)
+
+    def test_post_commit_reconciliation(self):
+        for changed in (False,True):
+            with tempfile.TemporaryDirectory() as folder, patch.multiple(site,BASE="1.1.1.1",ENABLED=True,ROOT=Path(folder)), \
+                 patch.object(site,"resolve",return_value={"1.1.1.1"}),patch.object(site,"socket") as transport, \
+                 patch.object(site,"verify",side_effect=["a"*64,("b" if changed else "a")*64]):
+                stream=transport.socket.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+                stream.readline.side_effect=[b'{"verify":true}', b'{"publish":true}', b'', b'{"manual":false,"expires":123}']
+                response=site.apply("desk.example",{"mode":"auto"})
+                self.assertEqual(response["origin"],"https://desk.example")
+                self.assertEqual(bool(response.get("verificationPending")),changed)
+                if not changed:self.assertEqual(response["certificate"]["expires"],123)
+
     def test_disconnected_peer(self):
         # The write and the file wrapper's final flush may both raise BrokenPipeError.
         client, server = socket.socketpair()
@@ -181,7 +251,7 @@ class Worker(unittest.TestCase):
             with patch.multiple(site, API=path, BASE="1.1.1.1", ENABLED=True, ROOT=Path(folder)), \
                  patch.object(site, "resolve", return_value={"1.1.1.1"}), \
                  patch.object(site, "verify", return_value="a"*64), \
-                 patch.object(worker, "CUSTOM", Path(folder)), \
+                 patch.object(worker, "reload_caddy"),patch.object(worker, "CUSTOM", Path(folder)), \
                  patch.object(worker, "managed", return_value=(b"chain", b"key", False)) as managed, \
                  patch.object(worker, "expiry", return_value=123):
                 thread = threading.Thread(target=accept)

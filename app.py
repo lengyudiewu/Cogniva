@@ -28,6 +28,10 @@ ZONES = sorted(available_timezones() - {"localtime","Factory"})
 TTL = 12 * 3600
 IDLE_MINUTES = (5,15,30,60,120,240,720)
 ASSETS = {"/library.js":("library.js","text/javascript; charset=utf-8"),
+          "/portraits.css":("portraits.css","text/css; charset=utf-8"),
+          "/portraits.png":("portraits.png","image/png"),
+          "/motion.js":("motion.js","text/javascript; charset=utf-8"),
+          "/bloub.js":("bloub.js","text/javascript; charset=utf-8"),
           "/map.js":("map.js","text/javascript; charset=utf-8"),
           "/portal.css":("portal.css","text/css; charset=utf-8"),
           "/office.js":("office.js","text/javascript; charset=utf-8"),
@@ -94,6 +98,7 @@ def initialize(secret):
         desktop.init(db)
         cloud.delivery_schema(db)
         db.execute("CREATE TABLE IF NOT EXISTS external_members(kind TEXT PRIMARY KEY,agent TEXT,name TEXT)")
+        cloud.link_schema(db)
         if not db.execute("SELECT 1 FROM owner").fetchone():
             if len(secret)<12:
                 raise SystemExit(i18n.text("zh-CN","api.setup_missing"))
@@ -107,16 +112,33 @@ def rotate(db,password):
                (salt,encode(password,salt)))
     db.execute("DELETE FROM sessions")
 
+def service_json(url):
+    req=urllib.request.Request(url,headers={"Accept":"application/json"})
+    with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=2) as resp:
+        return json.load(resp)
+
 def probe(service):
     try:
-        req=urllib.request.Request(PROBES[service],headers={"Accept":"application/json"})
-        with urllib.request.build_opener(urllib.request.ProxyHandler({})).open(req,timeout=2) as resp:
-            obj=json.load(resp)
-            if service=="openbao":
-                return obj.get("initialized") is True and obj.get("sealed") is False
-            return obj.get("status")==("ready" if service=="openviking" else "ok")
+        obj=service_json(PROBES[service])
+        if service=="openbao":
+            return obj.get("initialized") is True and obj.get("sealed") is False
+        return obj.get("status")==("ready" if service=="openviking" else "ok")
     except Exception:
         return False
+
+def collaboration_starting(db,origin):
+    try:age=time.time()-(public_site.ROOT/"domain").stat().st_mtime
+    except FileNotFoundError:return False
+    if not 0<=age<45:return False
+    # The old process can still report healthy before site.mjs observes the change.
+    if age<3 or not probe("paperclip"):return True
+    if not origin.startswith("https://") or not db.execute("SELECT 1 FROM external_members LIMIT 1").fetchone():
+        return False
+    try:
+        info=service_json("http://paperclip:3100/.well-known/oauth-protected-resource/mcp/runner")
+        return info.get("resource")!=origin+"/mcp/runner"
+    except (OSError,ValueError):
+        return True
 
 def checks():
     with ThreadPoolExecutor(max_workers=4) as pool:
@@ -199,6 +221,12 @@ def _fingerprint(exe,inode,size,modified):
     with exe.open("rb") as stream:
         return hashlib.file_digest(stream,"sha256").hexdigest()
 
+def checked_zone(value):
+    if value not in ZONES:
+        raise Failure(400,"api.zone")
+    ZoneInfo(value)
+    return value
+
 def api(env,path):
     method=env["REQUEST_METHOD"]
     change=method=="POST"
@@ -212,6 +240,10 @@ def api(env,path):
         if env.get("HTTP_X_COGNIVA")!="1" or env.get("CONTENT_TYPE","").split(";")[0]!="application/json":
             raise Failure(403,"api.submit")
         n=int(env.get("CONTENT_LENGTH") or 0)
+        if path=="/api/desktop/reconnect":
+            if not 0<n<=160:raise Failure(400,"api.invalid")
+            with connect() as db:
+                return desktop.reconnect(db,json.loads(env["wsgi.input"].read(n)),env.get("cogniva.origin","")),[]
         if path in ("/api/desktop/poll","/api/desktop/archive"):
             if not 0<n<=4000000:raise Failure(413,"api.too_long")
             with connect() as db:
@@ -221,7 +253,7 @@ def api(env,path):
                     import archive
                     try:return archive.receive(db,payload,secret),[]
                     except studio.Issue as e:raise Failure(400,*e.args)
-                result=desktop.poll(db,payload,secret)
+                result=desktop.poll(db,payload,secret,env.get("cogniva.origin",""))
                 if payload.get("transcripts") and not result.get("waiting") and not result.get("unbound"):
                     import archive
                     result["capture"]=archive.poll(db,payload["transcripts"],secret)
@@ -266,8 +298,14 @@ def api(env,path):
         if change and path in ("/api/site","/api/site/export"):
             try:
                 if path=="/api/site/export":return public_site.download(form),[]
+                zone=None
+                if "zone" in form:
+                    if row["step"]!="choose":raise Failure(409,"api.setup_changed")
+                    zone=checked_zone(form.pop("zone"))
                 previous=public_site.origin()
                 site=public_site.apply(form.get("domain",""),form)
+                if zone:
+                    db.execute("UPDATE owner SET zone=? WHERE step='choose'",(zone,))
                 if site["origin"]!=previous:
                     db.execute("DELETE FROM sessions")
                     return site,[cookie("",origin)]
@@ -329,7 +367,7 @@ def api(env,path):
                 raise Failure(e.code if e.code in messages else 503,messages.get(e.code,"api.operation_failed"))
         if change and path.startswith("/api/members/"):
             try:return cloud.handle(db,path.split("/")[-1],form),[]
-            except cloud.Problem as e:raise Failure(400,str(e))
+            except cloud.Problem as e:raise Failure(503 if str(e)=="api.member_unconfirmed" else 400,str(e))
             except Exception:raise Failure(503,"api.paperclip_read")
         if change and path.startswith("/api/codex/"):
             return desktop.handle(db,path.split("/")[-1],form),[]
@@ -342,7 +380,10 @@ def api(env,path):
                 raise Failure(503,"api.channel_failed")
         if not change and path=="/api/state":
             assistant=studio.config(db)
-            return {**row,"site":public_site.status(),"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,"profileModels":studio.profile_models(assistant),"chatModels":studio.chat_models(assistant),"chatOptions":studio.chat_options(assistant)},[]
+            site=public_site.status()
+            if site and row["step"] in ("home","check") and collaboration_starting(db,site["origin"]):
+                site["collaborationStarting"]=True
+            return {**row,**studio.avatar_state(db),"site":site,"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,"profileModels":studio.profile_models(assistant),"chatModels":studio.chat_models(assistant),"chatOptions":studio.chat_options(assistant)},[]
         if not change and path=="/api/checks":
             result=checks()
             cfg=studio.config(db)
@@ -374,10 +415,7 @@ def api(env,path):
                 rotate(db,new)
                 return {},[cookie("",origin)]
             if path=="/api/zone":
-                zone=form.get("zone","")
-                if zone not in ZONES:
-                    raise Failure(400,"api.zone")
-                ZoneInfo(zone)
+                zone=checked_zone(form.get("zone",""))
                 db.execute("UPDATE owner SET zone=?",(zone,))
                 cfg=studio.config(db)
                 if cfg.get("active") and zone!=row["zone"]:studio.activate(db,cfg)
@@ -451,7 +489,11 @@ def app(env,start):
             import team
             return team.upstream(env,start,connect)
         if path=="/internal/member-access" and host=="web:8080":
-            start("204 No Content" if public_site.secure() else "403 Forbidden",headers)
+            # Caddy forwards the original host even though the internal Host is web:8080.
+            source=env.get("HTTP_X_FORWARDED_HOST","").lower()
+            target=urlsplit(public_site.origin())
+            current=not source or source in (target.netloc,f"{target.hostname}:{target.port or 443}")
+            start("204 No Content" if public_site.secure() and current else "403 Forbidden",headers)
             return [b""]
         if path=="/internal/certificate" and host=="web:8080":
             name=parse_qs(env.get("QUERY_STRING","")).get("domain",[""])[0]
@@ -491,6 +533,8 @@ def app(env,start):
         env["cogniva.origin"]=expected
         restricted=public_site.ENABLED and expected.startswith("http://")
         env["cogniva.restricted"]=restricted
+        if public_site.ENABLED and path.startswith("/api/desktop/") and expected!=public_site.origin():
+            raise Failure(403,"api.unauthorized")
         if restricted and (path.startswith("/api/desktop/") or
                 path.startswith("/api/codex/") and path not in ("/api/codex/status","/api/codex/forget")):
             raise Failure(403,"api.unauthorized")
@@ -505,6 +549,8 @@ def app(env,start):
         elif path=="/cogniva-codex.exe" and env["REQUEST_METHOD"]=="GET" and (BASE/"desktop/cogniva-codex.exe").is_file():
             payload=(BASE/"desktop/cogniva-codex.exe").read_bytes()
             kind="application/octet-stream"
+        elif path in studio.AVATARS and env["REQUEST_METHOD"]=="GET" and (BASE/"web"/path[1:]).is_file():
+            payload,kind=asset(path[1:]),"image/svg+xml"
         elif path in ASSETS and env["REQUEST_METHOD"]=="GET":
             file,kind=ASSETS[path]
             payload=asset(file)
@@ -553,7 +599,9 @@ if __name__=="__main__":
         from waitress import serve
         with connect() as db:
             session_schema(db)
+            studio.dbinit(db)
             desktop.init(db)
+            cloud.link_schema(db)
         import plans
         cloud.watch_results(connect)
         plans.launch(connect)

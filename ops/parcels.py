@@ -8,6 +8,7 @@ import json
 import os
 from pathlib import Path
 import re
+import secrets
 import shutil
 import sqlite3
 import tempfile
@@ -138,10 +139,19 @@ def checkpoint(bundle,uid):
                 ensure(src.execute("PRAGMA quick_check").fetchone()[0]=="ok","api.backup_corrupt")
                 kinds=src.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
                 ensure(kinds==[("ingest_cursor",)],"api.backup_cursor")
+                # Compare logical rows; SQLite may change its backup header.
+                import ingest
+                signature=tuple(ingest.fingerprint(row) for row in src.execute(
+                    "SELECT "+ingest.COLUMNS+" FROM ingest_cursor ORDER BY harness,native_session_id"))
             finally:src.close()
-            bundle.write(cursor,"state/ingest.sqlite",compress_type=zipfile.ZIP_DEFLATED)
+            if bundle is not None:
+                bundle.write(cursor,"state/ingest.sqlite",compress_type=zipfile.ZIP_DEFLATED)
+            return signature
+        return ()
     finally:
-        if marker.exists() and marker.read_text()==uid:marker.unlink(missing_ok=True)
+        try:
+            if marker.read_text()==uid:marker.unlink(missing_ok=True)
+        except FileNotFoundError:pass
         cursor.unlink(missing_ok=True)
 
 def sources(bundle,db,meta):
@@ -190,17 +200,51 @@ def preferences(bundle,db):
     public["zone"]=db.execute("SELECT zone FROM owner").fetchone()[0]
     public["prices"]=meter.prices(db)
     public["portal"]=meter.preference(db,"home",{})
-    public["saved"]=[dict(row) for row in db.execute("SELECT role,uri,ts FROM library_stars")]
+    public["saved"]=[]
+    for row in db.execute("SELECT role,uri,ts,label,category,author FROM library_stars"):
+        public["saved"].append({k:v for k,v in dict(row).items() if k in ("role","uri","ts") or
+                                isinstance(v,str) and not archive.SENSITIVE.search(v)})
     import migration_local
     migration_local.include_hints(db,public)
     store(bundle,"workspace/preferences.json",public)
 
+def complete(db,uid,receipt):
+    db.execute("""UPDATE occurrences SET state='done',detail=?,route=?,bytes=?,checksum=?
+                  WHERE id=? AND state='working'""",
+               (receipt["detail"],json.dumps(receipt["inventory"]),receipt["bytes"],receipt["checksum"],uid))
+    db.commit()
+
+def recover(db):
+    # Called on startup before plans marks interrupted work unconfirmed.
+    # Only a durable seal from the original export can attest a complete file.
+    rows=db.execute("SELECT id,route FROM occurrences WHERE kind='backup' AND state='working'").fetchall()
+    for uid,route in rows:
+        try:
+            receipt=json.loads(route or "{}").get("sealed")
+            if not receipt:continue
+            target=location(uid)
+            path=target if target.exists() else target.with_suffix(".building")
+            if path.resolve()!=path or not path.is_file() or path.stat().st_size!=receipt["bytes"]:continue
+            with path.open("rb") as f:
+                if hashlib.file_digest(f,"sha256").hexdigest()!=receipt["checksum"]:continue
+            with zipfile.ZipFile(path) as bundle:
+                meta=json.loads(bundle.read("manifest.json"))
+                if (meta["format"]!="cogniva-content-1" or meta["scopes"]!=receipt["inventory"]["scopes"]
+                    or len(meta["packages"])!=receipt["inventory"]["packages"] or bundle.testzip()):continue
+            if path!=target:path.replace(target)
+            complete(db,uid,receipt)
+        except (studio.Issue,ValueError,AttributeError,TypeError,KeyError,OSError,zipfile.BadZipFile):
+            continue
+
+@archive.transfer()
 def build(db,uid,scopes):
     target=location(uid)
     ensure(not target.exists(),"api.backup_exists")
     temp=target.with_suffix(".building")
     meta=dict(format="cogniva-content-1",created=int(time.time()),scopes=scopes,packages=[])
     last_update=0
+    sealed=False
+    created=False
     def progress(step,periodic=False):
         nonlocal last_update
         if periodic and time.monotonic()-last_update<1:return
@@ -210,11 +254,12 @@ def build(db,uid,scopes):
         db.commit()
     try:
         with temp.open("xb") as out,zipfile.ZipFile(out,"w",allowZip64=True) as bundle:
+            created=True
             os.fchmod(out.fileno(),0o600)
             if "history" in scopes:
                 if any(archive.ROOT.glob("*/*/*/rollout-*.jsonl")):
                     progress("checkpoint")
-                    checkpoint(bundle,uid)
+                    signature=checkpoint(bundle,uid)
                     meta["checkpoint"]=True
                 progress("sources")
                 sources(bundle,db,meta)
@@ -229,7 +274,9 @@ def build(db,uid,scopes):
                 import migration_local
                 store(bundle,"state/compile.json",migration_local.include_receipts(db,synthesis.status(viking.Client())))
             if roots or "history" in scopes:progress("exporting")
-            for role in viking.READERS:
+            # Keep the two history checkpoints close, before unrelated exports.
+            roles=sorted(viking.READERS,key=lambda r:r!="archive") if "history" in scopes else viking.READERS
+            for role in roles:
                 branches=[]
                 if "history" in scopes:
                     branches.append("sessions")
@@ -252,22 +299,35 @@ def build(db,uid,scopes):
                     for branch in selected:
                         pack(bundle,client,branch,meta,target.parent)
                         progress("exporting",True)
+                if "history" in scopes and role=="archive":
+                    if meta.get("checkpoint"):
+                        ensure(checkpoint(None,secrets.token_hex(16))==signature,"api.backup_changed")
+                    else:
+                        ensure(not meta.get("sessions") and not any(archive.ROOT.glob("*/*/*/rollout-*.jsonl")),
+                               "api.backup_changed")
             store(bundle,"manifest.json",meta)
         progress("verifying")
         with zipfile.ZipFile(temp) as bundle:
             ensure(bundle.testzip() is None,"api.backup_corrupt")
-        with temp.open("rb") as f:checksum=hashlib.file_digest(f,"sha256").hexdigest()
-        temp.replace(target)
+        with temp.open("rb+") as f:
+            os.fsync(f.fileno())
+            checksum=hashlib.file_digest(f,"sha256").hexdigest()
         detail="api.backup_vectors" if any(not f["vectors"] for f in meta["packages"]) else None
         if meta.get("omittedTurns"):detail="api.backup_both" if detail else "api.backup_omitted"
         # Keep only the inventory for the receipt. Paths, objects and their
         # hashes live in the package, not in a second library index.
         inventory=dict(scopes=scopes,packages=len(meta["packages"]),sessions=meta.get("sessions"),
                        omitted=meta.get("omittedTurns",0),rebuild=sum(not p["vectors"] for p in meta["packages"]))
-        db.execute("""UPDATE occurrences SET state='done',detail=?,route=?,bytes=?,checksum=?
-                      WHERE id=?""",(detail,json.dumps(inventory),target.stat().st_size,checksum,uid))
+        receipt=dict(inventory=inventory,detail=detail,bytes=temp.stat().st_size,checksum=checksum)
+        route=dict(scopes=scopes,phase="verifying",stored=len(meta["packages"]),sealed=receipt)
+        ensure(db.execute("UPDATE occurrences SET route=? WHERE id=? AND state='working'",
+                          (json.dumps(route),uid)).rowcount,"api.backup_changed")
         db.commit()
-    finally:temp.unlink(missing_ok=True)
+        sealed=True
+        temp.replace(target)
+        complete(db,uid,receipt)
+    finally:
+        if created and not sealed:temp.unlink(missing_ok=True)
 
 class Download:
     def __init__(self,file,length,uid):

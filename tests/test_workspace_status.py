@@ -82,6 +82,121 @@ class Workbench(unittest.TestCase):
                         (self.issue,doc,token))
         return doc
 
+    def test_query_layout_and_gateway_without_edit_or_profile_secrets(self):
+        portal.update(self.db,dict(value=json.dumps(dict(cards=list(reversed(portal.CARDS)),counts=dict(team=7)))))
+        portal.update(self.db,dict(scope="seats",value=json.dumps(dict(seats=["private"]))))
+        layout=self.read("customize")
+        self.assertEqual(layout["cards"],list(reversed(portal.CARDS)))
+        self.assertEqual(layout["counts"],{"team":7})
+        self.assertNotIn("seats",layout)
+        self.assertTrue(self.rpc("customize",value={})[1]["result"]["isError"])
+        self.live.return_value=dict(online=False,failed=True,degraded=True,stage="api.gateway_degraded",
+                                    reason="private",rev="private",homes=dict(weixin="private"))
+        for values in [self.read("team",id="hermes")["members"][0],self.read("model",id="main")["gateway"],
+                       self.read("channels")]:
+            self.assertTrue(values["failed"] and values["degraded"] and not values["online"])
+            self.assertEqual(values["stage"],"api.gateway_degraded")
+
+    def test_approval_status_readonly_and_disallowed_private_experience(self):
+        data=dict(id=self.issue,companyId="sample",status="pending",type="hire_agent",payload=dict(name="private"))
+        with patch.object(desktop,"pc",side_effect=[data,TimeoutError()]) as native:
+            result=self.read("approval",id=self.issue)
+            self.assertTrue(result["itemsMissing"])
+            self.assertEqual(result["status"],"pending")
+            self.assertTrue(self.rpc("approval",id=self.issue,decision="approve")[1]["result"]["isError"])
+            self.assertEqual(native.call_count,2)
+            self.assertTrue(all(len(c.args)==2 for c in native.call_args_list))
+        self.ready.return_value=True
+        studio.save(self.db,dict(self.cfg,recall=["workbench"],autoLearning=True))
+        uri="viking://user/owner/memories/experiences/fixture.md"
+        self.assertTrue(self.rpc("library",id=uri)[1]["result"]["isError"])
+        self.client.assert_not_called()
+
+    def test_task_earlier_comment_does_not_answer_followup(self):
+        row=dict(id=self.issue,companyId="sample",status="in_progress",assigneeAgentId="a",
+                 createdAt="2026-01-01T00:00:00Z")
+        comments=[dict(authorUserId="owner",body="private",createdAt="2026-01-01T00:03:00Z"),
+                  dict(authorAgentId="a",body="private",createdAt="2026-01-01T00:02:00Z")]
+        with patch.object(desktop,"pc",side_effect=[row,comments]):
+            result=self.read("task",id=self.issue)
+            self.assertFalse(result["assigneeReply"])
+            self.assertEqual(result["target"],dict(action="task",id=self.issue))
+
+    def test_later_reports_and_unconfirmed_schedule_history(self):
+        for i in range(13):self.enqueue("r"+str(i))
+        first=self.read("report")
+        later=self.read("report",page=2)
+        self.assertTrue(first["moreRuns"])
+        self.assertEqual(len({r["id"] for r in first["today"]+later["today"]}),13)
+        cursor="2026-01-20T00:00:00Z"
+        jobs=dict(jobs=[dict(id="one",ref="private",name="River",state="scheduled",unconfirmed=True)])
+        self.control.side_effect=[jobs,dict(items=[dict(status="failed",claimed_at=cursor)],more=True),
+                                  jobs,dict(items=[],more=False)]
+        first=self.read("schedule",id="one")
+        self.assertTrue(first["jobs"][0]["unconfirmed"])
+        self.assertEqual(first["cursor"],cursor)
+        self.assertEqual(self.read("schedule",id="one",cursor=cursor)["runs"],[])
+        self.assertEqual(self.control.call_args.kwargs["cursor"],cursor)
+
+    def test_no_cursor_or_search_for_unrelated_topic(self):
+        for topic,args in [("model",dict(q="test")),("usage",dict(page=True)),("pending",dict(cursor=-1)),
+                           ("task",dict(q="password=private")),("team",dict(page=0)),("team",dict(cursor=1000))]:
+            with self.subTest(topic=topic):
+                self.assertTrue(self.rpc(topic,**args)[1]["result"]["isError"])
+        self.control.assert_not_called()
+
+    def test_usage_without_schema_or_sensitive_price_and_model_labels(self):
+        import meter
+        with patch("meter.read",return_value={}),patch.object(desktop,"pc",return_value=[]):
+            report=self.read("usage")
+            self.assertEqual(len(report["days"]),7)
+            self.assertIn("Hermes",report["missing"])
+            self.assertFalse(self.db.execute("SELECT 1 FROM sqlite_master WHERE name='measured_calls'").fetchone())
+            meter.record(self.db,"knowledge","private",dict(inputTokens=4,outputTokens=5,cost=.30))
+            meter.save(self.db,"prices",dict(exchange=7,plans=[dict(start="2020-01-01",end="",
+                       fee=31,members=["codex"],label="private")]))
+            data=self.read("usage",id="1")
+            self.assertEqual((data["input"],data["output"]),(4,5))
+            self.assertAlmostEqual(data["metered"],2.1)
+            self.assertNotIn("rates",data)
+            self.assertTrue(self.rpc("usage",id="99")[1]["result"]["isError"])
+
+    def test_exact_member_state_and_later_pages(self):
+        self.db.execute("INSERT INTO desktop(slot,fingerprint,seen,endpoint) VALUES(1,'fixture',0,'old')")
+        with patch.object(desktop,"moved",return_value=True):
+            self.assertEqual(self.read("team",id="codex")["members"][0]["phase"],"reconnect")
+        with patch.object(desktop,"moved",return_value=False):
+            self.assertEqual(self.read("team",id="codex")["members"][0]["phase"],"offline")
+        for i in range(13):
+            self.db.execute("INSERT INTO external_members VALUES(?,?,'Twins')",("grok:"+str(i),str(i)))
+        with patch.object(cloud,"handle",return_value=dict(phase="ready")) as native:
+            self.assertEqual(self.read("team",id="grok",page=2)["members"][0]["id"],"12")
+            self.assertEqual(native.call_count,1)
+            self.assertEqual(native.call_args.args[1],"state")
+        self.control.return_value["jobs"]=[dict(id=str(i),name="Same",ref="") for i in range(21)]
+        self.assertEqual(self.read("schedule",page=2)["jobs"][0]["id"],"20")
+
+    def test_task_search_and_pending_sanitize_content(self):
+        issues=[dict(id=str(uuid.uuid4()),title=title,status="todo",assigneeUserId="user",
+                     description="private",identifier="TEST-"+str(i)) for i,title in enumerate(
+                     ("Matching","Matching","password=private"))]
+        def pc(c,path):
+            if "approvals?" in path:return [dict(id=self.issue,type="hire",createdAt="now",status="pending",payload="private")]
+            return issues
+        with patch.object(desktop,"pc",side_effect=pc) as native:
+            data=self.read("task",q="Matching")
+            self.assertIn("q=Matching",native.call_args.args[1])
+            self.assertEqual([r.get("title") for r in data["items"]],["Matching","Matching",None])
+            pending=self.read("pending")
+            self.assertEqual(pending["items"][0]["target"],dict(action="approval",id=self.issue))
+            self.assertEqual(pending["total"],4)
+
+    def test_extraction_status_never_enumerates_credentials(self):
+        studio.save(self.db,dict(self.cfg,knowledgeMode="fixed",knowledge=dict(id="chosen",provider="Test",cabinet="private")))
+        with patch("cabinet.available_models",side_effect=AssertionError),patch.object(knowledge,"route_active",return_value=True):
+            route=self.read("model",id="extract")["routes"][-1]
+            self.assertEqual(route["model"],"chosen")
+
     def test_http_contract_and_write_denial(self):
         for other in ("fixture","personal","team",""):
             self.assertEqual(self.rpc(auth=other or "none")[0],403)
@@ -201,9 +316,8 @@ class Workbench(unittest.TestCase):
 
     def test_routes_use_actual_settings_and_distinguish_equal_names(self):
         studio.save(self.db,dict(self.cfg,routes={"vision":self.cfg["model"],"background_review":self.cfg["model"]},
-                                followRoles=["vision"]))
-        with patch.object(knowledge,"settings",return_value=dict(mode="follow",modelId="",models=[],model="",
-                          incompatible=True,paused=True)),patch.object(vector_api,"status",return_value=dict(
+                                followRoles=["vision"],knowledgeMode="follow"))
+        with patch.object(knowledge,"extraction_route",return_value=None),patch.object(vector_api,"status",return_value=dict(
                           key="private",local=True,stage="ready",model="BGE")):
             routes={r["id"]:r for r in self.read("model")["routes"]}
             self.assertEqual(routes["workbench"]["mode"],"follow")

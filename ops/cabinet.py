@@ -8,6 +8,7 @@ import os
 import re
 import secrets
 import time
+import threading
 import locker
 import studio
 from studio import ensure
@@ -86,10 +87,17 @@ def check(kind,values):
 
 class Store:
     def __init__(self):
+        self.login()
+
+    def login(self):
+        self.started=time.monotonic()
         self.token=locker.call("auth/approle/login",locker.read("studio.json"))["auth"]["client_token"]
 
     def call(self,path,key,data=None,method=None,version=None):
         ensure(re.fullmatch("[0-9a-f]{32}",key),"api.object_missing")
+        # Refresh before the three-minute AppRole lease expires during bulk reads.
+        # Do not blindly resubmit a failed mutation.
+        if time.monotonic()-self.started>=150:self.login()
         url="cabinet/"+path+"/items/"+key
         if version is not None:url+="?version="+str(int(version))
         return locker.call(url,data,self.token,method).get("data",{})
@@ -107,6 +115,12 @@ class Store:
         return dict(body,version=result["version"])
 
 def index(db):
+    db.execute("""CREATE TABLE IF NOT EXISTS cabinet_requests(
+        request TEXT PRIMARY KEY, id TEXT UNIQUE NOT NULL)""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cabinet_actions(
+        id TEXT NOT NULL, version INTEGER NOT NULL, action TEXT NOT NULL, PRIMARY KEY(id,version))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS cabinet_pending(
+        id TEXT PRIMARY KEY, action TEXT NOT NULL, previous INTEGER NOT NULL)""")
     db.execute("""CREATE TABLE IF NOT EXISTS cabinet_labels(
        id TEXT PRIMARY KEY, name TEXT NOT NULL, kind TEXT NOT NULL, expires TEXT NOT NULL,
        updated INTEGER NOT NULL, version INTEGER NOT NULL, favorite INTEGER DEFAULT 0, removed INTEGER DEFAULT 0)""")
@@ -116,6 +130,8 @@ def index(db):
        id TEXT NOT NULL,actor TEXT NOT NULL,PRIMARY KEY(actor,id))""")
 
 def sync(db,key,record,removed=False):
+    if record.get("action") in ("create","edit","grant","restore","delete"):
+        db.execute("INSERT OR REPLACE INTO cabinet_actions VALUES(?,?,?)",(key,record["version"],record["action"]))
     db.execute("""INSERT INTO cabinet_labels(id,name,kind,expires,updated,version,removed)
         VALUES(?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET name=excluded.name,kind=excluded.kind,
         expires=excluded.expires,updated=excluded.updated,version=excluded.version,removed=excluded.removed
@@ -135,7 +151,7 @@ def view(key,item):
         values={k:v for k,v in item["values"].items() if k not in hidden},
         filled=[k for k in hidden if item["values"].get(k)])
 
-def save(store,key,d,old):
+def draft(d,old):
     kind=d.get("kind","")
     ensure(not old or kind==old["kind"],"api.credential_type")
     name=d.get("name","").strip()
@@ -159,10 +175,19 @@ def save(store,key,d,old):
     grants=old.get("grants",[]) if old and not changed else []
     item=dict(kind=kind,name=name,purpose=purpose,expires=expires,values=values,grants=grants,
               action="edit" if old else "create")
-    return store.put(key,item,old["version"] if old else 0)
+    return item
+
+def save(store,key,d,old):
+    body=draft(d,old)
+    return store.put(key,body,old["version"] if old else 0)
 
 def today(db):
     return datetime.now(ZoneInfo(db.execute("SELECT zone FROM owner").fetchone()[0] or "UTC")).date().isoformat()
+
+def same_binding(a,b):
+    if a and "cabinet" in a:
+        return bool(b and all(a.get(k) and a[k]==b.get(k) for k in ("cabinet","url","id")))
+    return a==b
 
 def model_binding(db,key,actor):
     item=Store().read(key)
@@ -171,7 +196,7 @@ def model_binding(db,key,actor):
            (not item["expires"] or item["expires"]>=today(db)),"api.object_denied")
     ensure(item["kind"]=="api" and v.get("auth")=="bearer" and v.get("model"),"api.credential_use")
     check("api",v)
-    return {"id":v["model"],"url":v["endpoint"].rstrip("/"),"provider":item["name"],"cabinet":key},v["secret"]
+    return {"id":v["model"],"url":v["endpoint"].rstrip("/"),"provider":item["name"],"cabinet":key,"version":item["version"]},v["secret"]
 
 def available_models(db,actor):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cabinet_labels'").fetchone():return {}
@@ -218,7 +243,7 @@ def listing(db,d):
     items=[dict(dict(r),updated=r["updated"]//1000000) for r in rows]
     counts=dict(db.execute("SELECT kind,count(*) FROM cabinet_labels WHERE removed=0 GROUP BY kind"))
     return dict(items=items,total=total,more=offset+size<total,counts=counts,types=TYPES,
-                auth=AUTH,actors=ACTORS,today=today(db))
+                auth=AUTH,required=REQUIRED,actors=ACTORS,today=today(db))
 
 def reveal(d):
     item=Store().read(d["id"])
@@ -229,7 +254,10 @@ def reveal(d):
 
 def handle(db,action,d):
     index(db)
-    if action=="list":return listing(db,d)
+    if action=="list":
+        if db.execute("SELECT 1 FROM cabinet_pending LIMIT 1").fetchone():
+            with MUTATIONS:reconcile(db,Store())
+        return listing(db,d)
     key=d.get("id","")
     if action=="verify":
         # Test a configured OpenAI-compatible model route without exposing its key to the caller.
@@ -249,46 +277,149 @@ def handle(db,action,d):
         db.execute("UPDATE cabinet_labels SET favorite=? WHERE id=? AND removed=0",(int(d.get("value")=="1"),key))
         return dict(ok=True)
     store=Store()
-    if action=="save" and not key:
-        key=secrets.token_hex(16)
-        result=save(store,key,d,None)
-    elif action=="history":
+    if action=="read":return view(key,store.read(key))
+    if action=="history":
         metadata=store.call("metadata",key)
-        return dict(items=[dict(version=int(version),created=info["created_time"],
+        actions=dict(db.execute("SELECT version,action FROM cabinet_actions WHERE id=?",(key,)))
+        return dict(items=[dict(version=int(version),created=info["created_time"],action=actions.get(int(version),""),
                     removed=bool(info.get("deletion_time")),destroyed=info["destroyed"])
             for version,info in sorted(metadata["versions"].items(),key=lambda p:int(p[0]),reverse=True)])
-    elif action=="undelete":
-        meta=store.call("metadata",key)
-        version=int(d.get("version","0"))
-        ensure(meta["current_version"]==version and meta["versions"][str(version)]["deletion_time"],"api.object_conflict")
-        store.call("undelete",key,{"versions":[version]})
-        result=store.read(key)
-    else:
-        old=store.read(key)
-        if action=="read":return view(key,old)
-        version=int(d.get("version","0"))
-        ensure(old["version"]==version,"api.object_conflict")
-        if action=="save":
-            result=save(store,key,d,old)
+    ensure(action in ("save","grant","restore","delete","undelete"),"api.invalid")
+    with MUTATIONS:
+        if action=="save" and not key:return create(db,store,draft(d,None),d.get("request",""))
+        return change(db,store,key,action,d)
+
+
+# One web process, multiple request threads. A committed intent survives a lost
+# KV acknowledgment or SQLite rollback. Never persist values or their digests.
+MUTATIONS=threading.Lock()
+
+def reserve(db,key,action,previous):
+    db.execute("INSERT OR REPLACE INTO cabinet_pending VALUES(?,?,?)",(key,action,previous))
+    db.commit()
+
+def finish(db,key,item,removed=False):
+    sync(db,key,item,removed)
+    db.execute("DELETE FROM cabinet_pending WHERE id=?",(key,))
+    db.commit()
+    return dict(removed=True) if removed else view(key,item)
+
+def deleted(db,key,version):
+    # KV hides the soft-deleted body. The preceding indexed labels are unchanged.
+    row=db.execute("SELECT name,kind,expires FROM cabinet_labels WHERE id=?",(key,)).fetchone()
+    ensure(row,"api.object_conflict")
+    return finish(db,key,dict(name=row[0],kind=row[1],expires=row[2],version=version,action="delete"),True)
+
+def reconcile(db,store):
+    # Listing repairs only projections. Never replay a write on a read request.
+    # Also retire intents whose original state is confirmed unchanged, so a
+    # failed request cannot permanently block an unrelated credential export.
+    for key,action,previous in db.execute("SELECT * FROM cabinet_pending").fetchall():
+        try:item=store.read(key)
+        except HTTPError as exc:
+            if exc.code!=404:raise
+            if previous:
+                if action not in ("delete","undelete"):raise
+                meta=store.call("metadata",key)
+                version=meta["current_version"]
+                ensure(version==previous+int(action=="delete") and
+                       meta["versions"][str(version)]["deletion_time"],"api.object_conflict")
+                deleted(db,key,version)
+                continue
         else:
-            body=dict(old)
-            body.pop("version")
-            body.update(action=action,grants=[])
-            if action=="grant":
-                grants=[a for a in ACTORS if d.get(a)=="1"]
-                ensure(not grants or (body["kind"]=="api" and body["values"].get("auth")=="bearer"
-                       and body["values"].get("model")),"api.credential_use")
-                body["grants"]=grants
-            elif action=="restore":
-                number=int(d["target"])
-                ensure(0<number<version,"api.invalid")
-                prior=store.read(key,number)
-                body.update({k:prior[k] for k in ("values","purpose","name","expires")})
-            elif action!="delete":raise studio.Issue("api.invalid")
-            result=store.put(key,body,version)
-            if action=="delete":
-                store.call("delete",key,{"versions":[result["version"]]})
-                sync(db,key,result,True)
-                return dict(removed=True)
-    sync(db,key,result)
-    return view(key,result)
+            ensure(previous<=item["version"]<=previous+1,"api.object_conflict")
+            if item["version"]>previous or action=="undelete":
+                finish(db,key,item)
+                continue
+        db.execute("DELETE FROM cabinet_pending WHERE id=?",(key,))
+        db.commit()
+
+def create(db,store,body,request=""):
+    if request:
+        ensure(re.fullmatch(r"[a-f0-9]{32}|[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",request),"api.invalid")
+        row=db.execute("SELECT id FROM cabinet_requests WHERE request=?",(request,)).fetchone()
+        if row:
+            key=row[0]
+            try:item=store.read(key)
+            except HTTPError as exc:
+                if exc.code!=404:raise
+                ensure(not db.execute("SELECT 1 FROM cabinet_labels WHERE id=?",(key,)).fetchone(),
+                       "api.object_conflict")
+                reserve(db,key,"save",0)
+                return finish(db,key,store.put(key,body,0))
+            ensure(item==dict(body,version=1),"api.object_conflict")
+            if not db.execute("SELECT 1 FROM cabinet_labels WHERE id=?",(key,)).fetchone():
+                return finish(db,key,item)
+            return view(key,item)
+        key=secrets.token_hex(16)
+        db.execute("INSERT INTO cabinet_requests VALUES(?,?)",(request,key))
+        reserve(db,key,"save",0)
+        return finish(db,key,store.put(key,body,0))
+    # Legacy forms have no request identifier. Only compare unacknowledged creates.
+    for key, in db.execute("""SELECT id FROM cabinet_pending WHERE previous=0
+                              AND id NOT IN (SELECT id FROM cabinet_requests)""").fetchall():
+        try:item=store.read(key)
+        except HTTPError as exc:
+            if exc.code!=404:raise
+            continue
+        if item==dict(body,version=1):return finish(db,key,item)
+    key=secrets.token_hex(16)
+    reserve(db,key,"save",0)
+    return finish(db,key,store.put(key,body,0))
+
+def create_embedding(db,values):
+    # The vector flow has already obtained explicit consent for this one use.
+    index(db)
+    body=draft(dict(kind="api",name=values["model"],values=json.dumps(values)),None)
+    body["grants"]=["knowledge"]
+    with MUTATIONS:return create(db,Store(),body)
+
+def change(db,store,key,action,d):
+    version=int(d.get("version","0"))
+    ensure(version>0,"api.object_conflict")
+    pending=db.execute("SELECT 1 FROM cabinet_pending WHERE id=? AND action=? AND previous=?",
+                       (key,action,version)).fetchone()
+    if action=="undelete" or (pending and action=="delete"):
+        meta=store.call("metadata",key)
+        current=meta["current_version"]
+        removed=meta["versions"][str(current)]["deletion_time"]
+        if action=="undelete":
+            ensure(current==version and (pending or removed),"api.object_conflict")
+            if removed:
+                reserve(db,key,action,version)
+                store.call("undelete",key,{"versions":[version]})
+            return finish(db,key,store.read(key))
+        if current==version+1 and removed:return deleted(db,key,current)
+    current=store.read(key)
+    retry=current["version"]!=version
+    if retry:
+        ensure(pending and current["version"]==version+1,"api.object_conflict")
+    old=store.read(key,version) if retry else current
+    if action=="save":
+        body=draft(d,old)
+    else:
+        body=dict(old)
+        body.pop("version")
+        body.update(action=action,grants=[])
+        if action=="grant":
+            grants=[a for a in ACTORS if d.get(a)=="1"]
+            ensure(not grants or (body["kind"]=="api" and body["values"].get("auth")=="bearer"
+                   and body["values"].get("model")),"api.credential_use")
+            # Check the owner's current date when the grant is committed. A
+            # retried successful write only repairs its index, never adds a grant.
+            if not retry and set(grants)-set(old.get("grants",[])):
+                ensure(not old["expires"] or old["expires"]>=today(db),"api.object_denied")
+            body["grants"]=grants
+        elif action=="restore":
+            number=int(d["target"])
+            ensure(0<number<version,"api.invalid")
+            prior=store.read(key,number)
+            body.update({k:prior[k] for k in ("values","purpose","name","expires")})
+    if retry:
+        ensure(current==dict(body,version=version+1),"api.object_conflict")
+        result=current
+    else:
+        reserve(db,key,action,version)
+        result=store.put(key,body,version)
+    if action=="delete":store.call("delete",key,{"versions":[result["version"]]})
+    return finish(db,key,result,action=="delete")

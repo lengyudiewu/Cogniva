@@ -18,6 +18,8 @@ def catalog(role):
         hint=('Use "current" for a subtask of this active delegated issue.' if role=="codex"
               else "Optional current issue UUID to create a related subtask.")
         delegate["inputSchema"]["properties"]["parent"]=dict(type="string",description=hint)
+        delegate["inputSchema"]["properties"]["requestId"]=dict(type="string",
+            description="Fresh UUID per independent assignment. Reuse only to check the exact same request after a timeout.")
         tools.extend([delegate,tool("result","Read your own delegation and its replies.",issue="Issue UUID")])
     if role=="hermes":
         tools.append(tool("finish","Complete the current delegated Paperclip task.",False,
@@ -58,13 +60,21 @@ def members(db,*,adapters=False):
     import studio
     c=vault("paperclip-codex")
     remote=desktop.remote_enabled()
-    known=dict(db.execute("SELECT agent,name FROM external_members")) if remote else {}
+    linked={a:(k.split(":")[0],name) for k,a,name in db.execute(
+        "SELECT kind,agent,name FROM external_members")} if remote else {}
+    known={a:name for a,(_,name) in linked.items()}
     if studio.config(db).get("active"):
         known[vault("paperclip-hermes")["agent"]]="Hermes"
     d=desktop.device(db) if remote else None
     if desktop.recent(d) and d["team"]=="yes" and json.loads(d["roots"])==["*"]:known[c["agent"]]="Codex"
     for agent in desktop.pc(c,"companies/"+c["company"]+"/agents"):
         if agent["id"] in known and agent.get("lifecycleState")=="ready" and agent.get("status") in ("idle","running","active"):
+            if agent["id"] in linked:
+                import cloud
+                try:
+                    info=cloud.handle(db,"state",dict(provider=linked[agent["id"]][0],bot=agent["id"]))
+                except (cloud.Problem,OSError,ValueError,KeyError):continue
+                if info["phase"]!="ready":continue
             member=dict(id=agent["id"],name=known[agent["id"]])
             if adapters:member["adapter"]=agent.get("adapterType")
             yield member
@@ -96,11 +106,16 @@ def execute(db,role,name,args):
         if result.get("shared") and not autolearn.excluded(*args.values()):
             autolearn.submit(db,stamp,role,"outcome",args["title"],args["title"],args["text"])
         return result
+    import cloud
     c=vault("paperclip-"+role)
+    mapping=cloud.read("team.json",{})
+    if (not mapping.get(role) or mapping[role]!=c.get("agent") or not mapping.get("company")
+        or mapping["company"]!=c.get("company")):raise ValueError()
     if name=="delegate":
         target=args["member"]
         if target==c["agent"] or not any(m["id"]==target for m in members(db)):raise ValueError()
         parent=args.get("parent")
+        run=None
         if parent:
             # Only a checked-out team assignment can become a native parent.
             # Never expose a local chat or use a job named by a different caller.
@@ -111,27 +126,62 @@ def execute(db,role,name,args):
                 parent=live[0][0]
             parent=str(uuid.UUID(parent))
             root=desktop.pc(c,"issues/"+parent)
-            if (root.get("companyId")!=c["company"] or root.get("assigneeAgentId")!=c["agent"]
+            if (root.get("id")!=parent or root.get("companyId")!=c["company"] or root.get("assigneeAgentId")!=c["agent"]
                 or root.get("status")!="in_progress" or not root.get("checkoutRunId")
                 or not root.get("createdByAgentId") or root.get("hiddenAt") or root.get("deletedAt")
                 or role=="codex" and root["checkoutRunId"]!=live[0][1]):raise ValueError()
-        issue=desktop.assign(c,target,args["task"].strip(),parent=parent)
+            run=str(uuid.UUID(root["checkoutRunId"]))
+        text=args["task"].strip()
+        request,retry,known=cloud.reserve(db,args.get("requestId"),"delegate",c["company"],c["agent"],
+                                          target,text,parent,run)
+        def create(path,body=None):
+            if body is None:return desktop.pc(c,path)
+            if run:return desktop.pc(c,path,body,run,method="POST")
+            return desktop.pc(c,path,body)
+        issue=cloud.create_task(db,create,"companies/"+c["company"]+"/",c["agent"],target,text,
+                                request,retry,known,scope="delegate",parent=parent)
         return dict(issue=issue["id"],number=issue["identifier"])
-    path="issues/"+str(uuid.UUID(args["issue"]))
+    uid=str(uuid.UUID(args["issue"]))
+    path="issues/"+uid
     issue=desktop.pc(c,path)
-    if issue["companyId"]!=c["company"]:raise ValueError()
+    if (issue.get("id")!=uid or issue.get("companyId")!=c["company"]
+        or issue.get("hiddenAt") or issue.get("deletedAt")):raise ValueError()
     if name=="finish":
         run=str(uuid.UUID(args["run"]))
-        if issue["assigneeAgentId"]!=c["agent"] or issue.get("checkoutRunId")!=run:raise ValueError()
-        result=desktop.pc(c,path,{"status":"done","comment":args["answer"]},run)
-        return dict(status=result["status"])
-    if issue.get("createdByAgentId")!=c["agent"]:raise ValueError()
-    replies=[x["body"] for x in desktop.pc(c,path+"/comments?order=asc")
-             if x.get("authorAgentId")==issue.get("assigneeAgentId") and not x.get("deletedAt")]
-    if not replies:
-        import cloud
-        result=cloud.run_reply(lambda p:desktop.pc(c,p),issue)
-        if result:replies.append(result["body"])
+        if issue.get("assigneeAgentId")!=c["agent"]:raise ValueError()
+        if issue.get("status")=="in_progress":
+            if issue.get("checkoutRunId")!=run:raise ValueError()
+            _,retry,_=cloud.reserve(db,run,"finish",c["company"],c["agent"],uid,args["answer"])
+            if not retry:
+                try:issue=desktop.pc(c,path,{"status":"done","comment":args["answer"]},run)
+                except OSError:issue=desktop.pc(c,path)
+        if (issue.get("id")!=uid or issue.get("companyId")!=c["company"] or issue.get("status")!="done"
+            or issue.get("assigneeAgentId")!=c["agent"] or issue.get("checkoutRunId") not in (None,run)
+            or issue.get("hiddenAt") or issue.get("deletedAt")):raise ValueError()
+        def matches(row):
+            return (row and not row.get("deletedAt") and row.get("issueId")==uid
+                    and row.get("companyId")==c["company"] and row.get("authorAgentId")==c["agent"]
+                    and row.get("createdByRunId")==run and row.get("body")==args["answer"])
+        if not matches(issue.get("comment")) and not any(matches(m) for m in desktop.pc(c,path+"/comments?order=asc")):
+            raise ValueError()
+        return dict(status="done")
+    if (issue.get("createdByAgentId")!=c["agent"] or not db.execute(
+        """SELECT 1 FROM member_requests WHERE scope='delegate' AND receipt=? AND target=? AND parent IS ?""",
+        (uid,issue.get("assigneeAgentId"),issue.get("parentId"))).fetchone()):raise ValueError()
+    replies=[]
+    after=issue.get("createdAt")
+    last=None
+    for comment in desktop.pc(c,path+"/comments?order=asc"):
+        if (comment.get("deletedAt") or not comment.get("body") or comment.get("issueId",uid)!=uid
+            or comment.get("companyId",c["company"])!=c["company"]):continue
+        if comment.get("authorAgentId")==c["agent"] or comment.get("authorUserId"):
+            replies=[]
+            after=comment.get("createdAt")
+        elif comment.get("authorAgentId")==issue["assigneeAgentId"]:
+            replies.append(comment["body"])
+            last=comment.get("createdAt")
+    result=cloud.run_reply(lambda p:desktop.pc(c,p),issue,after)
+    if cloud.newer_summary(result,last) and (not replies or replies[-1]!=result["body"]):replies.append(result["body"])
     return dict(status=issue["status"],replies=replies)
 
 def desktop_gateway(env,start,connect):
@@ -144,7 +194,7 @@ def desktop_gateway(env,start,connect):
         job=db.execute("""SELECT j.id FROM jobs j JOIN desktop d ON d.fingerprint=j.device
              WHERE d.slot=1 AND d.team='yes' AND json(d.roots)='["*"]'
              AND d.seen>? AND j.kind='send' AND j.state='working'""",(time.time()-14,)).fetchone()
-        if not job or not hmac.compare_digest(env.get("HTTP_AUTHORIZATION",""),"Bearer "+team_key("job-"+job[0])):
+        if not job or not desktop.recent(desktop.device(db)) or not hmac.compare_digest(env.get("HTTP_AUTHORIZATION",""),"Bearer "+team_key("job-"+job[0])):
             start("401 Unauthorized",[]);return [b""]
     n=int(env.get("CONTENT_LENGTH") or 0)
     if env["REQUEST_METHOD"]!="POST" or not 0<n<300000:
@@ -208,6 +258,8 @@ def upstream(env,start,connect):
                 response["result"]=dict(content=[dict(type="text",text=json.dumps(data,ensure_ascii=False))])
             else:
                 message="Member action not confirmed"
+                if p.get("name")=="delegate":
+                    message+=". Check the original assignment. Do not create a new request."
                 if isinstance(exc,HTTPError):
                     message+=". Check the existing task before retrying."
                     if exc.code==409 and p.get("name")=="delegate":

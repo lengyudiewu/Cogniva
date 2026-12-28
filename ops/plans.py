@@ -12,7 +12,7 @@ import uuid
 from urllib.error import HTTPError
 from zoneinfo import ZoneInfo
 
-import archive, desktop, knowledge, locker, portal, studio, team, viking
+import archive, autolearn, desktop, knowledge, locker, portal, studio, team, viking
 from studio import ensure
 
 CONTROL=threading.Lock()
@@ -26,6 +26,11 @@ def schema(db):
     desktop.report_schema(db)
     db.execute("""CREATE TABLE IF NOT EXISTS plan_routes(
         ref TEXT PRIMARY KEY, job TEXT UNIQUE, route TEXT NOT NULL, retired INTEGER DEFAULT 0)""")
+    # Only the pending route and hashes survive a lost native acknowledgement.
+    db.execute("""CREATE TABLE IF NOT EXISTS plan_writes(
+        request TEXT PRIMARY KEY, ref TEXT NOT NULL, intent TEXT NOT NULL, proof TEXT,
+        route TEXT, job TEXT)""")
+    db.execute("CREATE UNIQUE INDEX IF NOT EXISTS plan_pending ON plan_writes(ref) WHERE route IS NOT NULL")
     db.execute("""CREATE TABLE IF NOT EXISTS occurrences(
         id TEXT PRIMARY KEY, job TEXT, execution TEXT UNIQUE, instant TEXT NOT NULL,
         name TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, route TEXT, payload TEXT,
@@ -37,7 +42,7 @@ def schema(db):
         db.execute("ALTER TABLE occurrences ADD COLUMN edition_day TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS occur_job ON occurrences(job,created DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS occur_state ON occurrences(state,created)")
-    db.execute("CREATE INDEX IF NOT EXISTS occur_issue ON occurrences(issue) WHERE document IS NOT NULL")
+    db.execute("CREATE INDEX IF NOT EXISTS occur_assignment ON occurrences(issue) WHERE issue IS NOT NULL")
 
 def publication_record(db,*,issue=None,document=None):
     # The local completion receipt, never an editable title, tag or markdown
@@ -98,14 +103,15 @@ def timing(data,tz):
     else:ensure(cadence=="daily","api.plan_time")
     return f"{m} {h} {dom} * {dow}"
 
-def options(db):
+def options(db,*,listing=False):
     # Include only enrolled members and never a device whose owner has not
     # enabled independent work.
     ids,c=portal.identities(db)
-    if not c:return []
+    ensure(c,"api.paperclip_read")
     eligible={m["id"]:m["adapter"] for m in team.members(db,adapters=True)}
     result=[]
-    for m in portal.roster(db,ids,{},[],False):
+    roster=portal.roster(db,ids,{},[],False)
+    for m in roster:
         uid=m["id"]
         if uid not in eligible or m["status"] in ("offline","unknown"):continue
         entry=dict(id=uid,name=m["name"],role=m["role"])
@@ -113,6 +119,9 @@ def options(db):
             models=desktop.team_models(desktop.device(db))
             if models:entry["models"]=models
         result.append(entry)
+    if listing:
+        known=bool(roster) or any(role in ('dot','grok') for role in ids.values())
+        return dict(members=result,unavailable=known and not result)
     return result
 
 def check_models(route,people):
@@ -147,7 +156,9 @@ def spec(db,d):
         ensure(target in eligible and target not in partners and set(partners)<=eligible.keys(),"api.plan_member")
         route=dict(kind=kind,agent=target,partners=partners,edition=d.get("edition")=="1",
                    lang="en" if d.get("lang")=="en" else "zh")
-        ensure(not route["edition"] or d["repeat"]=="daily","api.plan_daily")
+        if route["edition"]:route["period"]=d["repeat"]
+        route["notify"]=d.get("notify","")
+        if route["notify"]:ensure(route["notify"]==notification(db),"api.plan_channel")
     ensure(not {"model","reportModel","adapterConfig","assigneeAdapterOverrides"}.intersection(d),"api.models_changed")
     if "models" in d:
         ensure(route.get("edition") and isinstance(d["models"],str),"api.models_changed")
@@ -159,45 +170,156 @@ def spec(db,d):
             raise studio.Issue("api.models_changed")
         check_models(route,eligible)
     ensure(not archive.SENSITIVE.search(name+"\n"+text),"api.plan_secret")
-    return route,dict(name=name,prompt=text,expression=timing(d,zone(db)))
+    tz=zone(db)
+    ensure(d.get("zone",tz)==tz,"api.plan_zone")
+    return route,dict(name=name,prompt=text,expression=timing(d,tz))
+
+def notice_context(db):
+    import delivery
+    value=delivery.address(db) or ""
+    channel,_,recipient=value.partition(":")
+    return dict(channel=channel,notify=key("notify",value) if channel and recipient else "")
+
+def notification(db):
+    return notice_context(db)["notify"]
+
+def proof(name,prompt,expression):
+    # Hermes may normalize one-off times to a different ISO offset.
+    if "T" in expression:expression=dt.datetime.fromisoformat(expression).timestamp()
+    return key(name,prompt,expression)
+
+def native_proof(row):
+    schedule=row.get("schedule") or {}
+    expression=schedule.get("run_at") if schedule.get("kind")=="once" else schedule.get("expr")
+    if expression:return proof(row["name"],row["prompt"],expression)
+
+def reconcile(db,row):
+    """Only attach a pending assignment when Hermes read back that exact plan."""
+    ref=row["ref"]
+    pending=db.execute("SELECT * FROM plan_writes WHERE ref=? AND route IS NOT NULL",(ref,)).fetchone()
+    if not pending:return
+    ensure(not pending["job"] or pending["job"]==row["id"],"api.plan_proof")
+    ensure(native_proof(row)==pending["proof"],"api.plan_unconfirmed")
+    if pending["job"]:
+        changed=db.execute("UPDATE plan_routes SET route=? WHERE ref=? AND job=? AND retired=0",
+                           (pending["route"],ref,row["id"])).rowcount
+        ensure(changed,"api.plan_missing")
+    else:
+        db.execute("INSERT INTO plan_routes(ref,job,route) VALUES(?,?,?)",(ref,row["id"],pending["route"]))
+    db.execute("UPDATE plan_writes SET route=NULL,job=? WHERE request=?",(row["id"],pending["request"]))
+    db.commit()
 
 def data_for(db,row):
     if row.get("target",{}).get("kind")=="compile":return row
     record=db.execute("SELECT route FROM plan_routes WHERE job=? AND ref=? AND retired=0",
                       (row["id"],row["ref"])).fetchone() if row["ref"] else None
-    row["target"]=json.loads(record[0]) if record else dict(kind="native")
+    target=json.loads(record[0]) if record else dict(kind="native")
+    expected=target.pop("_proof",None)
+    if record and not expected:row["needsReview"]=True
+    if row["ref"] and (not record or expected and expected!=native_proof(row)):
+        row["unconfirmed"]=True
+    elif row["ref"] and db.execute("SELECT 1 FROM plan_writes WHERE ref=? AND route IS NOT NULL",(row["ref"],)).fetchone():
+        row["pendingEdit"]=True
+    if target.get("notify") and target["notify"]!=notification(db):
+        target.update(notify="",detached=True)
+    row["target"]=target
+    row["revision"]=key(row["id"],row["ref"],row.get("name"),row.get("prompt"),row.get("schedule"),
+                        row.get("zone"),bool(row.get("needsReview")),target)
     latest=db.execute("SELECT id,state,issue,created,document FROM occurrences WHERE job=? ORDER BY created DESC,rowid DESC LIMIT 1",
                       (row["id"],)).fetchone()
     if latest:row["latest"]=dict(latest)
     return row
 
+def save(db,d,row=None):
+    request=uuid.UUID(d["request"]).hex
+    ref=row["ref"] if row else request
+    intent=key(sorted(d.items()))
+    prior=db.execute("SELECT * FROM plan_writes WHERE request=?",(request,)).fetchone()
+    if prior:
+        ensure(prior["intent"]==intent and prior["ref"]==ref,"api.plan_changed")
+        if not prior["route"]:
+            ensure(db.execute("SELECT 1 FROM plan_routes WHERE ref=? AND retired=0",(ref,)).fetchone(),
+                   "api.plan_missing")
+            return dict(id=prior["job"])
+    if row:
+        ensure(d.get("revision",None if row.get("needsReview") else row["revision"])==row["revision"],"api.plan_changed")
+        ensure(not row.get("busy") and not row.get("requested"),"api.plan_busy")
+        ensure(not row.get("terminal"),"api.plan_input")
+    route,params=spec(db,d)
+    expected=route["_proof"]=proof(**params)
+    if row:ensure(route["kind"]==row["target"]["kind"],"api.plan_input")
+    if prior:
+        ensure(prior["proof"]==expected and json.loads(prior["route"])==route,"api.plan_changed")
+    else:
+        if not row:
+            ensure(not db.execute("SELECT 1 FROM plan_routes WHERE ref=?",(ref,)).fetchone(),"api.plan_changed")
+        # An interrupted edit that left the old native plan intact can be superseded.
+        if row:
+            ensure(not row.get("unconfirmed"),"api.plan_unconfirmed")
+            db.execute("DELETE FROM plan_writes WHERE ref=? AND route IS NOT NULL",(ref,))
+        db.execute("INSERT INTO plan_writes VALUES(?,?,?,?,?,?)",
+                   (request,ref,intent,expected,json.dumps(route),row["id"] if row else None))
+        if row and native_proof(row)==expected:
+            # Only the assignee, model or delivery policy changed.
+            reconcile(db,row)
+            return dict(id=row["id"])
+        db.commit()
+    args=dict(id=row["id"]) if row else dict(retry=bool(prior))
+    try:
+        result=control(d["op"],ref=ref,**params,**args)
+    except studio.Issue as exc:
+        if not prior and str(exc) in ("api.plan_busy","api.plan_input","api.plan_expired_once","api.plan_missing"):
+            db.execute("DELETE FROM plan_writes WHERE request=? AND route IS NOT NULL",(request,))
+            db.commit()
+        raise
+    ensure(result.get("ref")==ref,"api.plan_proof")
+    reconcile(db,result)
+    return dict(id=result["id"])
+
 def change(db,d):
     op=d["op"]
-    if op=="create":
-        token=uuid.UUID(d["request"]).hex
-        old=db.execute("SELECT job,retired FROM plan_routes WHERE ref=?",(token,)).fetchone()
-        if old:
-            ensure(not old["retired"],"api.plan_missing")
-            if old["job"]:return dict(id=old["job"])
-        route,params=spec(db,d)
-        row=control("create",ref=token,**params)
-        db.execute("INSERT INTO plan_routes(ref,job,route) VALUES(?,?,?)",(token,row["id"],json.dumps(route)))
-        return dict(id=row["id"])
+    if op=="create":return save(db,d)
     ident=d["id"]
     if op=="edit":
-        row=data_for(db,control("get",id=ident))
-        if row["target"]["kind"]=="native":
-            return control("edit",id=ident,expression=timing(d,row["zone"] or zone(db)))
-        route,params=spec(db,d)
-        ensure(route["kind"]==row["target"]["kind"],"api.plan_input")
-        updated=control("edit",id=ident,ref=row["ref"],**params)
-        db.execute("UPDATE plan_routes SET route=? WHERE job=? AND retired=0",(json.dumps(route),ident))
-        return updated
+        row=control("get",id=ident)
+        if not row["ref"]:
+            if d.get("revision"):ensure(d["revision"]==data_for(db,row)["revision"],"api.plan_changed")
+            tz=zone(db)
+            ensure(d.get("zone",tz)==tz,"api.plan_zone")
+            return control("edit",id=ident,expression=timing(d,row["zone"] or tz))
+        pending=db.execute("SELECT proof FROM plan_writes WHERE ref=? AND route IS NOT NULL",(row["ref"],)).fetchone()
+        if pending and pending[0]==native_proof(row):reconcile(db,row)
+        return save(db,d,data_for(db,row))
     ensure(op in ("pause","resume","trigger","remove"),"api.plan_input")
+    revision=d.get("revision")
+    ensure(revision,"api.plan_changed")
     if op=="trigger":
-        ensure(not db.execute("SELECT 1 FROM occurrences WHERE job=? AND state IN ('queued','working','assigned')",(ident,)).fetchone(),"api.plan_busy")
+        ensure(d.get("request"),"api.plan_input")
+        token=uuid.UUID(d["request"]).hex
+        intent=key("trigger",ident,revision)
+        prior=db.execute("SELECT intent,job FROM plan_writes WHERE request=?",(token,)).fetchone()
+        if prior:
+            ensure(prior["intent"]==intent,"api.plan_changed")
+            ensure(prior["job"]==ident,"api.plan_worker")
+            return dict(id=ident,requested=True)
+    current=data_for(db,control("get",id=ident))
+    ensure(current["revision"]==revision,"api.plan_changed")
+    if op in ("trigger","resume"):ensure(not current.get("needsReview"),"api.plan_unconfirmed")
+    if op=="trigger":
+        ensure(not current.get("unconfirmed") and not current.get("pendingEdit"),"api.plan_changed")
+        ensure(not current.get("requested") and not current.get("busy") and
+               not db.execute("SELECT 1 FROM occurrences WHERE job=? AND state IN ('queued','working','assigned')",(ident,)).fetchone(),"api.plan_busy")
+        # Hermes assigns its own run ID later. A lost acknowledgement cannot
+        # safely be reconstructed from another run of the same periodic job.
+        db.execute("INSERT INTO plan_writes(request,ref,intent) VALUES(?,?,?)",(token,ident,intent))
+        db.commit()
     result=control(op,id=ident)
-    if op=="remove":db.execute("UPDATE plan_routes SET retired=1 WHERE job=?",(ident,))
+    if op=="trigger":
+        ensure(result.get("id")==ident and result.get("requested"),"api.plan_worker")
+        db.execute("UPDATE plan_writes SET job=? WHERE request=?",(ident,token))
+    if op=="remove":
+        db.execute("UPDATE plan_routes SET retired=1 WHERE job=?",(ident,))
+        db.execute("DELETE FROM plan_writes WHERE job=? AND route IS NOT NULL",(ident,))
     return result
 
 def ready(db):
@@ -211,8 +333,12 @@ def enqueue(db,uid,name,route,job=None,execution=None,instant=None,prompt=None):
     import delivery
     now=int(time.time())
     if route["kind"]=="agent":
-        route=dict(route,destination=delivery.address(db),zone=zone(db),author=portal.identities(db)[0].get(route["agent"],"agent"))
-        route["learningEpoch"]=studio.config(db).get("autoLearning")
+        address=delivery.address(db)
+        selected=route.get("notify")
+        route=dict(route,destination=address if selected and selected==key("notify",address) else "",
+                   zone=zone(db),author=portal.identities(db)[0].get(route["agent"],"agent"))
+        if not autolearn.excluded(name,prompt):
+            route["learningEpoch"]=studio.config(db).get("autoLearning")
     instant=instant or portal.utc(now)
     edition_day=(dt.datetime.fromtimestamp(portal.decode(instant),ZoneInfo(route["zone"])).date().isoformat()
                  if route.get("edition") else "")
@@ -228,16 +354,32 @@ def fire(db,ref):
     ensure(re.fullmatch("[a-f0-9]{32}",ref),"api.plan_proof")
     with MUTATE:
         row=db.execute("SELECT job,route FROM plan_routes WHERE ref=? AND retired=0",(ref,)).fetchone()
-        ensure(row,"api.plan_missing")
+        if not row:
+            # Lost create response. Locate only a unique, already persisted native job.
+            pending=db.execute("SELECT 1 FROM plan_writes WHERE ref=? AND route IS NOT NULL",(ref,)).fetchone()
+            ensure(pending,"api.plan_missing")
+            matches=[j for j in control("list")["jobs"] if j["ref"]==ref]
+            ensure(len(matches)==1,"api.plan_proof")
+            reconcile(db,matches[0])
+            row=db.execute("SELECT job,route FROM plan_routes WHERE ref=? AND retired=0",(ref,)).fetchone()
         receipt=control("check",id=row["job"],ref=ref)
+        if db.execute("SELECT 1 FROM plan_writes WHERE ref=? AND route IS NOT NULL",(ref,)).fetchone():
+            reconcile(db,receipt)
+            row=db.execute("SELECT job,route FROM plan_routes WHERE ref=? AND retired=0",(ref,)).fetchone()
+        route=json.loads(row["route"])
+        expected=route.pop("_proof",None)
+        ensure(expected and native_proof(receipt)==expected,"api.plan_unconfirmed")
         stamp=dt.datetime.fromisoformat(receipt["instant"])
         ensure(stamp.tzinfo is not None,"api.plan_proof")
         ident=key(row["job"],stamp.astimezone(dt.timezone.utc).isoformat())
-        inserted=enqueue(db,ident,receipt["name"],json.loads(row["route"]),row["job"],receipt["execution"],
+        inserted=enqueue(db,ident,receipt["name"],route,row["job"],receipt["execution"],
                          receipt["instant"],receipt["prompt"])
     return dict(accepted=True,duplicate=not inserted)
 
-def edition(day,lang):
+def edition(day,lang,period="daily"):
+    if period!="daily":
+        return {"weekly":"周报","monthly":"月报","once":"专刊"}[period] if lang!="en" else {
+            "weekly":"Weekly","monthly":"Monthly","once":"Special"}[period]
     names=["日报","周报","月报"] if lang!="en" else ["Daily","Weekly","Monthly"]
     return ("、" if lang!="en" else " + ").join(
         label for label,eligible in zip(names,(True,day.weekday()==6,
@@ -251,7 +393,7 @@ def instruction(name,text,route,available,day):
         parts.append(("请通过 Paperclip 邀请以下成员协作，交付时保留不同意见。 " if lang=="zh" else
                      "Invite these members through Paperclip. Keep any differences of opinion. ")+names)
     if route.get("edition"):
-        title=name+" · "+edition(day,lang)+" · "+day.isoformat()
+        title=name+" · "+edition(day,lang,route.get("period","daily"))+" · "+day.isoformat()
         if lang=="zh":
             parts.append("请完成一份《"+title+"》。重叠周期合为一份。最终回复先写可直接通知的精华，另起一行写 ---，再写含依据的全文。")
         else:
@@ -283,21 +425,33 @@ def dispatch(db,record):
     ensure(0<len(prompt)<=16000 and not archive.SENSITIVE.search(prompt),"api.plan_input")
     # A scheduled agent can create an assigned issue but cannot PATCH it
     # without a heartbeat. Use one POST, never replay a lost response.
-    fields=dict(title=record["name"][:90],description=prompt,status="todo",assigneeAgentId=target)
+    ensure(record["state"]=="queued","api.plan_restart")
+    fields=dict(title=record["name"][:90],description=prompt,status="todo",assigneeAgentId=target,
+                allowDuplicate=True,idempotencyKey="report-"+key(record["id"],target))
     if models:
         ensure(not db.execute("SELECT 1 FROM report_tasks WHERE occurrence=?",(record["id"],)).fetchone(),
                "api.plan_restart")
-        # Paperclip otherwise merges open, same-title issues across 48 hours.
-        fields.update(allowDuplicate=True,idempotencyKey="report-"+key(record["id"],target),
-                      assigneeAdapterOverrides=dict(adapterConfig=dict(payloadTemplate=dict(cognivaReport=record["id"]))))
-    if route.get("contributionIssue"):
-        fields.update(allowDuplicate=True,idempotencyKey="report-"+key(record["id"],target))
+        fields["assigneeAdapterOverrides"]=dict(adapterConfig=dict(payloadTemplate=dict(cognivaReport=record["id"])))
     issue=desktop.pc(actor,"companies/"+actor["company"]+"/issues",fields)
-    if models or route.get("contributionIssue"):
-        ensure(not issue.get("deduplicated") and issue.get("assigneeAgentId")==target
-               and issue.get("companyId")==actor["company"],"api.plan_rejected")
+    ensure(isinstance(issue,dict),"api.plan_worker")
+    ensure(not issue.get("deduplicated"),"api.plan_rejected")
+    uid=issue.get("id")
+    ensure(isinstance(uid,str) and re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}",uid),"api.plan_worker")
+    required=dict(id=uid,companyId=actor["company"],createdByAgentId=actor["agent"],assigneeAgentId=target,
+                  title=fields["title"],description=prompt)
+    def matches(row):
+        return (isinstance(row,dict) and not any(row.get(k) for k in ("createdByUserId","parentId","hiddenAt","deletedAt","deduplicated"))
+                and all(row.get(k,v)==v for k,v in required.items()))
+    ensure(matches(issue),"api.plan_worker")
+    if not required.keys()<=issue.keys():
+        issue=desktop.pc(actor,"issues/"+uid)
+        ensure(matches(issue) and required.keys()<=issue.keys(),"api.plan_worker")
+    ensure(not db.execute("SELECT 1 FROM occurrences WHERE issue=? UNION ALL SELECT 1 FROM report_tasks WHERE issue=?",
+                          (uid,uid)).fetchone(),"api.plan_worker")
+    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='jobs'").fetchone():
+        ensure(not db.execute("SELECT 1 FROM jobs WHERE issue=? AND coalesce(origin,'web')!='team'",(uid,)).fetchone(),
+               "api.plan_worker")
     if models:
-        uid=str(uuid.UUID(issue["id"]))
         db.execute("INSERT INTO report_tasks VALUES(?,?,?,?,?)",
                    (uid,record["id"],target,models[target],int(bool(contributor))))
     db.execute("UPDATE occurrences SET state='assigned',payload=?,route=?,issue=? WHERE id=?",
@@ -311,7 +465,7 @@ def paper(record,route,answer,day):
         raise studio.Issue("api.edition_parts")
     digest,body=answer[:match.start()],answer[match.end():]
     ensure(not archive.SENSITIVE.search(answer),"api.plan_secret")
-    title=record["name"]+" · "+edition(day,route["lang"])+" · "+day.isoformat()
+    title=record["name"]+" · "+edition(day,route["lang"],route.get("period","daily"))+" · "+day.isoformat()
     uri=viking.LIBRARY+"/edition-"+record["id"]+".md"
     # The digest is forwarded, not stored in the body. Bind both parts to this assignment.
     source=json.dumps([record["id"],record["issue"],route["agent"],answer],ensure_ascii=False)
@@ -352,17 +506,43 @@ def collect(db,r,c=None):
     route=json.loads(r["route"])
     contributor=route.get("contributor")
     assignee=contributor or route["agent"]
-    if issue["agent"]!=assignee:
+    if issue["agent"]!=assignee or issue.get("id",r["issue"])!=r["issue"]:
         raise studio.Issue("api.plan_member")
-    body=next((m["body"] for m in issue["messages"] if m["agent"]==assignee),"")
-    full_answer=body
     result=issue["status"]
+    reply=next((m for m in issue["messages"] if m["agent"]==assignee),{})
+    body=reply.get("body","")
+    moment=issue.get("finished") or issue.get("at")
+    if result=="blocked" and portal.decode(reply.get("at"))<portal.decode(issue.get("at")):
+        body=""
+    if result=="done" and body:
+        # Do not adopt a progress comment just because it is the last message.
+        # portal.details only carries an id on an authenticated native run.
+        # Its latestRequest bounds run start, not the later issue completion.
+        request=issue.get("latestRequest")
+        verified=bool(reply.get("id") and request and portal.decode(reply.get("at"))>=portal.decode(request)>0)
+        stale=not verified and portal.decode(reply.get("at"))<portal.decode(moment)
+        seen=route.get("progress")==key(body,reply.get("at"))
+        if stale or seen:
+            body=""
+            if not request and moment and issue.get("id")==r["issue"]:
+                native=dict(id=r["issue"],assigneeAgentId=assignee,status=result,companyId=c["company"])
+                try:
+                    summary=portal.cloud.run_reply(lambda path:desktop.pc(c,path),native,moment)
+                except HTTPError as exc:
+                    if exc.code not in (403,404):raise
+                    summary=None
+                if summary and portal.decode(summary.get("at"))>=portal.decode(moment):
+                    body=summary["body"]
+    if result in ("blocked","in_review") and body:route["progress"]=key(body,reply.get("at"))
+    if result=="blocked" and not body:route.pop("progress",None)
+    full_answer=body
     uri=None
     if result=="done":
         if not body:
             # A status can arrive before the agent's final comment.
-            if time.time()-portal.decode(issue["at"])<120:return
-            raise studio.Issue("api.plan_reply")
+            if time.time()-portal.decode(moment)<120:return
+            failure(db,r,"api.plan_reply",True)
+            return
         if route.get("models"):
             job=db.execute("SELECT state FROM jobs WHERE issue=? AND origin='team' AND model=?",
                            (r["issue"],route["models"][assignee])).fetchone()
@@ -373,6 +553,8 @@ def collect(db,r,c=None):
             heading="Codex 已交稿，请直接参考并保留不同意见，无需再邀请。 " if route["lang"]=="zh" else "Codex already contributed. Preserve dissent and do not invite again. "
             payload=r["payload"]+"\n\n"+heading+"\n"+body
             ensure(len(payload)<=16000,"api.plan_input")
+            if autolearn.excluded(payload):route.pop("learningEpoch",None)
+            route.pop("progress",None)
             route["partners"].remove(contributor)
             route["contributionIssue"]=r["issue"]
             del route["contributor"],route["models"]
@@ -399,9 +581,17 @@ def collect(db,r,c=None):
     waiting=result in ("blocked","in_review")
     if result=="in_review":body=""
     notice=r["notices"]
+    if result=="cancelled":
+        # Do not invalidate a partial batch or an uncertain/in-flight delivery.
+        help_ids=set(route.get("helpNotices",[]))
+        if notice:help_ids.add(notice)
+        db.executemany("""UPDATE forwards SET state='cancelled',text=NULL,changed=?
+                          WHERE id=? AND state IN ('waiting','contact') AND resume IS NULL""",
+                       [(int(time.time()),uid) for uid in help_ids])
     stamp=key(body)
     if body and stamp!=route.get("last_notice"):
         notice=delivery.enqueue(db,"schedule-"+r["id"]+"-"+stamp,route.get("destination"),body)
+        if notice and result=="blocked":route.setdefault("helpNotices",[]).append(notice)
         route["last_notice"]=stamp
     detail="api.report_model_failed" if route.get("models") and result in ("cancelled","blocked") else None
     db.execute("""UPDATE occurrences SET state=?,document=?,notices=?,detail=?,route=?,
@@ -409,16 +599,20 @@ def collect(db,r,c=None):
                (result,uri,notice,detail,json.dumps(route) if waiting else None,waiting,r["id"]))
     db.commit()
     if result=="done" and route.get("learningEpoch"):
-        import autolearn
         stamp=autolearn.ticket(studio.config(db))
         if route["learningEpoch"]==stamp[0]:
             autolearn.submit(db,stamp,"owner","scheduledWork",r["name"]+" · "+r["issue"],
                              r["payload"] or r["name"],full_answer)
             db.commit()
 
+# Keep the original export seal private until parcels can verify and publish it.
+SEALED="""kind='backup' AND json_type(CASE WHEN json_valid(route) THEN route END,'$.sealed')='object'"""
+
 def failure(db,row,reason,ambiguous=False):
     db.rollback()
-    db.execute("UPDATE occurrences SET state=?,detail=?,payload=NULL,route=NULL WHERE id=?",
+    db.execute(f"""UPDATE occurrences SET state=CASE WHEN {SEALED} THEN 'unconfirmed' ELSE ? END,
+                    detail=?,payload=NULL,route=CASE WHEN {SEALED} THEN route END
+                    WHERE id=? AND state NOT IN ('done','cancelled')""",
                ("unconfirmed" if ambiguous else "failed",reason,row["id"]))
     db.commit()
 
@@ -432,9 +626,11 @@ def process(db,kind="agent"):
             continue
         db.commit()
         try:dispatch(db,r)
-        except studio.Issue as exc:failure(db,r,str(exc))
-        except HTTPError:failure(db,r,"api.plan_rejected")
-        except Exception:failure(db,r,"api.plan_worker",r["kind"]!="backup")
+        except studio.Issue as exc:failure(db,r,str(exc),str(exc)=="api.plan_worker")
+        except HTTPError as exc:
+            if exc.code>=500 or exc.code in (408,425):failure(db,r,"api.plan_worker",True)
+            else:failure(db,r,"api.plan_rejected")
+        except Exception:failure(db,r,"api.plan_worker",True)
     if len(queued)==20:WORK[kind].set()
     if kind=="backup":return
     waiting=db.execute("""SELECT * FROM occurrences WHERE state IN ('assigned','blocked','in_review')
@@ -454,7 +650,7 @@ def process(db,kind="agent"):
                     db.execute("UPDATE occurrences SET state='assigned' WHERE id=?",(r["id"],))
                     db.commit()
                 continue
-            if r["state"]==status:continue
+            if r["state"]==status and (status!="blocked" or json.loads(r["route"]).get("progress")):continue
             try:collect(db,r,c)
             except studio.Issue as exc:failure(db,r,str(exc))
             except HTTPError as exc:
@@ -462,9 +658,18 @@ def process(db,kind="agent"):
             except (OSError,KeyError,ValueError):db.rollback()
 
 def launch(connect):
+    import parcels
     with connect() as db:
         schema(db)
-        db.execute("UPDATE occurrences SET state='unconfirmed',detail='api.plan_restart',payload=NULL,route=NULL WHERE state='working'")
+        # Re-open only sealed receipts for verification, never queue a new export.
+        db.execute(f"UPDATE occurrences SET state='working' WHERE state='unconfirmed' AND {SEALED}")
+        db.commit()
+        try:parcels.recover(db)
+        except Exception:
+            db.rollback()
+            print("Backup recovery unavailable",flush=True)
+        db.execute(f"""UPDATE occurrences SET state='unconfirmed',detail='api.plan_restart',payload=NULL,
+                       route=CASE WHEN {SEALED} THEN route END WHERE state='working'""")
     def watch(kind,wake):
         while True:
             wake.clear()
@@ -517,7 +722,7 @@ def receipt_rows(db,d):
         where.append("o.kind=?")
         values.append(d["kind"])
     sql="""SELECT t.issue AS modelIssue,t.agent AS modelAgent,t.model AS selectedModel,t.contributor,o.id,o.job,o.execution,o.instant,o.name,o.kind,o.state,o.issue,o.document,
-                  o.detail,o.created,o.bytes,o.checksum,f.state AS delivery,
+                  o.detail,o.created,o.bytes,o.checksum,f.state AS delivery,o.edition_day,
                   CASE WHEN o.kind='backup' THEN o.route END AS inventory
            FROM occurrences o LEFT JOIN report_tasks t ON t.occurrence=o.id LEFT JOIN forwards f ON o.notices=f.id"""
     if where:sql+=" WHERE "+" AND ".join(where)
@@ -526,9 +731,13 @@ def receipt_rows(db,d):
     sql+=" ORDER BY o.created DESC,o.rowid DESC LIMIT ? OFFSET ?"
     rows=[dict(r) for r in db.execute(sql,(*values,size,offset))]
     for row in rows:
+        day=row.pop("edition_day")
+        row["edition"]=bool(day or row["document"]) if day is not None or row["document"] else None
         meta=row.pop("inventory")
-        if meta:row["inventory"]=json.loads(meta)
-    return dict(items=rows,more=offset+size<total,total=total,page=offset//size+1)
+        if meta:
+            row["inventory"]=json.loads(meta)
+            row["inventory"].pop("sealed",None)
+    return dict(items=rows,more=offset+size<total,total=total,page=offset//size+1,zone=zone(db))
 
 def page_of_jobs(db,jobs,d):
     # The native schedule store supports one list, not offset queries. Send only
@@ -556,9 +765,21 @@ def handle(db,action,d):
     schema(db)
     delivery.schema(db)
     if action=="receipts":return receipt_rows(db,d)
+    if action=="context":
+        return dict(zone=zone(db),**notice_context(db))
     if action=="backup":
-        token=key("manual",uuid.UUID(d["request"]).hex)
-        enqueue(db,token,"",dict(kind="backup",scopes=scopes(d)))
+        request=uuid.UUID(d["request"]).hex
+        token=key("manual",request)
+        selected=scopes(d)
+        with MUTATE:
+            old=db.execute("SELECT intent FROM plan_writes WHERE request=?",(request,)).fetchone()
+            if old:
+                ensure(old[0]==key("manual",selected),"api.plan_changed")
+                return dict(id=token)
+            ensure(not db.execute("SELECT 1 FROM occurrences WHERE id=?",(token,)).fetchone(),"api.plan_changed")
+            db.execute("INSERT INTO plan_writes(request,ref,intent,job) VALUES(?,?,?,?)",
+                       (request,token,key("manual",selected),token))
+            enqueue(db,token,"",dict(kind="backup",scopes=selected))
         return dict(id=token)
     if action=="answer":
         data=control("answer",id=d["id"],execution=d["execution"])
@@ -570,19 +791,55 @@ def handle(db,action,d):
             link=db.execute("SELECT id FROM occurrences WHERE job=? AND execution=?",(d["id"],r["id"])).fetchone()
             if link:r["receipt"]=link[0]
         return data
+    if action=="resolve":
+        with MUTATE:
+            token=uuid.UUID(d["request"]).hex
+            old=db.execute("SELECT * FROM plan_writes WHERE request=?",(token,)).fetchone()
+            if not old:return dict(saved=False)
+            ensure(old["route"] or old["job"],"api.plan_worker")
+            if old["route"]:
+                matching=[j for j in control("list")["jobs"] if j["ref"]==old["ref"]]
+                if not matching:return dict(saved=False)
+                ensure(len(matching)==1,"api.plan_proof")
+                reconcile(db,matching[0])
+            return dict(saved=True)
     if action=="list":
-        online=ready(db)
         cfg=studio.config(db)
-        jobs=control("list")["jobs"] if cfg.get("active") and cfg.get("model") else []
-        limited=False
-        if locker.read("knowledge-ready.json"):
+        jobs=[]
+        unavailable=[]
+        errors=(OSError,KeyError,ValueError,TypeError,RuntimeError,studio.Issue)
+        try:online=ready(db)
+        except errors:online=False
+        if cfg.get("active") and cfg.get("model"):
+            try:
+                with MUTATE:
+                    jobs=control("list")["jobs"]
+                    pending={r["ref"]:r["proof"] for r in db.execute("SELECT ref,proof FROM plan_writes WHERE route IS NOT NULL")}
+                    for j in jobs:
+                        ref=j.get("ref")
+                        if ref in pending and pending[ref]==native_proof(j):
+                            reconcile(db,j)
+            except errors:
+                unavailable.append("Hermes")
+                online=False
+        try:
             import synthesis
-            try:jobs.extend(synthesis.schedules(viking.Client()))
-            except (OSError,KeyError,ValueError,TypeError,RuntimeError,studio.Issue):limited=True
+            ensure(locker.read("knowledge-ready.json"),"api.knowledge_model")
+            client=viking.Client()
+            drifted=[]
+            compiled=synthesis.schedules(client,skip_drift=True,drifted=drifted)
+            jobs.extend(compiled)
+            for job in compiled:
+                spec=synthesis.job_spec(job["target"]["source"])
+                runs=synthesis.history(client,spec)
+                job["busy"]=any(run["status"] in ("pending","queued","running","cancelling") for run in runs)
+            if drifted:unavailable.append("OpenViking")
+        except errors:unavailable.append("OpenViking")
         page=page_of_jobs(db,jobs,d)
-        return dict(**page,ready=online,zone=zone(db),channel=cfg.get("notify",""),limited=limited,
+        return dict(**page,ready=online,zone=zone(db),**notice_context(db),
+                    limited=bool(unavailable),unavailable=unavailable,
                     contact=db.execute("SELECT count(*) FROM forwards WHERE state='contact'").fetchone()[0])
-    if action=="targets":return dict(members=options(db))
+    if action=="targets":return options(db,listing=True)
     if action=="update":
         ensure(ready(db),"api.plan_inactive")
         with MUTATE:

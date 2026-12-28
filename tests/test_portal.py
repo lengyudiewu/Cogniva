@@ -4,7 +4,7 @@ import calendar, json, sqlite3, sys, unittest, time, tempfile
 from unittest.mock import patch
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT),str(ROOT/"ops")]
-import app, studio, desktop, meter, portal, viking
+import app, studio, desktop, meter, portal, viking, knowledge
 
 class Workspace(unittest.TestCase):
     def setUp(self):
@@ -17,7 +17,7 @@ class Workspace(unittest.TestCase):
             n=calendar.monthrange(*map(int,month.split("-")))[1]
             dates=meter.days("Asia/Shanghai",n,month+"-"+str(n))
             rates=dict(exchange=7,plans=[dict(fee=128.31,members=["codex","dot"],label="Shared",start=dates[0],end="")])
-            rows=[dict(day=dates[0],input=amt,output=0,usd=1,agent=role)
+            rows=[dict(day=dates[0],input=amt,output=0,usd=1,agent=role,included=role!="hermes")
                   for role,amt in [("codex",20),("dot",80),("hermes",40)]]
             result=meter.allocate(rows,dates,rates)
             self.assertEqual(meter.allocate(rows,dates,rates),result)
@@ -26,8 +26,218 @@ class Workspace(unittest.TestCase):
             self.assertAlmostEqual(sum(r["metered"] for r in result),7)
             self.assertAlmostEqual(result[0]["share"],128.31/n*.2,delta=.01)
             self.assertEqual(len(result),n+2)
-            rows[0]['billed']=True
+            rows[0].update(billed=True,included=False)
             self.assertEqual(meter.allocate(rows,dates,rates)[0]['metered'],7)
+
+    def test_hermes_source_status_recovery_and_billing_mode(self):
+        with tempfile.TemporaryDirectory() as d,patch("locker.LINK",Path(d)):
+            home=Path(d)
+            studio.dbinit(self.db)
+            studio.save(self.db,dict(active=True,model=dict(id="M")))
+            def report():
+                return meter.report(self.db,"UTC",1,{},None)
+            self.assertIn("Hermes",report()["missing"])
+            for who in meter.SOURCES:
+                path=home if who=="personal" else home/"profiles"/who
+                path.mkdir(parents=True,exist_ok=True)
+                with sqlite3.connect(path/"state.db") as native:
+                    native.execute("""CREATE TABLE session_model_usage(session_id,model,billing_provider,task,
+                        input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,
+                        actual_cost_usd,estimated_cost_usd,last_seen,api_call_count,billing_base_url,billing_mode)""")
+                native.close()
+            meter.mirror(home,"UTC")
+            self.assertNotIn("Hermes",report()["missing"])
+            self.assertEqual(report()["rows"],[])
+            path=home/"profiles"/"team"/"state.db"
+            native=sqlite3.connect(path)
+            for i,(kind,cost) in enumerate([("subscription_included",.80),("",.20),("",0)]):
+                native.execute("INSERT INTO session_model_usage VALUES(?,?,?, ?,10,2,0,0,0,?,?,1,'',?)",
+                               (str(i),"M","API","",cost,time.time(),kind))
+            native.commit()
+            native.close()
+            meter.mirror(home,"UTC")
+            before=report()
+            self.assertAlmostEqual(sum(r["metered"] for r in before["rows"]),1.4)
+            self.assertEqual(sum(r["included"] for r in before["rows"]),1)
+            meter.save(self.db,"prices",dict(exchange=7,plans=[dict(fee=31,members=["hermes"],
+                label="Shared",start="2020-01-01",end="")]))
+            path.rename(path.with_suffix(".hold"))
+            meter.mirror(home,"UTC")
+            gap=report()
+            self.assertEqual(gap["sources"]["team"]["state"],"missing")
+            self.assertEqual(gap["sources"]["team"]["lastSuccess"],before["sources"]["team"]["lastSuccess"])
+            self.assertIn("Hermes",gap["missing"])
+            self.assertTrue(any(r.get("unpriced") for r in gap["rows"]))
+            self.assertAlmostEqual(sum(r["metered"] for r in gap["rows"]),1.4)
+            path.with_suffix(".hold").rename(path)
+            native=sqlite3.connect(path)
+            native.execute("ALTER TABLE session_model_usage RENAME TO temporarily_unavailable")
+            native.commit()
+            meter.mirror(home,"UTC")
+            self.assertEqual(report()["sources"]["team"]["state"],"error")
+            self.assertEqual(sum(r["input"] for r in report()["rows"]),30)
+            native.execute("ALTER TABLE temporarily_unavailable RENAME TO session_model_usage")
+            native.execute("UPDATE session_model_usage SET input_tokens=17 WHERE session_id='1'")
+            native.commit()
+            native.close()
+            meter.mirror(home,"UTC")
+            meter.mirror(home,"UTC")
+            self.assertNotIn("Hermes",report()["missing"])
+            self.assertEqual(sum(r["input"] for r in report()["rows"]),37)
+            with patch("meter.time.time",return_value=time.time()+300):
+                self.assertEqual(report()["sources"]["team"]["state"],"stale")
+            studio.save(self.db,dict(active=False))
+            self.assertNotIn("Hermes",report()["missing"])
+
+    def test_separate_same_role_agents_share_one_subscription(self):
+        day="2026-12-27"
+        raw=[dict(agentId=k,model="M",inputTokens=10,outputTokens=4,eventCount=1,
+                  billingType="subscription_included",costCents=10) for k in ("a","b")]
+        with patch.object(desktop,"pc",return_value=raw),patch.dict(meter.CACHE,{},clear=True):
+            rows=meter.paperclip({"a":"grok","b":"grok"},{"company":"example"},day,"UTC")
+        rates=dict(exchange=7,plans=[dict(fee=31,members=["grok"],label="Shared",start=day,end="")])
+        result=meter.allocate(rows,[day],rates)
+        self.assertEqual([(r["agent"],r["agentId"],r["share"]) for r in result],
+                         [("grok","a",.5),("grok","b",.5)])
+        self.assertEqual(sum(r["metered"] for r in result),0)
+
+    def test_same_name_usage_and_partial_native_days(self):
+        self.db.executescript("""CREATE TABLE owner(zone); INSERT INTO owner VALUES('UTC');
+            CREATE TABLE external_members(agent,name);
+            INSERT INTO external_members VALUES('a','Twins'),('b','Twins');""")
+        days=meter.days("UTC",7)
+        def receipts(roles,profile,day,zone):
+            if day==days[-1]:raise TimeoutError()
+            return [dict(agent="grok",agentId=agent,model="M",day=day,input=1,output=0,usd=0)
+                    for agent in ("a","b")]
+        with patch.object(portal,"identities",return_value=({"a":"grok","b":"grok"},dict(company="lab"))), \
+             patch.object(meter,"paperclip",side_effect=receipts),patch.object(meter,"read",return_value={}):
+            report=portal.handle(self.db,"usage",dict(days=7))
+            self.assertEqual(report["names"],{"a":"Twins","b":"Twins"})
+            self.assertEqual(report["missing"],["Paperclip"])
+            self.assertEqual(report["paperclipMissingDays"],days[-1:])
+            self.assertEqual({r["agentId"] for r in report["rows"]},{"a","b"})
+            self.assertEqual(sum(r["input"] for r in report["rows"]),12)
+
+    def test_sparse_activity_and_pending_cross_window(self):
+        desktop.init(self.db)
+        c=dict(company="fake")
+        tasks=[portal.issue(dict(id=str(i),title="T",status="todo",
+                createdByAgentId="a" if i in (*range(10),999,1000) else None,
+                assigneeUserId="me" if i>=999 else None)) for i in range(1001)]
+        def work(c,**d):return tasks[d["offset"]:d["offset"]+d["limit"]]
+        with patch.object(portal,"work",side_effect=work),patch.object(desktop,"pc",return_value=[]):
+            first=portal.pending(c,{})
+            self.assertTrue(first["partial"])
+            self.assertEqual(first["cursor"],1000)
+            second=portal.pending(c,dict(cursor=first["cursor"]))
+            self.assertEqual([r["id"] for r in first["items"]+second["items"]],["999","1000"])
+            self.assertFalse(second["more"] or second["cursor"])
+            first=portal.activity(self.db,c,dict(size=10))
+            self.assertTrue(first["more"])
+            second=portal.activity(self.db,c,dict(size=10,page=2))
+            self.assertEqual(second["cursor"],1000)
+            third=portal.activity(self.db,c,dict(size=10,cursor=second["cursor"]))
+            self.assertEqual([r["id"] for r in second["items"]+third["items"]],["999","1000"])
+
+    def test_failed_agent_state_is_not_idle_or_confirmed_work(self):
+        studio.dbinit(self.db)
+        studio.save(self.db,dict(active=True,model=dict(id="M")))
+        self.db.executescript("CREATE TABLE external_members(agent,name); INSERT INTO external_members VALUES('b','Twin')")
+        agents=dict(b=dict(lifecycleState="ready",status="running"))
+        with patch.object(studio,"report",side_effect=TimeoutError()),patch.object(portal.cloud,"handle",side_effect=TimeoutError()):
+            people=portal.roster(self.db,dict(h="hermes",b="grok"),agents,[],False)
+            self.assertEqual([(p["status"],p["pending"]) for p in people],[("unknown",None),("unknown",None)])
+
+    def test_task_mismatched_native_company_and_detached_id(self):
+        uid="3a4dccf1-f2f7-4a64-b1cf-43cd43065ef1"
+        for item in (dict(companyId="wrong",id=uid),dict(companyId="fake",id="different")):
+            with patch.object(desktop,"pc",return_value=item) as native:
+                self.assertRaises(studio.Issue,portal.details,dict(company="fake"),dict(id=uid))
+                self.assertEqual(native.call_count,1)
+
+    def test_pending_sources_fail_independently_and_paginate(self):
+        self.db.executescript("CREATE TABLE owner(zone); INSERT INTO owner VALUES('UTC'); CREATE TABLE external_members(agent,name)")
+        studio.dbinit(self.db)
+        tasks=[portal.issue(dict(id=str(i),title="Task",status="todo",assigneeUserId="me")) for i in range(21)]
+        fail=set()
+        def native(c,path):
+            if "approvals" in path:
+                if "approvals" in fail:raise TimeoutError()
+                return [dict(id="A",status="pending",type="hire",createdAt="now")]
+            return []
+        def work(c,**d):
+            if d.get("status","").startswith("backlog"):
+                if "tasks" in fail:raise TimeoutError()
+                return tasks[d["offset"]:d["offset"]+d["limit"]]
+            return []
+        def home():
+            return portal.handle(self.db,"home",{})["metrics"]
+        with patch.object(portal,"identities",return_value=({},dict(company="fake"))), \
+             patch.object(portal,"work",side_effect=work),patch.object(desktop,"pc",side_effect=native):
+            for n in (21,20,4,0):
+                del tasks[n:]
+                self.assertEqual(home()["pendingCount"],n+1)
+                pages=[portal.handle(self.db,"pending",dict(size=10,page=i)) for i in range(1,n//10+2)]
+                self.assertEqual([r["id"] for p in pages for r in p["items"]],["A"]+[r["id"] for r in tasks])
+                self.assertFalse(pages[-1]["more"])
+            fail.add("approvals")
+            self.assertEqual(home()["pendingMissing"],["approvals"])
+            fail.clear()
+            fail.add("tasks")
+            self.assertEqual(home()["pendingMissing"],["tasks"])
+            self.assertEqual(home()["approvals"][0]["id"],"A")
+            fail.clear()
+            self.assertEqual(home()["pendingMissing"],[])
+
+    def test_approval_recovers_links_without_exposing_native_secrets(self):
+        self.db.executescript("CREATE TABLE owner(zone); INSERT INTO owner VALUES('UTC')")
+        uid="3a4dccf1-f2f7-4a64-b1cf-43cd43065ef1"
+        row=dict(id=uid,companyId="test",type="hire_agent",status="pending",updatedAt="now",
+                 payload=dict(agentId=uid,name="Join",role="analyst",adapterConfig=dict(secret="private")))
+        with patch.object(portal,"identities",return_value=({},dict(company="test"))), \
+             patch.object(desktop,"pc",side_effect=[row,TimeoutError(),row,[],dict(row,id="other")]):
+            data=portal.handle(self.db,"approval",dict(id=uid))
+            self.assertTrue(data["itemsMissing"])
+            self.assertEqual(data["updatedAt"],"now")
+            self.assertIn("Join",data["summary"])
+            self.assertIn(uid,data["summary"])
+            self.assertNotIn("private",str(data))
+            self.assertFalse(portal.handle(self.db,"approval",dict(id=uid))["itemsMissing"])
+            self.assertRaises(studio.Issue,portal.handle,self.db,"approval",dict(id=uid))
+
+    def test_newer_run_summary_and_later_followup(self):
+        uid="3a4dccf1-f2f7-4a64-b1cf-43cd43065ef1"
+        row=dict(id=uid,companyId="test",status="done",assigneeAgentId="a",createdAt="2026-01-01T00:00:00Z")
+        progress=dict(authorAgentId="a",body="Working",createdAt="2026-01-01T00:02:00Z")
+        question=dict(authorUserId="me",body="Again",createdAt="2026-01-01T00:01:00Z")
+        result=dict(agent="a",body="Answer",at="2026-01-01T00:03:00Z")
+        with patch.object(desktop,"pc",side_effect=[row,[progress,question]]), \
+             patch.object(portal.cloud,"run_reply",return_value=result) as native:
+            task=portal.details(dict(company="test"),dict(id=uid))
+            self.assertEqual(native.call_args.args[-1],question["createdAt"])
+            self.assertEqual([m["body"] for m in task["messages"]],["Answer","Working","Again"])
+
+    def test_search_preserves_partial_results_and_owner_scope(self):
+        studio.dbinit(self.db)
+        self.db.execute("CREATE TABLE external_members(agent,name)")
+        root="viking://user/owner/memories/experiences"
+        hit=dict(uri=root+"/owner.md",role="owner")
+        with patch.object(portal.desktop,"device",return_value=None),patch("cabinet.listing",return_value={"items":[]}), \
+             patch.object(knowledge,"shelves",return_value=dict(memory=root)),patch.object(viking,"Client"), \
+             patch.object(knowledge,"listing",side_effect=[dict(items=[],partial=True),dict(items=[hit])]) as listing:
+            result=portal.find(self.db,None,dict(q="owner"),{})
+            self.assertEqual(listing.call_args.args[2:3],("owner",))
+            self.assertEqual(result["knowledge"],[hit])
+            self.assertIn("OpenViking",result["missing"])
+
+    def test_old_result_does_not_inflate_joint_activity(self):
+        dates=meter.days("UTC",7,"2026-12-27")
+        old=portal.issue(dict(id="old",createdByAgentId="a",assigneeAgentId="b",status="done",
+                              completedAt="2026-10-01T00:00:00Z",updatedAt="2026-12-26T00:00:00Z"))
+        summary=portal.project([old],dates,"UTC")
+        self.assertEqual(summary["results"],[old])
+        self.assertEqual(summary["joint"],0)
 
     def test_conflicting_fee_periods(self):
         a=dict(fee=45,members=["codex","dot"],label="A",start="2026-11-01",end="2026-12-02")

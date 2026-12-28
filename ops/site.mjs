@@ -10,15 +10,24 @@ if (process.env.COGNIVA_SITE === '1') {
     catch (err) { if (err.code==='ENOENT') return ''; throw err }
   }
   const domain=readDomain()
-  if (domain) {
-    // Older installations stored just a domain. Keep the published TLS port.
-    const base = process.env.PAPERCLIP_PUBLIC_URL
-    const port = base ? new URL(base).port : ''
-    const origin = /^[a-z0-9.-]+$/.test(domain) ? 'https://'+domain+(port ? ':'+port : '') : domain
-    if (/^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(origin)) {
-      process.env.PAPERCLIP_PUBLIC_URL = new URL(origin).origin
-    }
+  // Match public_site.origin: deployment ports override stored ports, including
+  // explicit default ports. A bare domain always means HTTPS.
+  const base = new URL(process.env.PAPERCLIP_PUBLIC_URL)
+  const valid = name => name.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(name)
+  let selected = base
+  if (valid(domain)) {
+    selected = new URL('https://'+domain)
+    if (base.protocol==='https:') selected.port=base.port
+  } else if (/^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(domain) && URL.canParse(domain)) {
+    const saved = new URL(domain)
+    if (saved.origin===domain && saved.port!=='0' && (saved.hostname===base.hostname || valid(saved.hostname))) selected=saved
   }
+  const port = process.env[selected.protocol==='https:'?'COGNIVA_HTTPS_PORT':'COGNIVA_HTTP_PORT']
+  if (port) {
+    if (!/^\d+$/.test(port) || +port<1 || +port>65535) throw Error('Invalid site port')
+    selected.port=port
+  }
+  process.env.PAPERCLIP_PUBLIC_URL=selected.origin
   watchFile(file,{interval:1500,persistent:false},()=>{
     if (readDomain()!==domain) process.kill(process.pid,'SIGTERM')
   })

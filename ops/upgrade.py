@@ -1,9 +1,26 @@
 """Apply a versioned source delta only. No database, credentials or volume operations."""
 from pathlib import Path
-import hashlib,json,os,shutil,sys
+import hashlib,json,os,shutil,sys,tempfile
 
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+def staged_copy(source,target,expected):
+    # A killed process can leave a partial staging file. Never reuse a name
+    # or treat a staging file as a committed backup.
+    target.parent.mkdir(parents=True,exist_ok=True)
+    staged=tempfile.NamedTemporaryFile(dir=target.parent,prefix=".cogniva-",delete=False)
+    tmp=Path(staged.name)
+    try:
+        with staged,source.open("rb") as data:
+            shutil.copyfileobj(data,staged)
+            staged.flush()
+            os.fsync(staged.fileno())
+        if digest(tmp)!=expected:raise SystemExit("Copy verification failed: "+str(target))
+        shutil.copystat(source,tmp)
+        tmp.replace(target)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 def apply(source,root):
     source=source.absolute()
@@ -11,7 +28,10 @@ def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
     release=(root/".release").read_text("ascii").splitlines()
     version=release[0].split()[0]
-    if version=="v0.3.0-preview.12":
+    if version=="v0.3.0-preview.13":
+        if release[1:]!=["2228a1cad851b9167619be818e6339a597e6d4dd7e4c8ccddef343edf555262b"]:
+            raise SystemExit("Unsupported build")
+    elif version=="v0.3.0-preview.12":
         if release[1:]!=["6a37d70dca0cb1a1f8d7b524895be9438086cd80dc76f070caf8aa89b3a434d5"]:
             raise SystemExit("Unsupported build")
     elif version=="v0.3.0-preview.11":
@@ -25,6 +45,15 @@ def apply(source,root):
             raise SystemExit("Unsupported build")
     elif version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6","v0.3.0-preview.7"):
         raise SystemExit("Unsupported release")
+    # The first preview.7 delta adds the very icon that distinguishes r2.
+    # Bind the original build to this package before replacing any file.
+    receipt=root/".local"/"upgrade-source.json"
+    if receipt.resolve()!=receipt:raise SystemExit("Unexpected upgrade record path")
+    previous=json.loads(receipt.read_text("utf8")) if receipt.exists() else {}
+    before=digest(root/".release")
+    resume=previous.get("before")==before
+    if previous and not resume and previous.get("after")!=before:
+        raise SystemExit("Unexpected upgrade source")
     # R3 introduced a package checksum on the second line.
     if version=="v0.3.0-preview.7":
         if len(release)>1:
@@ -40,12 +69,20 @@ def apply(source,root):
             if release[1] not in revisions:
                 raise SystemExit("Unsupported build")
             version+=revisions[release[1]]
+        elif resume:
+            if previous.get("version") not in (version,version+"-r2"):raise SystemExit("Unexpected original build")
+            version=previous["version"]
         elif (root/"web/cogniva.svg").is_file():
             version+="-r2"
     if version not in updates:raise SystemExit("No verified upgrade path from "+version)
+    record=dict(version=version,before=before,after=digest(source/".release"),manifest=digest(source/"ops/previous.json"))
+    if resume and previous!=record:raise SystemExit("Resume with the original upgrade package")
     updates=updates[version]
     backup=root/".local"/(version.split("-",1)[1]+"-original")
     if ".release" in updates or ".https-pending" in updates:raise SystemExit("Invalid release manifest")
+    if backup.resolve()!=backup:
+        raise SystemExit("Unexpected backup directory")
+    plan=[]
     for name,expected in [*updates.items(),(".release",digest(root/".release"))]:
         dest=root/name
         package=source/name
@@ -54,27 +91,44 @@ def apply(source,root):
             or dest.resolve()!=dest or not dest.is_relative_to(root)
             or package.resolve()!=package or not package.is_relative_to(source) or not package.is_file()
             or saved.resolve()!=saved or not saved.is_relative_to(backup)
-            or any(x.exists() and not x.is_dir() for x in dest.parents if x.is_relative_to(root))
-            or dest.with_name(dest.name+".cogniva-next").exists()):
+            or any(x.exists() and not x.is_dir() for x in dest.parents if x.is_relative_to(root))):
             raise SystemExit("Unexpected path: "+name)
-        if dest.exists() and digest(dest) not in (expected,digest(package)):
+        new=digest(package)
+        actual=digest(dest) if dest.is_file() else None
+        if dest.exists() and (not actual or actual not in (expected,new)):
             raise SystemExit("Local changes, nothing replaced: "+name)
-        if not dest.exists() and expected:
+        if not actual and expected:
             raise SystemExit("Missing original file: "+name)
-    if backup.resolve()!=backup:
-        raise SystemExit("Unexpected backup directory")
+        if saved.exists() and (not saved.is_file() or digest(saved)!=(expected or new)):
+            raise SystemExit("Invalid backup, restore the original: "+name)
+        if expected and actual!=expected and not saved.is_file():
+            raise SystemExit("Missing original backup: "+name)
+        # Legacy interrupted writes may be consumed only with a verified
+        # original and exact package bytes. Leave unknown files untouched.
+        legacy=dest.with_name(dest.name+".cogniva-next")
+        if legacy.is_symlink() or (legacy.exists() and (not legacy.is_file()
+                or digest(legacy)!=new or not backup.is_dir() or (expected and not saved.exists()))):
+            raise SystemExit("Unexpected path: "+name)
+        plan.append((dest,package,saved,legacy,expected,new))
     backup.mkdir(parents=True,exist_ok=True,mode=0o700)
-    for name in [*updates,".release"]:
-        dest=root/name
-        saved=backup/name
-        if dest.exists() and not saved.exists():
-            saved.parent.mkdir(parents=True,exist_ok=True)
-            shutil.copy2(dest,saved)
-        dest.parent.mkdir(parents=True,exist_ok=True)
-        tmp=dest.with_name(dest.name+".cogniva-next")
-        with tmp.open("xb") as out:
-            out.write((source/name).read_bytes())
-        tmp.replace(dest)
+    if not resume:
+        stream=tempfile.NamedTemporaryFile("w",dir=receipt.parent,encoding="utf8",delete=False)
+        tmp=Path(stream.name)
+        try:
+            with stream:
+                json.dump(record,stream)
+                stream.flush()
+                os.fsync(stream.fileno())
+            tmp.replace(receipt)
+        finally:
+            tmp.unlink(missing_ok=True)
+    for dest,package,saved,legacy,expected,new in plan:
+        if expected and not saved.exists():
+            staged_copy(dest,saved,expected)
+        if legacy.exists():
+            legacy.replace(dest)
+        elif not dest.exists() or digest(dest)!=new:
+            staged_copy(package,dest,new)
     print("Saved originals in",backup)
 
 if __name__=="__main__":

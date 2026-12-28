@@ -2,6 +2,7 @@
 import datetime as dt
 from concurrent.futures import ThreadPoolExecutor
 import json, re, secrets, time, uuid
+from http.client import HTTPException
 from urllib.error import HTTPError
 from urllib.parse import urlencode
 import archive, cloud, desktop, knowledge, meter, studio, viking
@@ -9,6 +10,7 @@ from locker import read, vault
 from studio import ensure
 
 CARDS=("health","trend","team","usage","results","attention")
+UNAVAILABLE=(OSError,HTTPException,KeyError,TypeError,ValueError,AttributeError,RuntimeError)
 ACTIVE={"backlog","todo","in_progress","in_review","blocked"}
 PERSONAS=(*viking.PROFILES,*viking.AGENTS,"archive","owner")
 # Bound independent native reads across all browser tabs. Never pass SQLite
@@ -72,11 +74,11 @@ def work(c,**params):
     if isinstance(items,dict):items=items["issues"]
     return [issue(i) for i in items]
 
-def pages(c,**params):
+def pages(c,*,start=0,**params):
     # Use Paperclip's server-side filters. Bound the initial dashboard work;
     # older matching results remain available through the paged task view.
     rows=[]
-    for offset in range(0,1000,100):
+    for offset in range(start,start+1000,100):
         part=work(c,limit=100,offset=offset,**params)
         rows.extend(part)
         if len(part)<100:return rows,False
@@ -84,8 +86,16 @@ def pages(c,**params):
 
 def project(rows,dates,zone):
     indexed={r["id"]:r for r in rows}
+    daily={day:0 for day in dates}
+    recent=[]
     roots={}
     for row in indexed.values():
+        if row["status"]=="done":
+            recent.append(row)
+            ts=decode(row["finished"] or row["at"])
+            if not ts or (day:=meter.date_of(ts,zone)) not in daily:continue
+            daily[day]+=1
+        elif row["status"] not in ACTIVE:continue
         current=row
         visited=set()
         while current.get("parent") in indexed and current["id"] not in visited:
@@ -94,50 +104,108 @@ def project(rows,dates,zone):
         root=current.get("parent") or current["id"]
         for actor in (row["src"],row["agent"]):
             if actor:roots.setdefault(root,set()).add(actor)
-    daily={day:0 for day in dates}
-    recent=[]
-    for row in indexed.values():
-        if row["status"]!="done":continue
-        ts=decode(row["finished"] or row["at"])
-        if ts:
-            day=meter.date_of(ts,zone)
-            if day in daily:daily[day]+=1
-        recent.append(row)
     current=[r for r in indexed.values() if r["status"] in ACTIVE]
-    pending=[r for r in current if r["owner"]]
+    pending=owner_tasks(current)
     return dict(trend=list(daily.values()),results=sorted(recent,key=lambda r:r["at"] or "",reverse=True)[:20],
                 running=len([r for r in current if r["status"]=="in_progress"]),
-                open=len(current),joint=sum(len(v)>1 for v in roots.values()),attention=pending[:20])
+                open=len(current),joint=sum(len(v)>1 for v in roots.values()),attention=pending)
+
+def owner_tasks(rows):
+    return list({r["id"]:r for r in rows if r["owner"] and r["status"] in ACTIVE}.values())
+
+def approvals(c):
+    rows=desktop.pc(c,"companies/"+c["company"]+"/approvals?status=pending")
+    return [dict(id=a["id"],type=a["type"],at=a["createdAt"]) for a in rows
+            if a["status"]=="pending" and a.get("companyId",c["company"])==c["company"]]
+
+def pending_sources(c,start=0):
+    # Each source can succeed independently. Later windows contain only tasks.
+    if not c:return [],[],["tasks","approvals"],False
+    tasks=meter.BOARD.submit(pages,c,start=start,status=",".join(sorted(ACTIVE)))
+    reviews=meter.BOARD.submit(approvals,c) if not start else None
+    missing=[]
+    try:rows,limited=tasks.result()
+    except UNAVAILABLE:
+        rows,limited=[],False
+        missing.append("tasks")
+    try:requests=reviews.result() if reviews else []
+    except UNAVAILABLE:
+        requests=[]
+        missing.append("approvals")
+    return rows,requests,missing,limited
+
+def pending(c,d):
+    size,offset=knowledge.page_args(d)
+    start=int(d.get("cursor") or 0)
+    ensure(0<=start<=10000000 and start%1000==0,"api.invalid")
+    rows,reviews,missing,limited=pending_sources(c,start)
+    items=[dict(a,kind="approval") for a in reviews]+[dict(r,kind="task") for r in owner_tasks(rows)]
+    more=len(items)>offset+size
+    return dict(items=items[offset:offset+size],more=more,total=len(items),missing=missing,
+                partial=limited or bool(missing),cursor=start+1000 if limited and not more else None)
+
+def approval(c,uid):
+    ensure(c,"api.paperclip_read")
+    ident=str(uuid.UUID(uid))
+    endpoint="approvals/"+ident
+    row=desktop.pc(c,endpoint)
+    ensure(row["companyId"]==c["company"] and row["id"]==ident,"api.invalid")
+    try:
+        linked=desktop.pc(c,endpoint+"/issues")
+        tasks=[issue(i) for i in linked if i["companyId"]==c["company"]]
+        missing=len(tasks)!=len(linked)
+    except UNAVAILABLE:tasks,missing=[],True
+    # Never forward adapter configuration, credentials or the raw payload.
+    payload=row.get("payload")
+    parts=[]
+    if isinstance(payload,dict):
+        for key in ("name","title","agentId","role","adapterType","capabilities","description","reason","strategy","summary"):
+            value=payload.get(key)
+            if key=="agentId" and (not isinstance(value,str) or not re.fullmatch("[0-9a-fA-F-]{36}",value)):continue
+            if isinstance(value,str) and value.strip() and not archive.SENSITIVE.search(value):
+                parts.append(value.strip())
+    return dict(id=ident,kind=row["type"],status=row["status"],time=row.get("createdAt"),
+                agent=row.get("requestedByAgentId"),updatedAt=row.get("updatedAt"),
+                summary="\n".join(dict.fromkeys(parts)),items=tasks,itemsMissing=missing)
+
+def desktop_phase(db,listing):
+    device=desktop.device(db)
+    if device and desktop.moved(device):return "reconnect"
+    return listing[0]["status"] if listing else "new"
 
 def roster(db,ids,agents,rows,issues_ok):
     cfg=studio.config(db)
     people={}
     for a,k in ids.items():
         if k=="hermes" and cfg.get("active"):
-            online=studio.report(cfg).get("online")
-            people[a]=dict(id=a,role=k,name=cfg.get("profile",{}).get("name") or "Hermes",
-                status="idle" if online else "offline",description=(cfg.get("model") or {}).get("id") or "")
+            try:live=studio.report(cfg)
+            except UNAVAILABLE:live={}
+            status=("idle" if live["online"] else "offline") if "online" in live else "unknown"
+            people[a]=dict(id=a,role=k,name=(cfg.get("profile") or {}).get("name") or "Hermes",
+                status=status,phase="degraded" if live.get("degraded") else status,
+                description=(cfg.get("model") or {}).get("id") or "")
         elif k=="codex":
             listing=desktop.listing(db)
-            if listing:people[a]=dict(id=a,role=k,name="Codex",status=listing[0]["status"],description=listing[0]["task"])
+            if listing:people[a]=dict(id=a,role=k,name="Codex",status=listing[0]["status"],phase=desktop_phase(db,listing),description=listing[0]["task"])
         elif k in ("grok","dot"):
             row=db.execute("SELECT name FROM external_members WHERE agent=?",(a,)).fetchone()
             try:
                 bind=cloud.handle(db,"state",dict(provider=k,bot=a))
+                if bind.get("agent") and bind["agent"]!=a:raise ValueError()
                 status=bind.get("phase")
-                if status not in ("ready","expired","recovery") and agents.get(a,{}).get("lifecycleState")!="ready":
+                if status not in ("ready","expired","recovery","reconnect") and agents.get(a,{}).get("lifecycleState")!="ready":
                     continue
                 if status!="ready" and not bind.get("binding"):continue
                 current=("busy" if bind.get("busy") else "idle") if status=="ready" else "offline"
-            except (cloud.Problem,OSError,ValueError,KeyError):
+            except (*UNAVAILABLE,cloud.Problem):
                 if agents.get(a,{}).get("lifecycleState")!="ready":continue
-                current="unknown"
-            people[a]=dict(id=a,name=row[0],role=k,status=current,description="")
+                current=status="unknown"
+            people[a]=dict(id=a,name=row[0],role=k,status=current,phase=status,description="")
     for ident,person in people.items():
         agent=agents.get(ident,{})
         tasks=[r for r in rows if r["agent"]==ident and r["status"] in ACTIVE]
         active=next((r for r in tasks if r["status"]=="in_progress"),None)
-        if person["status"]!="offline":
+        if person["status"] not in ("offline","unknown"):
             if agent.get("status") in ("paused","error","terminated"):person["status"]="paused" if agent["status"]=="paused" else "offline"
             elif active or agent.get("status")=="running":person["status"]="busy"
             elif tasks and person["status"]=="idle":person["status"]="waiting"
@@ -148,43 +216,48 @@ def roster(db,ids,agents,rows,issues_ok):
 def overview(db,zone,ids,c):
     presentation=prefs(db)
     dates=meter.days(zone,7)
-    errors=[]
-    rows={}
+    today,reviews,missing,limited=pending_sources(c)
+    errors=["Paperclip"] if missing else []
+    partial=limited
+    rows={r["id"]:r for r in today}
     agents={}
     totals={}
-    approvals=[]
-    partial=False
-    try:
-        if not c:raise ValueError()
-        prefix="companies/"+c["company"]+"/"
+    if c:
         submit=meter.BOARD.submit
-        members=submit(desktop.pc,c,prefix+"agents")
-        active=submit(pages,c,status=",".join(sorted(ACTIVE)))
-        agents={a["id"]:a for a in members.result()}
+        members=submit(desktop.pc,c,"companies/"+c["company"]+"/agents")
         completed=submit(pages,c,status="done",updatedSince=utc(meter.bounds(dates[0],zone)[0]))
-        today,partial=active.result()
         latest=submit(work,c,limit=24)
-        recent,limited=completed.result()
-        pending=submit(desktop.pc,c,prefix+"approvals?status=pending")
-        updates=latest.result()
-        # The results card needs earlier completions only when fewer than
-        # twenty fit this week. Do not count all history as current activity.
-        older=submit(work,c,status="done",limit=20).result() if len(recent)<20 else []
-        partial=partial or limited
-        rows={v["id"]:v for v in today+recent+older}
-        totals=project(rows.values(),dates,zone)
-        rows.update({v["id"]:v for v in updates})
-        approvals=pending.result()
-        totals["approvals"]=[dict(id=a["id"],type=a["type"],at=a["createdAt"]) for a in approvals if a.get("status")=="pending"]
-    except (OSError,KeyError,TypeError,ValueError):errors.append("Paperclip")
+        try:agents={a["id"]:a for a in members.result()}
+        except UNAVAILABLE:errors.append("Paperclip")
+        try:
+            recent,truncated=completed.result()
+            partial|=truncated
+            rows.update({r["id"]:r for r in recent})
+            totals=project(rows.values(),dates,zone)
+            if len(recent)<20:
+                # Older results fill the card only. They do not affect work
+                # in progress or this week's collaboration count.
+                older=work(c,status="done",limit=20)
+                results={r["id"]:r for r in older+totals["results"]}
+                totals["results"]=sorted(results.values(),key=lambda r:r["at"] or "",reverse=True)[:20]
+        except UNAVAILABLE:errors.append("Paperclip")
+        try:rows.update({r["id"]:r for r in latest.result()})
+        except UNAVAILABLE:errors.append("Paperclip")
+    if "tasks" in missing:
+        # The chart needs both activity and completion counts.
+        for key in ("trend","joint","running","open"):totals.pop(key,None)
+    attention=owner_tasks(today)
+    totals.update(attention=attention,approvals=reviews,pendingMissing=missing,
+                  pendingPartial=limited,pendingCount=len(attention)+len(reviews))
     names=labels(db,ids)
-    for r in rows.values():
+    for r in [*rows.values(),*attention,*totals.get("results",[])]:
         r["creator"]=names.get(r["src"]) or agents.get(r["src"],{}).get("name")
         r["assignee"]=names.get(r["agent"]) or agents.get(r["agent"],{}).get("name")
-    people=roster(db,ids,agents,list(rows.values()),bool(totals))
+    people=roster(db,ids,agents,list(rows.values()),not limited and "tasks" not in missing)
     rank={key:i for i,key in enumerate(presentation["seats"])}
     people.sort(key=lambda p:rank.get(p["id"],len(rank)))
-    return dict(people=people,days=dates,layout=presentation,metrics=totals,missing=errors,partial=partial,
+    return dict(people=people,days=dates,layout=presentation,metrics=totals,missing=sorted(set(errors)),partial=partial,
+                activityLimited=partial or len(rows)>50,
                 activity=sorted(rows.values(),key=lambda r:r["at"] or "",reverse=True)[:50])
 
 def labels(db,ids):
@@ -239,20 +312,31 @@ def activity(db,c,d):
 
 def details(c,d,*,relations=False):
     ensure(c,"api.paperclip_read")
-    path="issues/"+str(uuid.UUID(d["id"]))
+    uid=str(uuid.UUID(d["id"]))
+    path="issues/"+uid
     item=desktop.pc(c,path)
-    ensure(item["companyId"]==c["company"],"api.invalid")
+    ensure(item["companyId"]==c["company"] and item["id"]==uid,"api.invalid")
     replies=desktop.pc(c,path+"/comments?order=desc&limit=50")
-    messages=[dict(body=m["body"],at=m.get("createdAt"),agent=m.get("authorAgentId"))
-              for m in replies if not m.get("deletedAt") and m.get("body")]
-    if not any(m["agent"]==item.get("assigneeAgentId") for m in messages):
-        after=max((m["at"] for m in messages if m["at"]),default=None)
-        try:result=cloud.run_reply(lambda p:desktop.pc(c,p),item,after)
-        except HTTPError as exc:
-            if exc.code not in (403,404):raise
-            result=None
-        if result:messages.insert(0,result)
-    task=dict(**issue(item),body=item.get("description") or "",messages=messages)
+    messages=[]
+    after=item.get("createdAt")
+    assignee=item.get("assigneeAgentId")
+    for m in replies:
+        if m.get("deletedAt") or not m.get("body"):continue
+        author=m.get("authorAgentId")
+        at=m.get("createdAt")
+        if (m.get("authorUserId") or author and author==item.get("createdByAgentId") and author!=assignee):
+            if decode(at)>decode(after):after=at
+        messages.append(dict(body=m["body"],at=at,agent=author))
+    # A progress comment does not rule out a later native final summary.
+    latest=next((m for m in messages if m["agent"]==assignee),None)
+    try:result=cloud.run_reply(lambda p:desktop.pc(c,p),item,after)
+    except HTTPError as exc:
+        if exc.code not in (403,404):raise
+        result=None
+    if result and (not latest or decode(result.get("at"))>decode(latest["at"])):
+        if latest and latest["body"]==result["body"]:messages.remove(latest)
+        messages.insert(0,result)
+    task=dict(**issue(item),body=item.get("description") or "",messages=messages,latestRequest=after)
     if not relations:return task
     parent=next((issue(p) for p in (item.get("ancestors") or []) if p.get("id")==item.get("parentId")),None)
     try:
@@ -277,7 +361,7 @@ def find(db,c,d,ids=None):
         try:
             cloud_ids={p["id"] for p in desktop.pc(c,"companies/"+c["company"]+"/agents")
                        if p.get("lifecycleState")=="ready"}
-        except OSError:pass
+        except UNAVAILABLE:result["missing"].append("Paperclip")
     for a,(k,name) in matches.items():
         if k in ("dot","grok") and a not in cloud_ids:continue
         if k=="hermes" and not studio.config(db).get("active"):continue
@@ -298,11 +382,25 @@ def find(db,c,d,ids=None):
     try:
         if c:result["tasks"]=work(c,limit=8,q=query)
         else:result["missing"].append("Paperclip")
-    except OSError:result["missing"].append("Paperclip")
+    except UNAVAILABLE:result["missing"].append("Paperclip")
     try:
         knowledge.bookmarks(db)
-        result["knowledge"]=knowledge.listing(db,viking.Client(),"owner",dict(query=query,size="10"))["items"]
-    except (OSError,ValueError,KeyError):result["missing"].append("OpenViking")
+        client=viking.Client("owner")
+        # Only the signed-in owner's search uses the private experience shelf.
+        # Older deployments may not expose that shelf yet.
+        shelves=knowledge.shelves("owner")
+        for shelf in (("all","memory") if "memory" in shelves else ("all",)):
+            try:
+                if shelf=="memory" and studio.config(db).get("documentSearch")=="literal":
+                    opts=dict(target_uri=shelves[shelf],query=query,limit=10,tags=[])
+                    hits=knowledge.literal_documents(client,opts,0)
+                    page=dict(items=[knowledge.record(r,"owner") for r in hits])
+                else:page=knowledge.listing(db,client,"owner",dict(shelf=shelf,query=query,size="10"))
+                result["knowledge"].extend(page["items"])
+                if page.get("partial"):result["missing"].append("OpenViking")
+            except (studio.Issue,*UNAVAILABLE):result["missing"].append("OpenViking")
+    except UNAVAILABLE:result["missing"].append("OpenViking")
+    result["missing"]=sorted(set(result["missing"]))
     import cabinet
     cabinet.index(db)
     result["credentials"]=cabinet.listing(db,dict(query=query,size="10"))["items"]
@@ -317,7 +415,7 @@ def observe(role,args):
     attitude="correction" if role=="owner" else args.get("view","observation")
     ensure((role in viking.AGENTS and attitude in ("observation","different")) or
            (role=="owner" and attitude=="correction"),"api.invalid")
-    ensure(0<len(topic)<=90 and "\n" not in topic and "\r" not in topic and 0<len(text)<=2000 and
+    ensure(0<len(topic)<=100 and "\n" not in topic and "\r" not in topic and 0<len(text)<=2000 and
            len(evidence)<=800 and (evidence or role=="owner") and not archive.SENSITIVE.search(
                "\n".join([topic,text,evidence])),"api.invalid")
     seed=str(time.time_ns())+"-"+secrets.token_hex(5)
@@ -427,15 +525,9 @@ def handle(db,action,d):
     if action=="usage":
         count=int(d.get("days","7"))
         ensure(count in (1,7,30),"api.invalid")
-        return meter.report(db,zone,count,ids,c)
-    if action=="approval":
-        ensure(c,"api.paperclip_read")
-        endpoint="approvals/"+str(uuid.UUID(d["id"]))
-        row=desktop.pc(c,endpoint)
-        ensure(row["companyId"]==c["company"],"api.invalid")
-        tasks=desktop.pc(c,endpoint+"/issues")
-        return dict(kind=row["type"],status=row["status"],time=row.get("createdAt"),
-                    agent=row.get("requestedByAgentId"),items=[issue(i) for i in tasks if i.get("companyId")==c["company"]])
+        return dict(meter.report(db,zone,count,ids,c),names=labels(db,ids) if ids else {})
+    if action=="pending":return pending(c,d)
+    if action=="approval":return approval(c,d["id"])
     if action=="tasks":
         ensure(c,"api.paperclip_read")
         size,offset=knowledge.page_args(d)

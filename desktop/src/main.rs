@@ -1,4 +1,5 @@
 //! Local connector. No inbound listener. Discover this machine's projects with the native thread index.
+mod reconnect;
 mod sidebar;
 #[cfg(test)]
 mod tests;
@@ -69,6 +70,26 @@ fn load(file: &Path) -> Result<V> {
 fn field<'a>(v: &'a V, k: &str) -> Result<&'a str> {
     v[k].as_str().context("响应格式无效")
 }
+// Keep the full encrypted receipt on disk until the server confirms it.
+// The HTTP budget applies to serialized UTF-8, not character counts.
+fn fit_poll(body: &mut V) -> Result<()> {
+    const LIMIT: usize = 4_000_000;
+    if serde_json::to_vec(body)?.len() <= LIMIT {
+        return Ok(());
+    }
+    for name in ["threads", "groups", "models"] {
+        body[name] = V::Null
+    }
+    body["catalogStale"] = json!(true);
+    if serde_json::to_vec(body)?.len() > LIMIT && body["result"].is_object() {
+        let r = &body["result"];
+        body["result"] = json!({"id":r["id"],"turn":r["turn"],"thread":r["thread"],"root":r["root"],
+            "state":"failed","oversize":true,"text":"回复过大，已留在本机。请核对原会话，勿重复发送。"});
+    }
+    ensure!(serde_json::to_vec(body)?.len() <= LIMIT, "心跳内容过大");
+    Ok(())
+}
+
 fn post(url: &str, key: &str, data: &V) -> Result<V> {
     post_to(url, key, data, "poll")
 }
@@ -413,8 +434,17 @@ impl Codex {
         );
         let qid = field(q, "id")?;
         let started = Instant::now();
-        let mut attempt = false;
+        let mut delete_attempted = false;
+        let mut interrupt_attempted = false;
+        let mut stop_requested = None;
         loop {
+            if stop.load(Ordering::Relaxed) {
+                ensure!(
+                    stop_requested.get_or_insert_with(Instant::now).elapsed()
+                        < Duration::from_secs(90),
+                    "未确认停止，请到桌面核对原会话。"
+                );
+            }
             thread::sleep(Duration::from_millis(1250));
             let r = self.call(
                 "thread/turns/list",
@@ -431,6 +461,13 @@ impl Codex {
                 })
             });
             if let Some(t) = found {
+                let observed = field(t, "id")?;
+                ensure!(
+                    !observed.is_empty()
+                        && (progress["turn"].is_null() || progress["turn"] == observed),
+                    "原会话轮次已改变，请到桌面核对。"
+                );
+                progress["thread"] = json!(tid);
                 progress["turn"] = t["id"].clone();
                 match t["status"].as_str() {
                     Some("completed") if !t["completedAt"].is_null() => {
@@ -438,19 +475,19 @@ impl Codex {
                     }
                     Some("failed") => bail!("原会话执行失败，请查看本机 Codex。"),
                     // A second reader may report an unfinished live turn as interrupted.
-                    Some("interrupted") if attempt && !t["completedAt"].is_null() => {
+                    Some("interrupted") if !t["completedAt"].is_null() => {
                         progress["state"] = json!("stopped");
                         return Ok("已停止".into());
                     }
                     _ => {}
                 }
-                if stop.load(Ordering::Relaxed) && !attempt {
-                    attempt = true;
+                if stop.load(Ordering::Relaxed) && !interrupt_attempted {
+                    interrupt_attempted = true;
                     self.call("turn/interrupt", json!({"threadId":tid,"turnId":t["id"]}))
                         .context("该轮由桌面运行，请在桌面停止。")?;
                 }
-            } else if stop.load(Ordering::Relaxed) && !attempt {
-                attempt = true;
+            } else if stop.load(Ordering::Relaxed) && !delete_attempted {
+                delete_attempted = true;
                 if self
                     .call(
                         "thread/queue/delete",
@@ -539,7 +576,7 @@ impl Codex {
         let mut method = "thread/start";
         if !tid.is_empty() {
             let read = job["kind"] != "send";
-            if scoped {
+            {
                 // Check the active index before requesting any thread by ID.
                 let mut query = index_query(&[root.to_owned()], &V::Null);
                 query["includedThreadIds"] = json!([tid]);
@@ -558,7 +595,7 @@ impl Codex {
                     && if scoped {
                         listed(t) && matches_root(&t["cwd"], root)
                     } else {
-                        same(&t["cwd"], root)
+                        listed(t) && same(&t["cwd"], root)
                     },
                 "会话不属于已选项目"
             );
@@ -706,13 +743,23 @@ impl Codex {
         progress["turn"] = json!(turn);
         *live.lock().unwrap() = json!({"job":job["id"],"thread":id,"root":root,"turn":turn});
         let submitted = Instant::now();
-        let mut interrupted = false;
+        let mut interrupt: Option<(u64, Instant)> = None;
         let mut last = None;
         let mut steering: Option<(u64, V)> = None;
         let mut counted = None;
         progress["actualModel"] = opened["model"].clone();
         loop {
-            if steering.is_none() {
+            ensure!(
+                submitted.elapsed() < Duration::from_secs(3500),
+                "尚未确认完成，请到原会话核对，勿重发。"
+            );
+            if let Some((_, at)) = interrupt {
+                ensure!(
+                    at.elapsed() < Duration::from_secs(90),
+                    "未确认停止，请到本机核对原会话。"
+                );
+            }
+            if steering.is_none() && !stop.load(Ordering::Relaxed) {
                 let msg = live.lock().unwrap()["pending"].take();
                 if let Some(text) = msg["prompt"].as_str() {
                     self.seq += 1;
@@ -721,14 +768,18 @@ impl Codex {
                 }
             }
             if stop.load(Ordering::Relaxed)
-                && !interrupted
+                && interrupt.is_none()
                 && submitted.elapsed() >= Duration::from_millis(450)
             {
-                interrupted = true;
                 self.seq += 1;
+                interrupt = Some((self.seq, Instant::now()));
                 self.send(json!({"id":self.seq,"method":"turn/interrupt","params":{"threadId":id,"turnId":turn}}))?;
             }
             let e = self.recv(Duration::from_millis(300))?;
+            if interrupt.is_some_and(|(seq, _)| e["id"] == seq) {
+                ensure!(e["error"].is_null(), "未能停止，请到本机核对原会话。");
+                continue;
+            }
             if let Some((seq, ref key)) = steering {
                 if e["id"] == seq {
                     let ack =
@@ -756,10 +807,7 @@ impl Codex {
                     }
                 }
             }
-            if e["method"] == "item/completed"
-                && p["turnId"] == turn
-                && p["item"]["type"] == "agentMessage"
-            {
+            if e["method"] == "item/completed" && p["turnId"] == turn && final_message(&p["item"]) {
                 last = p["item"]["text"].as_str().map(String::from)
             }
             if e["method"] == "turn/completed" && p["turn"]["id"] == turn {
@@ -812,12 +860,19 @@ fn same(value: &V, root: &str) -> bool {
                 .is_ok_and(|d| Path::new(root).canonicalize().is_ok_and(|r| r == d))
     })
 }
+fn final_message(item: &V) -> bool {
+    item["type"] == "agentMessage"
+        && item["phase"] != "commentary"
+        && item["text"]
+            .as_str()
+            .is_some_and(|text| !text.trim().is_empty())
+}
 fn answer(t: &V) -> Option<String> {
     t["items"]
         .as_array()?
         .iter()
         .rev()
-        .find(|x| x["type"] == "agentMessage" && x["phase"] != "commentary")?["text"]
+        .find(|x| final_message(x))?["text"]
         .as_str()
         .map(String::from)
 }
@@ -898,8 +953,8 @@ fn index_query(roots: &[String], cursor: &V) -> V {
         } else {
             json!(roots)
         };
-        query["currentAccountOnly"] = json!(true);
     }
+    query["currentAccountOnly"] = json!(true);
     query
 }
 fn registration(roots: &[String], readonly: bool) -> V {
@@ -910,7 +965,8 @@ fn registration(roots: &[String], readonly: bool) -> V {
 fn accepted_job(pending: &mut Option<V>, reply: &V) -> Result<Option<V>> {
     if let Some(job) = pending.as_ref() {
         // The server may settle a withdrawn model assignment before acceptance.
-        if reply["ack"] == job["id"] || reply["syncing"] == job["id"] {
+        if reply["ack"] == job["id"] || reply["held"] == job["id"] || reply["syncing"] == job["id"]
+        {
             *pending = None;
             return Ok(None);
         }
@@ -927,6 +983,46 @@ fn accepted_job(pending: &mut Option<V>, reply: &V) -> Result<Option<V>> {
     }
     Ok(None)
 }
+// The index has its own App Server. Never wait on model/project/thread RPCs
+// in the device heartbeat loop, and publish only complete snapshots.
+fn index_worker(
+    home: String,
+    roots: Vec<String>,
+    initial: Codex,
+) -> (mpsc::Sender<()>, mpsc::Receiver<Result<V>>) {
+    let (request, requests) = mpsc::channel();
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut client = Some(initial);
+        for () in requests {
+            let result = (|| -> Result<V> {
+                if client.is_none() {
+                    client = Some(Codex::new(&home)?)
+                }
+                let c = client.as_mut().unwrap();
+                let models = c.models()?;
+                let mut groups = if roots == ["*"] {
+                    c.projects()?
+                } else {
+                    Vec::new()
+                };
+                let mut items = c.catalog(&roots, &groups)?;
+                if roots == ["*"] {
+                    sidebar::Layout::read().apply(&mut groups, &mut items);
+                }
+                Ok(json!({"threads":items,"groups":groups,"models":models}))
+            })();
+            if result.is_err() {
+                client = None
+            }
+            if send.send(result).is_err() {
+                break;
+            }
+        }
+    });
+    (request, receive)
+}
+
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
     let dir = env::current_exe()?.parent().unwrap().to_path_buf();
@@ -939,10 +1035,16 @@ fn main() -> Result<()> {
         .open(dir.join("desktop.lock"))?;
     lock.try_lock().context("本机连接已经启动")?;
     let mut join = false;
-    if !args.is_empty() {
+    let moving = args.first().is_some_and(|a| a == "--reconnect");
+    if moving {
+        ensure!(
+            args.len() == 2,
+            "请使用 --reconnect https://新地址，不添加项目或权限参数"
+        );
+    } else if !args.is_empty() {
         ensure!(
             args[0] == "--connect",
-            "请使用 --connect 或无参数恢复原连接"
+            "请使用 --connect、--reconnect 或无参数恢复原连接"
         );
         ensure!(args.len() >= 3, "需要工作台地址和项目目录");
         let base = args[1].trim_end_matches('/');
@@ -978,9 +1080,7 @@ fn main() -> Result<()> {
         save(&file, &next)?;
         join = true
     }
-    let config = load(&file).context("请先使用工作台生成的接入指引")?;
-    let url = field(&config, "server")?;
-    let key = field(&config, "key")?;
+    let mut config = load(&file).context("请在原连接器目录运行，首次接入请使用工作台指引")?;
     let roots: Vec<String> = serde_json::from_value(config["roots"].clone())?;
     let readonly = config["readonly"].as_bool().context("缺少本机权限")?;
     let team = roots == ["*"];
@@ -990,6 +1090,12 @@ fn main() -> Result<()> {
             ensure!(project_path(root)? == *root, "授权目录已变化")
         }
     }
+    if moving {
+        reconnect::verify_and_move(&mut config, &args[1], post_to)?;
+        save(&file, &config)?;
+    }
+    let url = field(&config, "server")?;
+    let key = field(&config, "key")?;
     let machine = env::var("COMPUTERNAME").unwrap_or("Windows".into());
     let working_dir = if roots == ["*"] {
         dir.to_string_lossy().into_owned()
@@ -997,13 +1103,13 @@ fn main() -> Result<()> {
         roots[0].clone()
     };
     println!("正在启动本地 Codex / Starting Codex...");
-    let mut codex = Codex::new(&working_dir)?;
+    let codex = Codex::new(&working_dir)?;
+    let (request, index) = index_worker(working_dir.clone(), roots.clone(), codex);
     println!("正在连接 / Connecting to {url}");
-    let mut catalog = None;
-    let mut groups: Option<Vec<V>> = None;
     let live = Arc::new(std::sync::Mutex::new(json!({})));
-    let mut models = Vec::new();
-    let mut model_check: Option<Instant> = None;
+    let mut catalog: Option<V> = None;
+    let mut stale = true;
+    let mut fetching: Option<Instant> = None;
     let mut updated = Instant::now();
     type Task = (String, Arc<AtomicBool>, thread::JoinHandle<V>);
     let mut current: Option<Task> = None;
@@ -1025,35 +1131,38 @@ fn main() -> Result<()> {
             save(&receipt, &result)?;
             outcome = Some(result);
         }
+        let idle = current.is_none() && pending.is_none() && outcome.is_none();
+        if let Some(start) = fetching {
+            match index.try_recv() {
+                Ok(reply) => {
+                    fetching = None;
+                    updated = Instant::now();
+                    if idle && !refresh {
+                        stale = reply.is_err();
+                        if stale {
+                            eprintln!("暂时未能同步本机目录，将自动重试。");
+                        }
+                        catalog = reply.ok();
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {
+                    if start.elapsed() > Duration::from_secs(30) {
+                        stale = true
+                    }
+                }
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    bail!("目录读取进程已退出，请重启连接器。")
+                }
+            }
+        }
         if connected
-            && current.is_none()
-            && pending.is_none()
-            && outcome.is_none()
+            && idle
+            && fetching.is_none()
+            && catalog.is_none()
             && (refresh || updated.elapsed() > Duration::from_secs(12))
         {
-            if model_check.is_none_or(|t| {
-                t.elapsed() > Duration::from_secs(if models.is_empty() { 30 } else { 600 })
-            }) {
-                if let Ok(items) = codex.models() {
-                    models = items
-                }
-                model_check = Some(Instant::now());
-            }
-            if roots == ["*"] {
-                if let Ok(projects) = codex.projects() {
-                    groups = Some(projects)
-                }
-            }
-            if let Ok(mut items) = codex.catalog(&roots, groups.as_deref().unwrap_or_default()) {
-                if roots == ["*"] {
-                    sidebar::Layout::read()
-                        .apply(groups.as_deref_mut().unwrap_or_default(), &mut items);
-                }
-                catalog = Some(items)
-            } else if codex.child.try_wait()?.is_some() {
-                codex = Codex::new(&working_dir)?
-            }
-            updated = Instant::now();
+            request.send(())?;
+            fetching = Some(Instant::now());
             refresh = false;
         }
         let mut pulse = live.lock().unwrap().clone();
@@ -1065,15 +1174,22 @@ fn main() -> Result<()> {
         let mut body = registration(&roots, readonly);
         body["transcripts"] = capture.as_ref().map(|c| c.report()).unwrap_or(V::Null);
         body["live"] = pulse;
-        if connected && catalog.is_some() {
-            body["groups"] = json!(groups);
-            body["models"] = json!(models);
+        if let Some(snapshot) = catalog.as_ref() {
+            for name in ["threads", "groups", "models"] {
+                body[name] = snapshot[name].clone();
+            }
         }
+        body["catalogStale"] = json!(stale);
         body["join"] = json!(join);
         body["machine"] = json!(machine);
-        body["threads"] = json!(catalog);
         body["result"] = json!(outcome);
         body["accepted"] = json!(accepted);
+        fit_poll(&mut body)?;
+        if !stale && body["catalogStale"] == true {
+            stale = true;
+            catalog = None;
+            eprintln!("目录过大，暂未同步。请缩小接入范围。");
+        }
         let r = match post(url, key, &body) {
             Ok(r) => {
                 last_error.clear();
@@ -1120,8 +1236,21 @@ fn main() -> Result<()> {
         }
         join = false;
         catalog = None;
-        if outcome.as_ref().is_some_and(|v| r["ack"] == v["id"]) {
-            fs::remove_file(&receipt)?;
+        if let Some(result) = outcome.as_ref()
+            && (r["ack"] == result["id"] || r["held"] == result["id"])
+        {
+            if r["held"] == result["id"] || body["result"]["oversize"] == true {
+                let tag = getrandom::u64().map_err(|_| anyhow::anyhow!("无法生成留存编号"))?;
+                let name = format!("result-{tag:016x}.bin");
+                fs::rename(&receipt, dir.join(&name))?;
+                eprintln!(
+                    "原任务 {} 回执未确认，已加密保留 {name}。请核对原会话，勿重发。",
+                    field(result, "id")?
+                );
+            } else {
+                fs::remove_file(&receipt)?;
+            }
+            *live.lock().unwrap() = json!({});
             outcome = None;
             refresh = true;
         }
@@ -1155,7 +1284,7 @@ fn main() -> Result<()> {
             let base = url.to_owned();
             let readonly = readonly || job["delegated"] == true;
             let worker = thread::spawn(move || {
-                let mut result = json!({"id":job["id"],"state":"done"});
+                let mut result = json!({"id":job["id"],"state":"done","receiptVersion":2});
                 let gateway = job["gateway"]
                     .as_str()
                     .filter(|_| team)

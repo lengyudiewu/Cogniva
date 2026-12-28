@@ -46,7 +46,7 @@ class ReportModel(unittest.TestCase):
             return dict(root_uri=viking.LIBRARY,created=[op["uri"]],updated=[],unchanged=[],vector_status="complete")
         self.write.side_effect=batch
         self.poll(models=[dict(name="lab-A"),dict(name="lab-B")])
-        self.input=dict(kind="agent",agent="codex",name="Fixture",prompt="Compare apples",partners="hermes",
+        self.input=dict(notify=plans.notification(self.db),kind="agent",agent="codex",name="Fixture",prompt="Compare apples",partners="hermes",
                         edition="1",repeat="daily",time="06:00",lang="en",models='{"codex":"lab-B"}')
 
     def poll(self,**kwargs):
@@ -71,7 +71,7 @@ class ReportModel(unittest.TestCase):
         item=self.issues[key]
         if data:
             self.assertEqual(run,item["checkoutRunId"])
-            item.update(status=data["status"],messages=[dict(agent=c["agent"],body=data["comment"])],
+            item.update(status=data["status"],messages=[dict(agent=c["agent"],body=data["comment"],at=portal.utc(time.time()))],
                         comment=dict(authorAgentId=c["agent"],body=data["comment"],issueId=key,
                                      createdByRunId=run,companyId=c["company"]))
         return item
@@ -127,14 +127,15 @@ class ReportModel(unittest.TestCase):
 
     def test_save_edit_and_fire(self):
         ref=uuid.uuid4().hex
-        with patch.object(plans,"control",return_value=dict(id="test",ref=ref)):
+        job=dict(id="test",ref=ref,name=self.input["name"],prompt=self.input["prompt"],schedule=dict(kind="cron",expr="0 6 * * *"))
+        with patch.object(plans,"control",side_effect=lambda *a,**k:dict(job)):
             plans.handle(self.db,"update",dict(**self.input,op="create",request=ref))
-            row=plans.data_for(self.db,dict(id="test",ref=ref))
+            row=plans.data_for(self.db,dict(job))
             self.assertEqual(row["target"]["models"],{"codex":"lab-B"})
-            with patch.object(plans,"control",return_value=dict(instant="2026-12-01T00:00:00Z",execution="e",name="Fixture",prompt="Go")):
+            with patch.object(plans,"control",return_value=dict(instant="2026-12-01T00:00:00Z",execution="e",**job)):
                 self.assertFalse(plans.fire(self.db,ref)["duplicate"])
                 self.assertTrue(plans.fire(self.db,ref)["duplicate"])
-            plans.handle(self.db,"update",self.input|dict(op="edit",id="test",models='{"codex":"lab-A"}'))
+            plans.handle(self.db,"update",self.input|dict(op="edit",id="test",request=uuid.uuid4().hex,models='{"codex":"lab-A"}'))
         plans.process(self.db)
         issue=next(iter(self.issues.values()))
         self.assertEqual(self.wake(issue)["model"],"lab-B")
@@ -153,10 +154,43 @@ class ReportModel(unittest.TestCase):
         self.assertEqual(author["agent"],"hermes")
         self.assertIn("Evidence",author["description"])
         self.assertNotIn("Invite these members",author["description"])
-        author.update(status="done",messages=[dict(agent="hermes",body="Summary\n---\nFull")])
+        author.update(status="done",messages=[dict(agent="hermes",at=portal.utc(time.time()),body="Summary\n---\nFull")])
         plans.process(self.db)
         self.assertEqual(self.write.call_args.args[1]["operations"][0]["content"],"Full")
         self.assertEqual(self.db.execute("SELECT text FROM forwards").fetchone()[0],"Summary")
+
+    def test_exclusion_respected_through_contribution_and_author(self):
+        import autolearn
+        studio.config.return_value.update(autoLearning="on",knowledge="authorized")
+        self.input["prompt"]="仅这次使用"
+        with patch.object(autolearn,"submit") as learn:
+            contributor=self.send(agent="hermes",partners="codex")
+            self.wake(contributor)
+            plans.process(self.db)
+            plans.process(self.db)
+            author=list(self.issues.values())[-1]
+            self.assertEqual(author["agent"],"hermes")
+            author.update(status="done",messages=[dict(agent="hermes",at=portal.utc(time.time()),body="Summary\n---\nFull")])
+            plans.process(self.db)
+            self.write.assert_called_once()
+            learn.assert_not_called()
+
+    def test_exclusion_and_epoch_apply_to_selected_model(self):
+        import autolearn
+        studio.config.return_value.update(autoLearning="first",knowledge="authorized")
+        with patch.object(autolearn,"submit") as learn:
+            self.input["prompt"]="This time only"
+            self.wake(self.send())
+            plans.process(self.db)
+            self.input["prompt"]="Normal request"
+            self.wake(self.send())
+            studio.config.return_value.update(autoLearning="reopened")
+            plans.process(self.db)
+            learn.assert_not_called()
+            self.wake(self.send())
+            plans.process(self.db)
+            plans.process(self.db)
+            learn.assert_called_once()
 
     def test_mismatch_and_next_ordinary(self):
         item=self.send()
@@ -205,7 +239,7 @@ class ReportModel(unittest.TestCase):
 
     def test_restart_before_and_after_contribution(self):
         def restart():
-            with patch.object(plans.threading.Thread,"start"):
+            with patch.object(plans.threading.Thread,"start"),patch("parcels.recover",create=True):
                 desktop.init(self.db)
                 plans.launch(lambda:self.db)
         item=self.send(agent="hermes",partners="codex")
@@ -227,7 +261,7 @@ class ReportModel(unittest.TestCase):
         def early(item):raise Crash()
         self.early=early
         with self.assertRaises(Crash):self.send()
-        with patch.object(plans.threading.Thread,"start"):
+        with patch.object(plans.threading.Thread,"start"),patch("parcels.recover",create=True):
             plans.launch(lambda:self.db)
         plans.process(self.db)
         self.assertEqual(len(self.issues),1)

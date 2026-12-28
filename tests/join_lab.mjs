@@ -13,6 +13,9 @@ const web=fileURLToPath(new URL('../web/',import.meta.url))
 const nav=process.env.JOIN_NAV_WEB
 const read=name=>readFileSync(resolve(nav&&['app.js','studio.js','portal.js','planner.js','library.js'].includes(name)?nav:web,name))
 const packs=Object.fromEntries(['zh-CN','en'].map(k=>[k,JSON.parse(read('locales/'+k+'.json'))]))
+if(process.env.WORKSPACE_STRINGS)for(const [key,[zh,en]] of Object.entries(JSON.parse(readFileSync(process.env.WORKSPACE_STRINGS)))){
+ packs['zh-CN'].messages[key]=zh;packs.en.messages[key]=en
+}
 const server=createServer((req,res)=>{
  const name=req.url.slice(1)
  if(!name)return res.end(read('index.html').toString().replace('<head>','<head><script src="/fixture.js"></script>'))
@@ -31,7 +34,9 @@ const server=createServer((req,res)=>{
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
 try{
- for(const [language,width] of [['zh-CN',390],['en',1280]]){
+ const screens=[['zh-CN',390],['en',1280]]
+ if(process.env.WORKSPACE_MATRIX)screens.push(['zh-CN',1280],['en',390])
+ for(const [language,width] of screens){
   const profile=mkdtempSync(resolve(tmpdir(),'join-'))
   const child=spawn(shell,['--user-data-dir='+profile,'--disable-background-networking','--disable-gpu','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--window-size='+width+',844','--dump-dom','--virtual-time-budget=50000','http://127.0.0.1:'+server.address().port+'/#'+language],{windowsHide:true,timeout:20000})
   let html='',err=''
@@ -52,6 +57,7 @@ function fixture(requireNavigation){
  const bots=[first,second].map(id=>({id,name:'Same'}))
  let paperclip=true,target,answer='',multiple=false
  let previewAgent='wrong',dot={phase:'pairing',agent:'a',binding:'b',hasGuide:true},grok={phase:'new'},qr=0,fail=false,connected=false,checkError=false
+ let disconnect,recover
  window.onerror=m=>problems.push(m)
  window.onunhandledrejection=e=>problems.push(e.reason.message)
  window.fetch=async(url,options={})=>{
@@ -76,6 +82,13 @@ function fixture(requireNavigation){
     contexts.push(JSON.parse(data.page))
     messages.push({question:data.value,answer})
     return ok({answer})
+   case 'members/disconnect':
+    disconnect=data
+    return ok({error:'Binding changed'},400)
+   case 'members/recover':
+    recover=data
+    target={...target,phase:'verify',recovery:''}
+    return ok(target)
    case 'members/routine':
     requests.push({bot:data.bot,binding:data.binding})
     if(requests.length===1)return ok({error:'Save failed'},503)
@@ -100,7 +113,13 @@ function fixture(requireNavigation){
   const pause=(ms=25)=>new Promise(r=>setTimeout(r,ms))
   const assert=(condition,label)=>{if(!condition)throw Error(label)}
   const get=q=>{const el=document.querySelector(q);assert(el,q);return el}
-  const click=async q=>{const el=get(q);assert(el.getClientRects().length&&!el.disabled,'inaccessible '+q);el.click();await pause()}
+  const click=async q=>{
+   const el=get(q),dialog=el.closest('.confirmBox')
+   assert(el.getClientRects().length&&!el.disabled,'inaccessible '+q)
+   el.click();await pause()
+   // Virtual time may suspend the animation frame that dispatches the native close event.
+   if(dialog?.isConnected&&!dialog.open){dialog.dispatchEvent(new Event('close'));await pause()}
+  }
   let result='PASS'
   try{
    await pause()
@@ -122,15 +141,23 @@ function fixture(requireNavigation){
     const start=calls.length
     const site=account.site={address:'192.0.2.5',domain:'',origin:'http://192.0.2.5:8880',httpPort:8880,httpsPort:8443,https:false}
     const limited=()=>{
+     assert(!document.querySelector('.httpNotice,.httpWarning'),'no generic warning on member page')
      assert(document.querySelectorAll('.httpsMember').length===3,'three restricted members')
-     assert(document.querySelectorAll('[data-desk=https]').length===3,'settings buttons')
+     assert(document.querySelectorAll('[data-desk=https]').length===1,'shared HTTPS entry')
+     const next=document.querySelector('[data-desk=verify]')
+     if(next)assert(next.textContent.trim()===msg('ui.next'),'onboarding continues with next')
      assert(!document.querySelector('[data-desk=cloud],[data-desk=guide],[data-desk=approve]'),'no insecure actions')
      for(const el of document.querySelectorAll('.memberBox,.enrollGrid,.enrollGrid>*'))
       assert(el.scrollWidth<=el.clientWidth+1,'card overflow '+el.className)
     }
     await load();limited()
-    await click('[data-platform=grok] [data-desk=https]')
+    await click('[data-desk=https]')
     assert(!get('#siteSetup #siteHttps').checked&&account.step==='check','setup entry')
+    assert(!document.querySelector('.httpWarning')&&get('#certHint').textContent===msg('ui.http_limited'),'only local HTTP hint')
+    await click('#siteHttps')
+    get('#certMode').value='import'
+    get('#certMode').dispatchEvent(new Event('change',{bubbles:true}))
+    assert(get('#certHint').textContent.includes(msg('ui.http_key')),'private key risk remains')
     await click('[data-act=siteBack]');limited()
     assert(!calls.slice(start).some(x=>x.startsWith('members/')||x.startsWith('codex/')),'no remote probes')
     await click('[data-desk=verify]')
@@ -139,7 +166,7 @@ function fixture(requireNavigation){
     await showPanel('team');await pause();limited()
     assert(get('#hrHealth .good')&&get('[data-desk=to-hermes]'),'Hermes stays available')
     assert((await memberTarget('grok:'+second)).dataset.platform==='grok'&&!document.querySelector('dialog[open]'),'restricted deep link')
-    await click('#cxBinding [data-desk=https]')
+    await click('[data-desk=https]')
     get('#siteSettings')
     account.step='check';site.https=true
     for(const host of ['192.0.2.5:8443','demo.example.org:8443','192.0.2.5']){
@@ -171,6 +198,10 @@ function fixture(requireNavigation){
    get('#botRoute').value='named'
    get('#botRoute').dispatchEvent(new Event('change'))
    get('#botName').value='Fixture'
+   for(const value of ['shared','named']){
+    get('#botRoute').value=value;get('#botRoute').dispatchEvent(new Event('change'))
+   }
+   assert(get('#botName').value==='Fixture','route keeps draft')
    await click('#cloudGuide [data-desk=cloud]')
    assert(get('#botName').value==='Fixture'&&get('#guideStatus').textContent,'preserve bot name')
    await click('[data-desk=close]')
@@ -307,6 +338,36 @@ function fixture(requireNavigation){
     assert(!JSON.stringify(context).includes('fixture-only'),'private fields excluded')
     await closeFloat()
    }
+   await click('[data-platform=grok] [data-desk=add-bot]')
+   get('#botName').value='Extra'
+   await click('#cloudGuide [data-desk=cloud]')
+   assert(get('#botName').value==='Extra','new bot draft does not adopt an existing member')
+   await click('[data-desk=close]')
+   target={...target,phase:'reconnect'}
+   assert(await memberTarget(wanted),'reconnect target')
+   await click('[data-desk=remove-cloud]')
+   assert(get('.confirmBox').textContent.includes(second)&&get('.confirmBox').textContent.includes('Same'),'disconnect specific member')
+   await click('.confirmBox [value=cancel]')
+   assert(!calls.includes('members/disconnect')&&memberContext().id===wanted,'cancel keeps original')
+   await click('[data-desk=remove-cloud]')
+   await click('.confirmBox [value=yes]')
+   assert(disconnect.bot===second&&disconnect.binding==='wanted'&&get('#cloudError').textContent==='Binding changed','disconnect only the selected binding')
+   await click('[data-desk=close]')
+   target={...target,phase:'recovery',recovery:'proof'}
+   await memberTarget(wanted)
+   await click('#wakeRecover')
+   assert(!recover&&get('.confirmBox').textContent.includes(second),'no automatic recovery')
+   await click('.confirmBox [value=yes]')
+   assert(recover.bot===second&&recover.binding==='wanted'&&recover.recovery==='proof'&&recover.revision==='4'&&memberContext().phase==='verify','recovery pinned to reviewed bot')
+   await click('[data-desk=close]')
+   dot={phase:'error',agent:'a',binding:'b',cleanup:true}
+   await memberTarget('dot:a')
+   assert(get('[data-desk=remove-cloud]')&&!document.querySelector('[data-desk=invite]'),'cleanup before reinvite')
+   await click('[data-desk=close]')
+   dot={phase:'ready',agent:'a',binding:'b',dotTools:'sent'}
+   await memberTarget('dot:a')
+   assert(get('#cloudGuide').textContent.includes(msg('join.installPending'))&&!document.querySelector('[data-desk=install-dot]'),'uncertain tools are not reinstalled')
+   await click('[data-desk=close]')
    let valid=true
    const late=memberTarget(wanted,()=>valid)
    valid=false

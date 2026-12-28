@@ -39,7 +39,8 @@ function teamRoster(){
 }
 function memberTile(item){
  const name=esc(item.name),platform=item.platform==='本地'?msg('ui.local'):esc(item.platform)
- const photo=item.name==="Codex"&&item.platform==='本地'&&!item.assistant?cxMark:item.avatar||item.assistant?portrait(item):item.platform==='Grok Bot'?memberMark('grok'):item.platform==='Dots'?memberMark('dot'):`<span class="portrait monogram" >${esc(item.name?.[0]||'A')}</span>`
+ const role=item.role||({'本地':'codex','Grok Bot':'grok','Dots':'dot'})[item.platform]
+ const photo=item.assistant||item.avatar?portrait(item):['codex','dot','grok'].includes(role)?memberPicture(role,role!=='codex'&&item.id?role+':'+item.id:''):`<span class="portrait monogram">${esc(item.name?.[0]||'A')}</span>`
  const detail=esc(item.task||item.model||msg('ui.no_tasks'))
  const status=item.assistant&&!item.status?("<span id=\"connection\" class=\"state wait\">"+msg('ui.checking')+"</span>"):
    `<span class="state ${item.status==='offline'?'bad':item.status==='busy'?'doing':item.status==='idle'?'idle':''}">${({busy:msg('ui.working'),idle:msg('ui.idle'),paused:msg('hub.paused'),waiting:msg('hub.waiting'),offline:msg('ui.offline')})[item.status]||msg('ui.unknown')}</span>`
@@ -124,7 +125,7 @@ function assistantOptions(){
 function studioSettings(){
  const a=cfg(),features=workFeatures()
  return `<section class="panel"><div class="row"><h2>${msg('ui.server_assistant')}</h2>${a.active?'':act('install',msg('ui.enable_hermes'),'primary')}</div>
- ${a.active?`<div class="option">${portrait()}<div><b>${esc(a.profile?.name||'Hermes')}</b><small id="connection">${msg('ui.checking_connection')}</small></div><div class="profileActions">${a.profile?act('edit',msg('ui.profile'),'softBtn','profile'):resumeAssistant()}${act('restart',refreshMark+msg('ui.restart'),'softBtn')}${act('disable',msg('ui.disable'),'softBtn bad')}</div></div>
+ ${a.active?`<div class="option">${a.profile?avatarButton('personal',portrait()):portrait()}<div><b>${esc(a.profile?.name||'Hermes')}</b><small id="connection">${msg('ui.checking_connection')}</small></div><div class="profileActions">${a.profile?act('edit',msg('ui.profile'),'softBtn','profile'):resumeAssistant()}${act('restart',refreshMark+msg('ui.restart'),'softBtn')}${act('disable',msg('ui.disable'),'softBtn bad')}</div></div>
  ${active()?`<div class="service"><span>${msg('ui.channels_2')} <small>${Object.keys(a.channels||{}).map(k=>platforms[k]).join('、')||msg('ui.web_only')}</small></span>${act('edit',msg('ui.manage_channels'),'link','channels')}</div>${assistantOptions()}`:''}
  `:''}</section>
  ${Object.values(features).filter(f=>f.placement==='settings').map(f=>f.section()).join('')}`
@@ -136,15 +137,14 @@ function tick(fn,delay=1700){
  ticker=setTimeout(()=>{if(seq===generation)fn().catch(error)},delay)
 }
 async function refresh(){return Portal.refresh()}
-let dismissedHttpSite=''
 function httpSite(){
  const site=state?.site
  return site&&!siteSecure(site)?site.origin||site.domain||site.address||'http':''
 }
 function mountAccessNotice(){
  const site=httpSite()
- if(!site){dismissedHttpSite='';return}
- if(site===dismissedHttpSite)return
+ if(!site&&dismissedHttpSite)rememberHttpDismissal('')
+ if(view!=='home'||!site||site===dismissedHttpSite)return
  $('#desk main').insertAdjacentHTML('afterbegin',`<div class="httpNotice" role="note">
   <span>${msg('ui.http_notice')}</span>
   ${act('configureHttp',msg('ui.http_configure'),'link')}
@@ -155,6 +155,7 @@ async function mounted(){
  clearTimeout(ticker)
  ensureModelRoles()
  if(view!=='chat'&&active()&&!$('#float'))root.insertAdjacentHTML('beforeend',`<div id="float">${workLauncher()}</div>`)
+ window.MotionAvatar?.sync()
  return workFeatures()[view].mount?.()
 }
 async function mountChat(){
@@ -274,17 +275,32 @@ async function setupView(which,role='',valid=()=>true,nextState=state){
  const actions=$('.setup .actions')
  if(actions)actions.before($('#error'))
  if(which==='install')return progress()
- if(which==='profile'){renderPhoto('personal');renderPhoto('work')}
+ if(which==='profile'){renderPhoto('personal');renderPhoto('work');$('[name=call]').maxLength=50}
  if(which==='model'){
   refreshModels()
   return modelTarget(role)
  }
- if(which==='channels')return pollChannels()
+ if(which==='channels'){
+  // An existing control must never adopt a newer recipient from a background state read.
+  $('#authPanel').bindings={...cfg().bindings}
+  return pollChannels()
+ }
 }
 function progressForm(){return `<div id="installStatus"></div><div class="row actions">${act('disable',msg('ui.skip_for_now'))}</div>`}
 async function progress(){
- const s=await studio('status')
- if(!$('#installStatus'))return
+ const box=$('#installStatus')
+ if(!box||box.getAttribute('aria-busy')==='true')return
+ box.setAttribute('aria-busy','true')
+ if(!box.textContent)box.textContent=msg('ui.checking_2')
+ let s
+ try{s=await studio('status')}
+ catch(e){
+  if(!box.isConnected)return
+  box.querySelector('.progressFailure')?.remove()
+  box.insertAdjacentHTML('beforeend','<div class="progressFailure" role="alert">'+esc(e.message)+act('retryProgress',msg('ui.check_again'),'softBtn')+'</div>')
+  return
+ }finally{box.removeAttribute('aria-busy')}
+ if(!box.isConnected)return
  $('#installStatus').innerHTML=`<div class="row"><b>${esc(s.stage)}</b>${s.progress}%</div><progress max="100" value="${s.progress}"></progress>${s.failed?act('retryInstall',msg('ui.reinstall'),'primary'):''}`
  if(s.failed)return
  if(s.installed)return go('profile')
@@ -297,9 +313,19 @@ async function go(step){
 function formEnd(prev,label){
  return `<div class="row actions">${state.step!=='home'?act('edit',msg('ui.back'),'link',prev):act('manage',msg('ui.cancel'))}<button class="primary" type="submit">${label}</button></div>`
 }
+function avatarButton(id,picture){
+ const name=id==='personal'?msg('ui.personal'):id==='work'?msg('ui.role_workbench'):id.split(':')[0]
+ return `<button type="button" class="avatarButton" data-x="chooseAvatar" data-v="${esc(id)}" aria-label="${esc(name)} · ${msg('ui.profile_picture')}" title="${msg('ui.profile_picture')}">${picture}</button>`
+}
+function memberPicture(kind,id,editable=false){
+ const key=id||(kind==='grok'&&grokAgent?'grok:'+grokAgent:state?.avatarIds?.[kind])
+ const src=key&&state?.avatars?.[key]
+ const picture=src?`<img class="${kind==='codex'?'cxMark':'providerMark'} customAvatar" src="${esc(src)}" alt="">`:kind==='codex'?cxMark:memberMark(kind)
+ return editable&&key?avatarButton(key,picture):picture
+}
 function renderPhoto(who){
  const work=who==='work',src=work?workAvatar:avatar
- $('#photo-'+who).innerHTML=work?workPortrait(src):portrait({avatar:src})
+ $('#photo-'+who).innerHTML=avatarButton(who,work?workPortrait(src):portrait({avatar:src}))
  $('button[data-x=defaultPhoto][data-v='+who+']').hidden=!src
 }
 function profileForm(){
@@ -380,12 +406,26 @@ function modelPanel(){
  <div id="roles">${extra.map(item).join('')}</div></details>`:''}`:''
  const back=wizard?act('edit',msg('ui.back'),'link',a.active?'profile':'choose'):''
  const next=wizard?act('edit',msg('ui.next'),'primary',a.active?'channels':'check'):act('manage',msg('ui.done'),'primary')
- return `<div id="modelPanel">${hermes}<h2>${msg('ui.knowledge_group')}</h2>${vectorRow()}
+ const usage=typeof Portal.usageSummary==='function'?`<section class="modelUsage"><div class="row"><b>${msg('ui.usage_week')}</b>${act('viewUsage',msg('ui.usage_open'))}</div><div id="usageSummary" role="status">${msg('ui.checking_2')}</div></section>`:''
+ return `<div id="modelPanel">${usage}${hermes}<h2>${msg('ui.knowledge_group')}</h2>${vectorRow()}
  <div class="roleItem" data-model-role="extract"><div><b>${targets.extract}</b><small id="extractStatus" role="status">${msg('ui.checking_2')}</small></div>
  ${act('role',msg('ui.role_set'),'softBtn','extract')}</div>
  <div class="row actions">${back}${a.active&&!a.model?'':next}</div></div>`
 }
+async function refreshUsage(){
+ const box=$('#usageSummary')
+ if(!box)return
+ box.setAttribute('aria-busy','true')
+ try{
+  const content=await Portal.usageSummary()
+  if(!box.isConnected)return
+  box.innerHTML=content
+ }catch{
+  box.innerHTML=esc(msg('ui.usage_retry'))+' '+act('refreshUsage',msg('ui.check_again'))
+ }finally{box.removeAttribute('aria-busy')}
+}
 async function refreshModels(){
+ refreshUsage()
  refreshVector()
  const status=$('#extractStatus')
  try{
@@ -399,11 +439,13 @@ async function refreshModels(){
  }catch(e){status.textContent=e.message}
 }
 function roleDialog(role,html){
+ $('.roleModal:not([open])')?.onclose()
  const d=document.createElement('dialog')
  d.className='roleModal'
  d.setAttribute('aria-labelledby','modelDialogTitle')
  d.innerHTML=`<div class="row"><h2 id="modelDialogTitle">${roleLabel(role)}</h2>${act('roleBack','×','toggle')}</div>
  <div class="pickModel">${html}</div>`
+ d.querySelector('[data-x=roleBack]').setAttribute('aria-label',msg('ui.close'))
  root.append(d);modelRole=role
  d.append($('#error'))
  d.onclose=()=>{
@@ -411,7 +453,7 @@ function roleDialog(role,html){
   cancelLogin().catch(error);modelRole='main'
   $('#modelPanel .actions').before($('#error'));d.remove()
  }
- d.oncancel=()=>workFeedback({type:'model',id:role},'cancelled')
+ d.oncancel=()=>workFeedback({type:'model',id:role},'cancelled',{action:true})
  d.showModal()
  return d
 }
@@ -455,6 +497,62 @@ function editRole(d){
  d.querySelector('.actions').before($('#error'));initModel()
  d.querySelector('select').focus()
 }
+async function refreshChatOptions(rev,attempt=0){
+ if(!rev||!active()||cfg().rev!==rev)return
+ const epoch=sessionEpoch
+ try{
+  const status=await studio('status')
+  if(status.rev===rev&&status.online){
+   const next=await api('state')
+   if(epoch===sessionEpoch&&cfg().rev===rev&&next?.assistant?.rev===rev){
+    state.chatOptions=next.chatOptions
+    state.chatModels=next.chatModels
+    const box=$('.hermesDials')
+    if(box&&!sending&&!visibleDial){box.innerHTML=assistantModelOptions();paintDials(box)}
+   }
+   return
+  }
+  if(status.failed)return
+ }catch{}
+ if(epoch===sessionEpoch&&cfg().rev===rev&&attempt<15)setTimeout(()=>refreshChatOptions(rev,attempt+1),1800)
+}
+async function saveModel(button,data){
+ const dialog=button.closest('.roleModal'),panel=$('#modelPanel')
+ if(!dialog?.open||dialog.dataset.saving)return
+ dialog.dataset.saving='1'
+ const controls=[...dialog.querySelectorAll('input:enabled,select:enabled,button:enabled:not([data-x=roleBack])')]
+ controls.forEach(el=>el.disabled=true)
+ const live=()=>dialog.open&&dialog.isConnected&&button.isConnected&&panel.isConnected
+ const before=cfg().knowledge
+ let updated,capture
+ try{
+  if(before&&['main','extract'].includes(data.role)){
+   capture=await api('knowledge/archive',{}).catch(()=>null)
+   if(!live())return
+  }
+  updated=await trackedAction({type:'model',id:data.role},()=>studio('model',data))
+ }catch(ex){
+  if(!live())return
+  button.closest('form')?.querySelector('.actions')?.before($('#error'))
+  throw ex
+ }finally{
+  delete dialog.dataset.saving
+  controls.forEach(el=>el.disabled=false)
+ }
+ if(!panel.isConnected)return
+ if(!live()){
+  if(!panel.querySelector('.modelWarning[data-refresh]'))panel.insertAdjacentHTML('afterbegin','<p class="modelWarning" data-refresh role="status">'+esc(msg('ui.model_refresh'))+'</p>')
+  return
+ }
+ if(!updated.assistant)return load()
+ rolesUpdated(updated)
+ refreshChatOptions(updated.assistant.rev)
+ const next=$('#modelPanel')
+ if(capture?.enabled&&JSON.stringify(before)!==JSON.stringify(cfg().knowledge)){
+  const result=await api('knowledge/archive',{}).catch(()=>null)
+  if(result?.enabled===false&&next.isConnected)next.insertAdjacentHTML('afterbegin','<p class="modelWarning" role="status">'+esc(msg('ui.archive_paused_model'))+'</p>')
+ }
+}
 function rolesUpdated(updated){
  Object.assign(state,updated)
  const role=modelRole,offset=$('#roles')?.scrollTop
@@ -473,11 +571,6 @@ function modelData(f){
  if(data.ref)data.key=''
  if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
  return {...data,role:modelRole,...(modelRole==='extract'?{mode:'fixed'}:{})}
-}
-function savedModel(data){
- const m=roleModel()
- return m&&(m.native||m.provider)===data.provider&&m.id===data.model&&(m.ref||'')===(data.ref||'')&&
-  (data.provider!=='自定义'||data.url.trim().replace(/\/$/,'')===m.url)
 }
 function modelForm(){
  const native=modelRole==='extract'?[]:Object.entries(meta.catalog||{})
@@ -540,14 +633,16 @@ function updateRefs(){
  f.url.disabled=p!=='自定义';f.url.required=!f.url.disabled
  const entry=providerEntry(p),useKey=!entry||entry.mode==='key'
  const refs=Object.entries(cfg().refs||{}).filter(([,v])=>useKey&&(entry?v.native===p:v.url===(meta.providers[p]||f.url.value.trim().replace(/\/$/,''))))
+ f.lastRef=''
  $('#refPicker').innerHTML=refs.length?`<label>${msg('ui.select_credential')}<select name="ref">${refs.map(([k,v])=>`<option value="${esc(k)}" ${k===(roleModel()||cfg().model)?.ref?'selected':''}>${esc(v.label)}</option>`).join('')}<option value="">＋ ${msg('ui.new_credential')}</option></select></label>`:''
  showKey(f)
 }
 function showKey(f){
  const ref=f.ref?.value||'',entry=providerEntry(f.provider.value)
+ if(ref)f.lastRef=ref
  const hide=!!ref||!!entry&&entry.mode!=='key'
  $('#addKey').hidden=hide;f.key.required=!hide;f.key.disabled=hide;f.label.disabled=hide
- $('#removeRef').innerHTML=ref&&![cfg().model,cfg().knowledge,...Object.values(cfg().routes||{})].some(m=>m?.ref===ref)?act('forget',msg('ui.remove_credential'),'link',ref):''
+ $('#removeRef').innerHTML=!ref&&f.ref?act('cancelKey',msg('ui.cancel_new_key')):ref&&![cfg().model,cfg().knowledge,...Object.values(cfg().routes||{})].some(m=>m?.ref===ref)?act('forget',msg('ui.remove_credential'),'link',ref):''
 }
 async function cancelLogin(){
  const nonce=loginNonce;loginNonce=''
@@ -596,15 +691,51 @@ function channelForm(){
  <div id="testSend" ${cfg().notify?'':'hidden'}><small id="wxTip" ${cfg().notify==='weixin'?'':'hidden'}>${msg('ui.wx_intro')}</small><small id="sendResult" role="status" hidden></small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
  <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',state.step==='home'?msg('ui.done'):msg(opts.length?'ui.connect_members':'join.web'),'primary')}</div>`
 }
+const bindingFor=platform=>$('#authPanel')?.bindings?.[platform]||''
 function gateChannels(){
+ const panel=$('#authPanel')
+ if(!panel)return
+ const editing=!!panel.dataset.platform||!!panel.dataset.recheck,busy=!!panel.dataset.busy
+ for(const el of document.querySelectorAll('.channelList .service button,.homeTargets input,#notify,.channelActions [data-x=edit],.setup .subtle [data-x=manage]'))el.disabled=editing||busy
+ for(const el of panel.querySelectorAll('input,button'))el.disabled=busy||!!panel.dataset.recheck&&el.dataset.x!=='reloadChannels'
+
  const done=$('[data-x=done]'),preview=$('[data-x=preview]')
  if(!done)return
- done.disabled=!!$('#notify:disabled')||!!$('.homeTargets input:disabled')||!!$('#authPanel')?.dataset.platform||!!$('.channelList .dot:not(.off):not(.good)')
+ done.disabled=editing||busy||!!$('.channelList .dot:not(.off):not(.good)')
  if(preview&&!preview.dataset.pending)preview.disabled=done.disabled||!cfg().notify
+}
+function channelRecheck(panel,saved){
+ panel.dataset.recheck=saved?'saved':'unknown'
+ if(saved){panel.replaceChildren();delete panel.dataset.platform}
+ panel.querySelector('.channelRecheck')?.remove()
+ const label=msg(saved?'ui.channel_saved_refresh':'ui.channel_unconfirmed')
+ panel.insertAdjacentHTML('beforeend','<div class="channelRecheck" role="status">'+esc(label)+act('reloadChannels',msg('ui.check_again'))+'</div>')
+ gateChannels()
+}
+function channelRejected(ex){
+ return ex.status?ex.status>=400&&ex.status<500&&ex.status!==408:!!ex.code
+}
+async function channelAction(fn,write=false){
+ const panel=$('#authPanel')
+ if(!panel||panel.dataset.busy||panel.dataset.recheck)return
+ panel.dataset.busy='1';gateChannels()
+ try{return await fn(panel)}
+ catch(ex){
+  if(!panel.isConnected)return
+  if(write&&!channelRejected(ex)){
+   channelRecheck(panel,false)
+   return
+  }
+  if(ex.code==='api.connection_changed'||!ex.code){
+   panel.querySelector('.channelRecheck')?.remove()
+   panel.insertAdjacentHTML('beforeend','<div class="channelRecheck" role="status">'+esc(msg('ui.channel_recheck'))+act('reloadChannels',msg('ui.check_again'))+'</div>')
+  }
+  throw ex
+ }finally{delete panel.dataset.busy;gateChannels()}
 }
 const channelChecks=new WeakSet()
 function checkBinding(id){
- const feedback=workFeedback({type:'channels',id},'waiting')
+ const feedback=workFeedback({type:'channels',id},'waiting',{action:true})
  if(feedback)channelChecks.add(feedback)
 }
 async function pollChannels(){
@@ -618,11 +749,11 @@ async function pollChannels(){
   s={lost:true}
  }
  if(!box.isConnected||seq!==box.seq)return
- box.hidden=!s.lost&&!s.failed
- box.textContent=s.lost?msg('ui.cannot_check_channel_status_retrying'):s.failed?s.stage:''
+ box.hidden=!s.lost&&!s.failed&&!s.degraded
+ box.textContent=s.lost?msg('ui.cannot_check_channel_status_retrying'):s.failed||s.degraded?s.stage:''
  for(const [k,name] of Object.entries(cfg().channels||{})){
   const dot=$('#dot-'+k)
-  if(!dot)continue
+  if(!dot||$('#authPanel')?.dataset.platform===k)continue
   const home=$('[data-home='+k+']')
   if(home&&!home.disabled&&s.homes?.[k]===true&&cfg().homes?.[k]===undefined)home.checked=true
   const mode=s.live?.[k]
@@ -631,11 +762,11 @@ async function pollChannels(){
   dot.className='dot '+status;dot.title=label;dot.setAttribute('aria-label',label)
   const line=$('#ch-'+k)
   const text=name+' · '+label
-  if(line.dataset.status===text&&!line.querySelector('button:disabled'))continue
-  line.dataset.status=text
   const pending=guides.get(workChatId())?.feedback
   if(!$('#authPanel')?.dataset.platform&&pending?.id===k&&channelChecks.has(pending)&&['good','bad'].includes(status))
    workFeedback({type:'channels',id:k},status==='good'?'completed':'failed')
+  if(line.dataset.status===text&&!line.querySelector('button:disabled'))continue
+  line.dataset.status=text
   line.textContent=text
   if(status==='bad'||status==='unknown')line.insertAdjacentHTML('beforeend',act('probe-channel',msg('ui.check_again'),'link',k))
  }
@@ -648,8 +779,28 @@ function resetBind(){
  if(dot&&!cfg().channels?.[k]){dot.className='dot off';dot.title=msg('ui.not_connected');dot.setAttribute('aria-label',msg('ui.not_connected'))}
  panel.replaceChildren();delete panel.dataset.platform;gateChannels()
 }
+async function cancelBind(){
+ const box=$('#authPanel'),id=box?.dataset.platform
+ if(!id||box.dataset.busy)return false
+ probeToken++
+ box.qrObserver?.disconnect()
+ const nonce=box.qrNonce
+ if(nonce){
+  const result=await channelAction(()=>studio('qr-cancel',{nonce}))
+  if(!box.isConnected)return false
+  box.qrNonce=''
+  if(result?.bound){await showChannels();return false}
+ }
+ workFeedback({type:'channels',id},'cancelled')
+ resetBind()
+ if(cfg().channels?.[id])await pollChannels()
+ return box.isConnected
+}
 async function bind(k){
- const box=$('#authPanel'),t=++probeToken
+ const box=$('#authPanel')
+ if(box.dataset.platform&&!await cancelBind())return
+ const t=++probeToken,binding=bindingFor(k)
+ checkBinding(k)
  resetBind()
  box.dataset.platform=k;gateChannels()
  $('#ch-'+k).closest('.service').after(box)
@@ -663,7 +814,7 @@ async function bind(k){
   <div class="row">${close}<button class="primary">${msg('ui.verify_and_connect')}</button></div></form>`
   return
  }
- box.innerHTML=msg('ui.getting_wechat_qr_code')
+ box.innerHTML=msg('ui.getting_wechat_qr_code')+' '+close
  const retry=e=>{
   if(t!==probeToken||!box.isConnected)return
   workFeedback({type:'channels',id:k},'failed')
@@ -672,19 +823,43 @@ async function bind(k){
  }
  let q
  try{q=await studio('qr')}catch(e){return retry(e)}
- if(!box.isConnected||t!==probeToken)return
+ if(!box.isConnected||t!==probeToken){
+  if(q.nonce)await studio('qr-cancel',{nonce:q.nonce}).catch(()=>{})
+  return
+ }
+ box.qrNonce=q.nonce
+ const observer=new MutationObserver(()=>{
+  if(box.isConnected&&t===probeToken)return
+  observer.disconnect()
+  if(!box.isConnected&&box.qrNonce===q.nonce){
+   box.qrNonce=''
+   studio('qr-cancel',{nonce:q.nonce}).catch(()=>{})
+  }
+ })
+ box.qrObserver=observer
+ observer.observe(root,{childList:true})
  box.innerHTML=`<div class="row"><img class="qr" alt="${msg('ui.wechat_qr_code')}" src="data:image/png;base64,${q.png}"><div><strong id="wxState">${msg('ui.scan_with_wechat')}</strong><small>${msg('ui.confirm_on_your_phone_avoid_accounts_already')}</small>${act('bind',msg('ui.refresh_code'),'link','weixin')} ${close}</div></div>`
  async function scan(){
   if(!box.isConnected||t!==probeToken)return
-  const r=await studio('bind',{platform:k,nonce:q.nonce})
+  const r=await studio('bind',{platform:k,binding,nonce:q.nonce})
   if(!box.isConnected||t!==probeToken)return
-  if(!r.waiting)return showChannels()
+  if(!r.waiting){box.qrNonce='';observer.disconnect();return showChannels()}
   if(r.scanned)$('#wxState').textContent=msg('ui.confirm_on_your_phone')
   setTimeout(()=>scan().catch(retry),700)
  }
  setTimeout(()=>scan().catch(retry),200)
 }
-async function showChannels(){await latest();return setupView('channels')}
+async function showChannels(saved=true){
+ const panel=$('#authPanel')
+ if(!panel)return
+ let next
+ try{next=await api('state')}
+ catch{
+  if(panel.isConnected)channelRecheck(panel,saved)
+  return
+ }
+ if(next&&panel.isConnected){state=next;return setupView('channels')}
+}
 // Only an explicit text selection can cross from a reader into the composer.
 // The inserted quote stays editable and is never submitted automatically.
 let quoteHandle=null
@@ -721,12 +896,12 @@ function offerQuote(){
     button.style.left=Math.min(button.offsetLeft,innerWidth-button.offsetWidth-8)+'px'
     return
    }
-   clearQuote();selection.removeAllRanges()
-   if(dialog)dialog.close()
    if(!floating)await chatAction('float')
    if(floating)hideRecent(false)
    const input=$('.bubble .composer textarea')
-   if(!input)return
+   if(!input||!source.isConnected)return
+   clearQuote();selection.removeAllRanges()
+   if(dialog)dialog.close()
    input.value+=(input.value.trim()?'\n\n':'')+quote
    input.dispatchEvent(new Event('input',{bubbles:true}))
    input.focus()
@@ -744,6 +919,7 @@ function assistantPage(){
  const name=workFeatures()[key]?.name||document.title
  const sections=[]
  const captions=new Set(Object.values(languagePacks[locale].messages))
+ const labels=workFeatures().team?.targets||{}
  const w=innerWidth,h=innerHeight
  const position=el=>{
   const r=el.getBoundingClientRect()
@@ -752,8 +928,8 @@ function assistantPage(){
  for(const panel of document.querySelectorAll('.dashboard>section,main section.panel,.roster .memberBox,main .tabs,.aTop,.aFolders,.aBar .aViews,.aTabs,.calHead,.calTabs,.hHead,.recentWork>.row')){
   const heading=panel.querySelector('h1,h2,small')
   if(!panel.getClientRects().length)continue
-  const title=panel.matches('.tabs')?panel.textContent:panel.matches('.memberBox')?panel.dataset.platform||(panel.querySelector('#cxBinding')?'Codex':'Hermes'):panel.getAttribute('aria-label')||(panel.matches('.calTabs,.aTabs')?name:heading?.textContent)
-  if(!captions.has(title))continue
+  const title=panel.matches('.tabs')?name:panel.matches('.memberBox')?labels[panel.dataset.platform]||(panel.querySelector('#cxBinding')?'Codex':'Hermes'):panel.getAttribute('aria-label')||(panel.matches('.calTabs,.aTabs')?name:heading?.textContent)
+  if(!captions.has(title)&&title!==name&&!Object.values(labels).includes(title))continue
   const data={title,rect:position(panel)}
   const controls=[...panel.querySelectorAll('button:not([disabled])')].filter(el=>el.getClientRects().length&&!el.closest('.member,.pwd,.hLines,.hChart,.hBillButton,.memberState')).map(el=>el.textContent.trim()||el.getAttribute('aria-label')).filter(Boolean)
   if(controls.length)data.controls=controls.filter(label=>captions.has(label)&&label.length<=32).slice(0,5)
@@ -770,9 +946,54 @@ function assistantPage(){
 }
 
 let current='',thread=null,allChats={items:[],folders:[]},choiceQueue=Promise.resolve(),archive=false,sending='',sentText='',floating=false
-let chatSeq=0
+let chatSeq=0,sendingPersona=''
 let chatMode='',mainId='',floatId=''
 const hermesChoices=new Map()
+// Keep drafts only within this mounted conversation. Closing the bubble drops them.
+const chatDrafts=new WeakMap()
+function readDraft(){
+ const f=$('#conversation .composer')
+ return f&&{value:f.querySelector('textarea').value,topic:topicSelection.get(f),
+  unconfirmed:thread?.unconfirmed,turn:thread?.messages?.length}
+}
+function restoreDraft(draft){
+ const f=$('#conversation .composer')
+ if(!f||!draft)return
+ f.querySelector('textarea').value=draft.value
+ if(draft.topic)setTopic(f,draft.topic)
+}
+function switchDraft(box,id){
+ if(!chatDrafts.has(box))chatDrafts.set(box,new Map())
+ const drafts=chatDrafts.get(box),draft=readDraft()
+ if(draft)drafts.set(current,draft)
+ return drafts.get(id)
+}
+function chatBlocked(){
+ return !!(sending||thread?.pending||$('#conversation[aria-busy=true]')||$('#conversation .chatRecovery[data-block]'))
+}
+function chatNotice(box,label,retryId,block=false){
+ box.querySelector('.chatRecovery')?.remove()
+ const notice=document.createElement('div')
+ notice.className='chatRecovery'
+ if(block)notice.dataset.block='1'
+ notice.setAttribute('role','status')
+ notice.textContent=label
+ if(retryId!==undefined)notice.insertAdjacentHTML('beforeend',act('reloadChat',msg('ui.refresh_chat'),'link',retryId))
+ box.prepend(notice)
+}
+function syncSend(){
+ const form=$('#conversation .composer')
+ if(!form)return
+ form.querySelector('[type=submit]').disabled=chatBlocked()
+ const notice=$('#conversation .otherReply')
+ if(sending&&sending!==current){
+  if(!notice)form.insertAdjacentHTML('beforebegin','<div class="otherReply" role="status">'+esc(msg('ui.other_chat_wait'))+act('returnSending',msg('ui.other_chat_return'),'link',sending)+'</div>')
+ }else if(notice){
+  notice.remove()
+  const box=form.querySelector('.hermesDials')
+  if(box){box.innerHTML=assistantModelOptions();paintDials(box)}
+ }
+}
 const hermesKey=()=>current||(floating?'float':persona())
 function assistantModels(){return `<div class="hermesDials">${assistantModelOptions()}</div>`}
 function assistantModelOptions(){
@@ -799,11 +1020,25 @@ function assistantModelOptions(){
 function changeHermes(id){
  const choice={model:$('#hermesModel').value}
  if(id!=='hermesModel'){choice.effort=$('#hermesEffort')?.value||'';choice.speed=$('#hermesSpeed')?.value||''}
- hermesChoices.set(hermesKey(),choice)
  if(current){
-  const chat=current
-  choiceQueue=choiceQueue.catch(()=>{}).then(()=>studio('chat-choice',{id:chat,...choice})).catch(error)
+  const chat=current,box=$('#conversation')
+  choiceQueue=choiceQueue.catch(()=>{}).then(async()=>{
+   try{
+    await studio('chat-choice',{id:chat,...choice})
+    if(box.isConnected&&current===chat&&thread)thread.choice=choice
+   }catch(ex){
+    if(!box.isConnected||current!==chat)return
+    if(hermesChoices.get(chat)===choice){
+     hermesChoices.set(chat,thread?.choice||{})
+     closeDial()
+     $('.hermesDials').innerHTML=assistantModelOptions()
+     paintDials($('.hermesDials'))
+    }
+    error(ex)
+   }
+  })
  }
+ hermesChoices.set(hermesKey(),choice)
  if(id==='hermesModel'){
   const box=$('.hermesDials'),button=box.querySelector('.dialButton')
   box.innerHTML=assistantModelOptions()
@@ -818,16 +1053,17 @@ async function closeFloat(){
  chatSeq++;floatId=current;current=mainId;thread=null;floating=false
  if($('#start'))$('#float')?.remove()
  else if($('#float'))$('#float').innerHTML=workLauncher()
+ window.MotionAvatar?.sync()
 }
-function resetChat(){dismissedHttpSite='';rolesRequest=null;meta={};backSteps=[];guides.clear();located=null;modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
+function resetChat(){rolesRequest=null;meta={};backSteps=[];guides.clear();located=null;modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
 function chatPage(){
- if(!chatMode||!active()&&['hermes','workbench'].includes(chatMode))chatMode=active()?'hermes':'codex'
+ if(!chatMode||!current&&!active()&&['hermes','workbench'].includes(chatMode))chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
  if(chatMode==='dot'||chatMode==='grok')return remotePage(chatMode)
  if(!active())return `<div class="chatShell"><div class="rail"><h2>${msg('ui.chats')}</h2>${chatTabs()}</div><div class="talk"><div class="welcome">${chatTabs()}<h2>${msg('ui.hermes_is_disabled')}</h2>${act('manage',msg('ui.open_settings'),'primary')}</div></div></div>`
  return `<div class="chatShell"><div class="rail"><div class="row"><h2>${archive?msg('ui.archived'):msg('ui.chats')}</h2>${act('rail','×','fold')}</div>
  ${chatTabs()}<button class="new" data-x="${archive?'archiveList':'new'}">${archive?msg('ui.back_to_chats'):icon('compose',17)+msg('ui.new_chat')}</button>
- <input autocomplete="off" type="search" id="filter" placeholder="${msg('ui.search_chats')}">
+ <input autocomplete="off" type="search" id="filter" aria-label="${msg('ui.search_chats')}" placeholder="${msg('ui.search_chats')}">
  <div class="row"><small>${msg('ui.my_groups')}</small>${archive?'':act('folder',msg('ui.new_group'))}</div>
  <div id="threads"></div>${archive?'':act('archiveList',msg('ui.archived'),'archive')}</div>
  <div class="talk"><div class="talkTop">${act('rail',icon('collapse'),'toggle')}${heading()}</div><div id="conversation"></div></div></div>`
@@ -847,19 +1083,37 @@ function groupRows(){
   for(const c of items){
    const tip=(c.folder||msg('ui.ungrouped'))+' · '+(c.title||msg('ui.untitled'))+msg('ui.created')+dateStr(c.created)
    parts+=`<div class="thread ${current===c.id?'here':''}">
-   <button data-x="select" data-v="${c.id}" title="${esc(tip)}"><span>${esc(c.title||msg('ui.untitled'))}</span>${archive?`<small>${msg('ui.archived_2')} ${dateStr(c.archived)}</small>`:''}</button>
+   <button data-x="select" data-v="${c.id}" title="${esc(tip)}"><span>${esc(c.title||msg('ui.untitled'))}${c.pending?' · '+msg('ui.chat_pending'):''}</span>${archive?`<small>${msg('ui.archived_2')} ${dateStr(c.archived)}</small>`:''}</button>
    ${archive?act('archive',msg('ui.restore'),'mini',c.id)+act('delete',msg('ui.delete'),'mini',c.id):act('archive',icon('archive',16),'mini quick',c.id)+act('more','•••','mini',c.id)}</div>`
   }
   parts+=(items.length?'':("<small>"+msg('ui.no_chats_yet')+"</small>"))+'</details>'
  }
  box.innerHTML=parts||("<small>"+msg('ui.no_matching_chats')+"</small>")
- for(const b of box.querySelectorAll('.quick'))b.title=msg('ui.archive')
+ for(const b of box.querySelectorAll('.mini')){
+  const title=b.closest('.thread').querySelector('[data-x=select] span').textContent
+  const label=b.classList.contains('quick')?msg('ui.archive'):b.dataset.x==='more'?msg('ui.chat_more'):b.textContent
+  b.title=label+' · '+title;b.setAttribute('aria-label',b.title)
+  if(b.dataset.x==='more')b.setAttribute('aria-expanded','false')
+ }
+ syncRail()
  const b=$('.archive');if(b)b.textContent=msg('ui.archived_3')+allChats.items.filter(c=>c.archived).length
 }
 function dateStr(t){return new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,hour12:false})}
-function removeMenu(){$('#more')?.remove()}
+function syncRail(){
+ const open=!!$('.chatShell .rail')?.getClientRects().length
+ for(const b of document.querySelectorAll('.chatShell [data-x=rail]')){
+  b.setAttribute('aria-label',msg('ui.chats'))
+  b.setAttribute('aria-expanded',String(open))
+ }
+}
+matchMedia('(max-width:980px)').addEventListener('change',syncRail)
+function removeMenu(){
+ $('#more')?.remove()
+ $('[data-x=more][aria-expanded=true]')?.setAttribute('aria-expanded','false')
+}
 function more(b,id){
  removeMenu()
+ b.setAttribute('aria-expanded','true')
  const c=allChats.items.find(v=>v.id===id)
  b.parentElement.insertAdjacentHTML('afterend',`<div id="more">${act('pin',c.pin?msg('ui.unpin'):msg('ui.pinned'),'',id)}${act('rename',msg('ui.rename'),'',id)}
  <label>${msg('ui.move_to')}<select data-chat="${id}">${['',...allChats.folders].map(k=>`<option value="${esc(k)}" ${k===c.folder?'selected':''}>${esc(k||msg('ui.ungrouped'))}</option>`).join('')}</select></label>
@@ -871,42 +1125,86 @@ function composer(){
  const turns=thread?.messages||[]
  let body=turns.map((t,i)=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer,i)}</div></div>`).join('')
 
+ if(thread?.unconfirmed)body+='<div class="mine">'+esc(thread.unconfirmed)+'</div>'
  if(waiting)body+=`<div class="mine">${esc(sentText)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
  if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2></div>`:`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
- return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" class="composer">
+ return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" data-id="${esc(current)}" class="composer">
  <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}"></textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
-function drawChat(){
+function drawChat(draft){
  if(!$('#conversation'))return
+ const input=$('#conversation .composer textarea')
+ const cursor=input&&document.activeElement===input&&input.form.dataset.id===current?
+  [input.selectionStart,input.selectionEnd,input.selectionDirection]:null
+ if(draft?.unconfirmed&&thread?.messages?.length===draft.turn)thread.unconfirmed=draft.unconfirmed
  closeDial();$('#conversation').innerHTML=composer();paintDials($('.hermesDials'))
+ if(thread?.pending)chatNotice($('#conversation'),msg('ui.chat_pending'),current,true)
+ else if(draft?.rejection&&thread?.messages?.length===draft.turn)chatNotice($('#conversation'),draft.rejection)
+ else if(thread?.unconfirmed)chatNotice($('#conversation'),msg('ui.chat_missing_turn'),current)
+ restoreDraft(draft)
+ const next=$('#conversation .composer textarea')
+ if(cursor&&next){
+  next.focus({preventScroll:true})
+  next.setSelectionRange(...cursor)
+ }
+ syncSend()
+ window.MotionAvatar?.sync(!!current&&sending===current)
  const h=$('.history');if(thread?.messages?.length)h.scrollTop=h.scrollHeight
 }
-async function openChat(){
- const seq=++chatSeq,conversation=$('#conversation')
- const valid=()=>seq===chatSeq&&conversation?.isConnected
- const chats=await studio('chat-list',{persona:persona()})
- if(!valid())return
- allChats=chats
- if(current&&current!==sending&&!allChats.items.some(c=>c.id===current&&!!c.archived===archive))current=''
- const data=current?await studio('chat-read',{id:current,persona:persona()}):null
- if(!valid())return
- thread=data
- if(data?.choice)hermesChoices.set(current,data.choice)
- groupRows();drawChat()
+function listedChats(chats){
+ const known=new Set(chats.items.map(c=>c.id))
+ return {...chats,items:[...(chats.pending||[]).filter(c=>!known.has(c.id)),...chats.items]}
 }
-async function startChat(){
- const key=hermesKey()
- current=(await studio('chat-new',{persona:persona()})).id
- const pref=hermesChoices.get(key)
- if(pref){
-  hermesChoices.set(current,pref);hermesChoices.delete(key)
-  await studio('chat-choice',{id:current,...pref})
+async function openChat(id=current,received=false){
+ const box=$('#conversation')
+ if(!box)return false
+ const seq=++chatSeq,who=persona()
+ const title=id!==current&&allChats.items.find(c=>c.id===id)?.title
+ const label=title?title.slice(0,100)+' · ':''
+ if(received)box.dataset.awaitingRead='1'
+ const valid=()=>seq===chatSeq&&box.isConnected&&who===persona()
+ box.setAttribute('aria-busy','true')
+ chatNotice(box,label+msg('ui.loading_chat'));syncSend()
+ try{
+  const chats=listedChats(await studio('chat-list',{persona:who}))
+  if(!valid())return false
+  const data=id?await studio('chat-read',{id,persona:who}):null
+  if(!valid())return false
+  const row=data?.chat||chats.items.find(c=>c.id===id)
+  if(id&&(row?.id!==id||!!row.archived!==archive||data.persona&&data.persona!==who))throw Error(msg('api.chat_missing'))
+  const draft=switchDraft(box,id)
+  const listed=chats.items.find(c=>c.id===id)
+  if(listed&&typeof data?.pending==='boolean')listed.pending=data.pending
+  delete box.dataset.awaitingRead
+  allChats=chats
+  current=id;thread=data
+  if(data?.choice)hermesChoices.set(id,data.choice)
+  groupRows();drawChat(draft)
+  return true
+ }catch(ex){
+  if(!valid())return false
+  const waiting=!!box.dataset.awaitingRead
+  chatNotice(box,label+msg(waiting&&id===current?'ui.chat_received':'ui.chat_load_error')+' '+ex.message,id,waiting||!box.querySelector('.composer'))
+  return false
+ }finally{
+  if(valid()){box.removeAttribute('aria-busy');syncSend()}
  }
 }
-async function jump(fresh=false,promote=false){
+async function startChat(form){
+ const key=hermesKey(),who=persona()
+ const {id}=await studio('chat-new',{persona:who})
+ if(!form.isConnected||who!==persona())return
+ const pref=hermesChoices.get(key)
+ if(pref)await studio('chat-choice',{id,...pref})
+ if(!form.isConnected||who!==persona())return
+ current=form.dataset.id=id
+ if(pref){hermesChoices.set(id,pref);hermesChoices.delete(key)}
+}
+async function jump(fresh=false,promote=false,confirmed=false){
+ if(!confirmed&&(floating||view!=='chat')&&unsavedPage()&&!await canLeave())return
  if(fresh)backSteps=[]
  const target=floating||fresh&&chatMode==='workbench'?'workbench':'hermes'
- const text=promote?$('.composer textarea')?.value:''
+ const draft=promote?readDraft():null
  if(floating && !promote)await closeFloat()
  else await choiceQueue
  if(floating && promote){
@@ -914,9 +1212,10 @@ async function jump(fresh=false,promote=false){
  }
  if(fresh||(!promote&&chatMode!==target)){current='';thread=null;hermesChoices.delete(target==='workbench'?'workbench':'personal')}
  chatMode=target;archive=false;view='chat'
- await workspace()
- if(text&&$('.composer textarea'))$('.composer textarea').value=text
- $('.composer textarea')?.focus()
+ const loading=workspace(),box=$('#conversation')
+ if(promote&&box&&draft)chatDrafts.set(box,new Map([[current,draft]]))
+ await loading
+ if(box?.isConnected)box.querySelector('.composer textarea')?.focus()
 }
 function lockedMember(key,id){
  if(key!=='team'||!id||!httpSite())return false
@@ -933,7 +1232,11 @@ async function askAbout(object,caption,restore){
  if(!floating)await chatAction('float')
  const form=$('.bubble .composer')
  if(!form)return
- topicSelection.set(form,{object,restore})
+ setTopic(form,{object,caption,restore})
+ form.querySelector('textarea').focus()
+}
+function setTopic(form,{object,caption,restore}){
+ topicSelection.set(form,{object,caption,restore})
  form.querySelector('.stepTopic')?.remove()
  const chip=document.createElement('button')
  chip.type='button';chip.className='stepTopic'
@@ -941,7 +1244,6 @@ async function askAbout(object,caption,restore){
  chip.title=msg('ui.cancel')
  chip.onclick=()=>{topicSelection.delete(form);chip.remove()}
  form.prepend(chip)
- form.querySelector('textarea').focus()
 }
 function guideFor(id){
  if(!guides.has(id))guides.set(id,{})
@@ -956,19 +1258,29 @@ function redrawStep(id,index){
 function workChatId(){
  return floating||view==='chat'&&persona()==='workbench'?current:floatId
 }
-function workFeedback({type,id},state){
- const chat=workChatId()
- const guide=guides.get(chat)
- if(!guide?.feedback||guide.feedback.type!==type||guide.feedback.id&&guide.feedback.id!==id)return
+function workFeedback({type,id},state,{action=false,from,ticket,chat=workChatId()}={}){
+ const guide=guides.get(chat),prior=guide?.feedback
+ if(!prior||prior.type!==type||ticket&&ticket!==prior)return
  if(!['waiting','completed','failed','cancelled'].includes(state))return
+ if(type==='team'){
+  // Reading a member or painting a status card is never a user action.
+  const begin=action&&state==='waiting'&&id
+  const resolve=begin&&from&&prior.id===from&&id.startsWith(from+':')
+  if(!begin&&(!ticket||!memberActions.has(prior)))return
+  if(prior.id&&prior.id!==id&&!resolve)return
+  if(!begin&&state==='waiting')return prior
+  if(begin)guide.previous={type,id}
+ }else if(prior.id?prior.id!==id:id&&!action)return
  guide.feedback={type,id:id||undefined,state}
+ if(type==='team'&&state==='waiting')memberActions.add(guide.feedback)
  redrawStep(chat,guide.index)
  return guide.feedback
 }
+const memberActions=new WeakSet()
 async function trackedAction(object,action){
- const chat=workChatId(),pending=workFeedback(object,'waiting')
+ const chat=workChatId(),pending=workFeedback(object,'waiting',{action:true})
  const settle=state=>{
-  if(pending&&workChatId()===chat&&guides.get(chat)?.feedback===pending)workFeedback(object,state)
+  if(pending&&workChatId()===chat&&guides.get(chat)?.feedback===pending)workFeedback(object,state,{ticket:pending})
  }
  try{
   const result=await action()
@@ -1023,6 +1335,7 @@ function assistantReply(text,index){
   if(!item)return msg('ui.unavailable')
   const target=id.split(':',1)[0]
   const label=item.targets&&Object.hasOwn(item.targets,target)?item.targets[target]:item.name
+  if(archive)return label
   buttons.set(value,{label,id})
   // Keep the sentence readable if a model uses an action as an inline noun.
   return mode==='cogniva'&&/[^\s。！？.!?：:]\s*$/u.test(source.slice(0,offset).split('\n').pop())?label:''
@@ -1039,7 +1352,7 @@ function carryBubble(bubble){
 }
 let intent=0,backSteps=[],located=null
 // Any intervening user action makes an automatic instruction a manual link.
-for(const event of ['click','input','change','wheel','touchmove'])document.addEventListener(event,()=>intent++,{capture:true,passive:true})
+for(const event of ['click','input','change','wheel','touchmove','keydown','pointerdown'])document.addEventListener(event,()=>intent++,{capture:true,passive:true})
 function currentObject(){
  const memberRef=window.memberContext?.()
  if(memberRef)return {type:memberRef.type,id:memberRef.id}
@@ -1052,12 +1365,15 @@ function currentObject(){
  const member=$('.hSeat[aria-pressed=true]')?.dataset.value
  if(member)return {type:'team',id:member}
  if(view==='library'&&$('#assetDesk'))return Library.current()
+ if(located?.node.isConnected&&located.node.matches('.hDialogBody')&&located.node.querySelector('[data-hub=retry]'))return null
  if(located?.node.isConnected&&view!=='office'&&!located.node.closest('dialog:not([open])'))return located.object
  return null
 }
 function unsavedPage(){
+ if(window.Portal?.dirty?.())return true
  return [...document.querySelectorAll('main form,.setup form')].some(form=>{
   if(form.matches('.composer,#aSearch,[role=search]'))return false
+  if(form.dataset.form==='profile'&&(avatar!==(cfg().profile?.avatar||'')||workAvatar!==(cfg().workAvatar||'')))return true
   return [...form.elements].some(el=>{
    if(el.matches('button,[type=hidden],[type=submit],[type=search]'))return false
    if(el.matches('select'))return [...el.options].some(o=>o.defaultSelected)?
@@ -1088,7 +1404,7 @@ function rememberPage(){
  const object=currentObject()
  const origin=generation,source=guides.get(current)?.source
  const value=object&&!['library','schedule'].includes(key)?object.type+':'+object.id:key
- const top=scrollY,main=$('main')?.scrollTop,restore=Library.bookmark()||Planner.bookmark()
+ const top=scrollY,main=$('main')?.scrollTop,restore=Library.bookmark()||Planner.bookmark()||window.memberBookmark?.()
  return {value,restore:async valid=>{
   if(restore)await restore(valid)
   if(!valid())return
@@ -1112,17 +1428,18 @@ async function showPanel(value,fromReply=false,back=null){
  const {key,id,item}=destination(value)
  if(!item||id&&!item.locate&&!item.open){navigationError();return false}
  if(unsavedPage()&&!await canLeave())return false
- const ticket=++intent,start=generation
+ const ticket=++intent,start=generation,chat=workChatId()
  const valid=()=>ticket===intent
  const keepSource=fromReply||(!back&&item.open&&$('#desk')&&view==='library')
  const previous=keepSource?rememberPage():null
+ const priorModal=$('dialog:modal')
  const fromChat=view==='chat'&&!!$('.chatShell')&&!floating&&fromReply
  const dest=id&&item.objectPage?item.objectPage(id):item.render?key:item.parent
- const draft=$('.composer textarea')?.value
+ const draft=readDraft()
  await choiceQueue.catch(()=>{})
  if(!valid()||generation!==start)return false
  if(dest==='chat'){
-  if(floating&&(back||fromReply)){await jump(false,true);return view==='chat'&&!!$('#conversation')}
+  if(floating&&(back||fromReply)){await jump(false,true,true);return view==='chat'&&!!$('#conversation')}
   if(floating)await closeFloat()
   if(view==='chat'&&$('.chatShell'))return true
  }
@@ -1137,15 +1454,20 @@ async function showPanel(value,fromReply=false,back=null){
     await loading
     if(!valid()||generation!==render)return false
    }
+   const owner=generation
    target=id?await item.locate(id,valid):item.select?await item.select():$('#desk main')
+   if(owner!==generation&&['pending','approval','task'].includes(key))return false
   }
  }catch(ex){
-  if(valid())error(ex)
+  if(valid()){
+   if(fromReply&&key==='check')workFeedback({type:key},'failed',{chat})
+   error(ex)
+  }
+  return false
  }finally{
   if(fromChat&&persona()==='workbench'&&!$('.chatShell')&&active()&&($('#desk')||$('.setup'))&&!$('#float .bubble')){
    mainId=floatId=current;floating=true;archive=false
-   mountBubble();drawChat()
-   if(draft&&$('.composer textarea'))$('.composer textarea').value=draft
+   mountBubble();drawChat(draft)
   }
  }
  if(!valid())return false
@@ -1156,13 +1478,20 @@ async function showPanel(value,fromReply=false,back=null){
   if(backSteps.length>10)backSteps.shift()
  }else if(!back&&!fromReply)backSteps=[]
  returnControl()
- if(!target?.isConnected||target.closest('[hidden]')){navigationError();return false}
+ const modal=$('dialog:modal')
+ // A native detail dialog owns its read error and retry. Never invent a missing item on top.
+ if(!target&&modal&&modal!==priorModal&&['pending','approval','task'].includes(key))
+  target=modal.querySelector('[data-hub=retry]')?.closest('.hDialogBody')
+ if(!target?.isConnected||target.closest('[hidden],[inert]')||!target.getClientRects().length||getComputedStyle(target).visibility!=='visible'||modal&&!modal.contains(target)||target.matches(':disabled')){
+  navigationError();return false
+ }
  located=id?{node:target,object:{type:key,id}}:null
  if(back)await back.restore(valid)
  else if(id||item.select||item.open){
   target.scrollIntoView({block:'center',inline:'nearest'})
   if(target.tabIndex<0)target.tabIndex=-1
   target.focus({preventScroll:true})
+  if(!target.contains(document.activeElement)){navigationError();return false}
   if(!matchMedia('(prefers-reduced-motion: reduce)').matches)target.animate([{outline:'3px solid #416cf9'},{outline:'3px solid transparent'}],{duration:2200})
  }
  return valid()
@@ -1199,7 +1528,7 @@ function renderRecent(items){
  $('#recentItems').innerHTML=items.filter(c=>!c.archived&&
    [c.title,c.folder].some(v=>(v||'').toLowerCase().includes(query))).map(c=>{
   const active=c.id===current
-  const name=c.title||msg('ui.untitled')
+  const name=(c.title||msg('ui.untitled'))+(c.pending?' · '+msg('ui.chat_pending'):'')
   const stamp=fmt.format(1000*(c.updated||c.created))
   return `<button type="button" data-x="resumeRecent" data-v="${esc(c.id)}" aria-current="${active}" title="${esc(name)}">
    <span>${icon(c.pin?'pin':'chat',16)}<b>${esc(name)}</b>${active?icon('check',16):''}</span>
@@ -1217,7 +1546,7 @@ async function toggleRecent(b){
  $('#recentItems').textContent=msg('ui.loading_chat')
  if(matchMedia('(pointer:fine)').matches)input.focus()
  try{
-  const {items}=await studio('chat-list',{persona:'workbench'})
+  const {items}=listedChats(await studio('chat-list',{persona:'workbench'}))
   if(!panel.isConnected||panel.hidden)return
   input.oninput=()=>renderRecent(items)
   renderRecent(items)
@@ -1228,11 +1557,13 @@ async function resumeRecent(id){
  const panel=$('#recentChats'),seq=++chatSeq
  const data=await studio('chat-read',{persona:'workbench',id})
  if(!panel.isConnected||panel.hidden||seq!==chatSeq)return
+ if(data.chat?.id!==id||data.persona&&data.persona!=='workbench')throw Error(msg('api.chat_missing'))
  if(data.chat.archived){hideRecent(false);return toggleRecent($('[data-x=recentChats]'))}
  backSteps=[];returnControl()
+ const draft=switchDraft($('#conversation'),id)
  thread=data;floatId=current=id
  hermesChoices.set(id,data.choice||{})
- hideRecent(false);drawChat();$('.composer textarea')?.focus()
+ hideRecent(false);drawChat(draft);$('.composer textarea')?.focus()
 }
 async function navigateReply(value,id,index=thread?.messages.length-1,blocked=''){
  if(current!==id||persona()!=='workbench'||!(index>=0))return
@@ -1255,7 +1586,8 @@ async function navigateReply(value,id,index=thread?.messages.length-1,blocked=''
   if(opened&&guide.feedback?.id)guide.previous={type:guide.feedback.type,id:guide.feedback.id}
   return
  }
- update(opened?'opened':dirty&&unsavedPage()?'cancelled':'unavailable')
+ if(opened&&value==='check'&&workFeatures().check?.inPlace)update('completed')
+ else update(opened?'opened':dirty&&unsavedPage()?'cancelled':'unavailable')
 }
 async function chatAction(k,id,b){
  if(k==='guideNext'){
@@ -1276,7 +1608,21 @@ async function chatAction(k,id,b){
   returnControl();return
  }
  if(k==='pageAction')return navigateReply(id,current,[...$('.history').querySelectorAll('.reply')].indexOf(b.closest('.reply')))
- if(k==='rail'){$('.chatShell').classList.toggle('flip');return}
+ if(k==='rail'){$('.chatShell').classList.toggle('flip');syncRail();return}
+ if(k==='returnSending'){
+  if(!id||id!==sending)return
+  if(persona()===sendingPersona)return openChat(id)
+  if(floating&&unsavedPage()&&!await canLeave())return
+  if(id!==sending||!b.isConnected)return
+  if(floating)await closeFloat()
+  chatMode=sendingPersona==='workbench'?'workbench':'hermes'
+  current=id;thread=null;view='chat';archive=false
+  return workspace()
+ }
+ if(k==='reloadChat'){
+  if(await openChat(id)&&!floating&&floatId===id)floatId=''
+  return
+ }
  if(k==='float'){
   await choiceQueue.catch(()=>{})
   mainId=current;current=floatId;thread=null;floating=true;archive=false
@@ -1290,7 +1636,12 @@ async function chatAction(k,id,b){
  if(k==='new'||k==='chat')return jump(k==='new')
  if(k==='more')return more(b,id)
  await choiceQueue
- if(k==='select'){if(id===floatId){floatId=''}current=id;$('.chatShell').classList.remove('flip')}
+ if(!b?.isConnected)return
+ if(k==='select'){
+  $('.chatShell').classList.remove('flip');syncRail()
+  if(await openChat(id)&&id===floatId)floatId=''
+  return
+ }
  else if(k==='archiveList'){archive=!archive;current='';return workspace()}
  else if(k==='folder'||k==='rename'){
    const placeholder=k==='folder'?msg('ui.new_group_2'):msg('ui.rename_chat')
@@ -1301,9 +1652,16 @@ async function chatAction(k,id,b){
    return
  }else{
    if(k==='delete'&&!await askConfirm(msg('ui.delete_this_chat_extracted_knowledge_will_remain')))return
-   await studio('chat-'+k,{id})
+   const row=allChats.items.find(c=>c.id===id)
+   if(!row)return
+   const change=k==='archive'||k==='pin'?{enabled:row[k==='archive'?'archived':'pin']?'0':'1'}:{}
+   await studio('chat-'+k,{id,...change})
+   if(!$('#conversation')||!b.isConnected)return
    if(k==='delete')guides.delete(id)
-   if(current===id&&k!=='pin')current=''
+   if(current===id&&k!=='pin'){
+    $('#conversation').replaceChildren()
+    current='';thread=null
+   }
  }
  await openChat()
 }
@@ -1316,8 +1674,18 @@ async function manage(){
 async function runX(b){
  const k=b.dataset.x,id=b.dataset.v
  if(k==='configureHttp')return await window.openSiteSettings()
- if(k==='dismissHttp'){dismissedHttpSite=httpSite();b.closest('.httpNotice')?.remove();return}
+ if(k==='dismissHttp'){rememberHttpDismissal(httpSite());b.closest('.httpNotice')?.remove();return}
  if(k==='refresh')return refresh()
+ if(k==='retryProgress')return progress()
+ if(k==='refreshUsage')return refreshUsage()
+ if(k==='viewUsage')return Portal.usage()
+ if(k==='cancelKey'){
+  const f=b.closest('form')
+  f.ref.value=f.lastRef
+  f.key.value=f.label.value=''
+  showKey(f);f.ref.focus()
+  return
+ }
  if(k==='manage')return manage()
  if(k==='edit'){
    if(state.step==='home'&&!['install','profile','choose'].includes(id))return showPanel(id)
@@ -1340,21 +1708,19 @@ async function runX(b){
    await studio('disable');resetChat();return load()
  }
  if(k==='restart'){await studio('restart');return manage()}
- if(k==='upload')return photoDialog(id)
+ if(k==='upload'||k==='chooseAvatar')return photoDialog(id,k==='upload')
  if(k==='defaultPhoto'){if(id==='work')workAvatar='';else avatar='';renderPhoto(id);return}
  if(k==='role'){
   modelTarget(id)
   return chooseRole(id)
  }
  if(k==='roleNew')return editRole($('.roleModal'))
- if(k==='roleBack'){workFeedback({type:'model',id:modelRole},'cancelled');return $('.roleModal').close()}
+ if(k==='roleBack'){workFeedback({type:'model',id:modelRole},'cancelled',{action:true});return b.closest('dialog').close()}
  if(['reuse','resetRole','followRole','saveExtract'].includes(k)){
   const choice=$('#extractChoice')?.value
   const change=k==='saveExtract'?(['follow','off'].includes(choice)?{mode:choice}:{mode:'fixed',reuse:choice}):
    k==='reuse'?{reuse:$('#reuse').value}:k==='followRole'?{follow:'1'}:{reset:'1'}
-  const updated=await trackedAction({type:'model',id:modelRole},()=>studio('model',{role:modelRole,...change}))
-  if(b.isConnected)rolesUpdated(updated)
-  return
+  return saveModel(b,{role:modelRole,...change})
  }
  if(k==='signin')return signIn()
  if(k==='cancelLogin')return cancelLogin()
@@ -1363,45 +1729,114 @@ async function runX(b){
   b.textContent=msg('ui.checking')
   return pollChannels()
  }
- if(k==='bind'){checkBinding(id);return bind(id)}
- if(k==='cancelBind'){workFeedback({type:'channels',id:$('#authPanel')?.dataset.platform},'cancelled');probeToken++;resetBind();return}
+ if(k==='bind')return bind(id)
+ if(k==='cancelBind')return cancelBind()
+ if(k==='reloadChannels'){
+  if($('#authPanel form')&&unsavedPage()&&!await canLeave())return
+  return showChannels($('#authPanel').dataset.recheck==='saved')
+ }
  if(k==='unlink'){
-   if(!await askConfirm(msg('ui.disconnect')+platforms[id]+msg('ui.and_remove_local_authorization')))return
-   await studio('unlink',{platform:id});return showChannels()
+   const binding=bindingFor(id)
+   if(!await askConfirm(msg('ui.disconnect')+platforms[id]+msg('ui.and_remove_local_authorization'))||!b.isConnected)return
+   return channelAction(async panel=>{
+    await trackedAction({type:'channels',id},()=>studio('unlink',{platform:id,binding}))
+    if(panel.isConnected)return showChannels()
+   },true)
  }
  if(k==='forget'){
    if(!await askConfirm(msg('ui.remove_this_credential_from_openbao')))return
-   await studio('forget',{ref:id});await latest();return updateRefs()
+   const form=b.closest('form')
+   if(!form?.isConnected)return
+   await studio('forget',{ref:id})
+   const next=await api('state')
+   if(next&&b.isConnected&&form.isConnected){cfg().refs=next.assistant.refs;updateRefs()}
+   return
  }
  if(k==='preview'){
   const text=msg('ui.cogniva_connected_this_is_a_test_notification')
-  if(await askConfirm(msg('ui.send_to')+platforms[$('#notify').value]+(locale==='zh-CN'?'？':'?'),text,msg('ui.send'))){
-   $('#sendResult').hidden=true;b.dataset.pending='1';b.textContent=msg('ui.working_2');$('#notify').disabled=true
-   try{await studio('deliver',{text});$('#wxTip').hidden=true;$('#sendResult').hidden=false;$('#sendResult').textContent=msg(cfg().notify==='weixin'?'ui.wx_accepted':'ui.sent_to',{channel:platforms[cfg().notify]});b.textContent=msg('ui.test_again')}
-   catch(e){$('#wxTip').hidden=true;b.textContent=msg('ui.preview_and_send_a_test');$('#testSend').append($('#error'));throw e}
-   finally{delete b.dataset.pending;if($('#notify'))$('#notify').disabled=false}
-  }
-  return
+  const platform=cfg().notify,binding=bindingFor(platform)
+  if(!platform||$('#notify').value!==platform)return
+  if(!await askConfirm(msg('ui.send_to')+platforms[platform]+(locale==='zh-CN'?'？':'?'),text,msg('ui.send'))||!b.isConnected)return
+  return channelAction(async panel=>{
+   $('#sendResult').hidden=true;b.dataset.pending='1';b.textContent=msg('ui.working_2')
+   try{
+    await studio('deliver',{text,platform,binding})
+    if(!panel.isConnected)return
+    $('#wxTip').hidden=true;$('#sendResult').hidden=false
+    $('#sendResult').textContent=msg(platform==='weixin'?'ui.wx_accepted':'ui.sent_to',{channel:platforms[platform]})
+    b.textContent=msg('ui.test_again')
+   }catch(e){
+    if(!panel.isConnected)return
+    b.textContent=msg('ui.preview_and_send_a_test');$('#testSend').append($('#error'));throw e
+   }finally{delete b.dataset.pending}
+  })
  }
  if(k==='done')return state.step==='home'?manage():go('check')
  return chatAction(k,id,b)
 }
-function photoDialog(who){
+function photoDialog(who,upload=false){
+ const draft=$('[data-form=profile]')
+ const initial=draft?(who==='work'?workAvatar:avatar):who==='work'?cfg().workAvatar:who==='personal'?cfg().profile?.avatar:state.avatars?.[who]
+ const kind=who.split(':')[0]
+ const fallback=kind==='codex'?'/codex.png':kind==='dot'?'/openai.svg':kind==='grok'?'/grok.svg':'/hermes.png'
+ const options=state.avatarOptions||[]
+ const motion=src=>src.startsWith('/motion-')
+ const labels={builtin:msg('ui.avatar_builtin'),motion:msg('ui.avatar_motion'),upload:msg('ui.avatar_upload')}
+ const tabs=Object.keys(labels)
+ let selected=initial||'',tab=upload?'upload':motion(selected)?'motion':'builtin'
+
  const dialog=document.createElement('dialog')
  dialog.className='cropper'
  dialog.setAttribute('aria-labelledby','photoTitle')
  dialog.innerHTML=`<div class="row"><h2 id="photoTitle">${msg('ui.profile_picture')}</h2><button aria-label="${msg('ui.close')}" data-close>×</button></div>
+ <div class="avatarHeader"><img data-motion-preview class="avatarPreview portrait" src="${esc(selected||fallback)}" alt=""><button type="button" class="link" data-reset>${msg('ui.reset')}</button></div>
+ <div class="avatarTabs">${tabs.map(t=>`<button type="button" data-tab="${t}">${labels[t]}</button>`).join('')}</div>
+ <div class="avatarGrid"></div>
+ <div class="avatarUpload">
  <input type="file" accept="image/jpeg,image/png,image/webp" hidden>
  <button class="dropZone"><svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16v3q0 2 2 2h12q2 0 2-2v-3M12 16V3M6 9l6-6 6 6"/></svg>
  <b>${msg('ui.drop_an_image_here_or_click_to')}</b><small>JPG、PNG、WebP · ${msg('ui.up_to_10_mb')}</small></button>
  <div class="cropArea" hidden><div class="stage"><canvas width="640" height="640" tabindex="0" aria-label="${msg('ui.drag_or_use_arrow_keys_to_adjust')}"></canvas></div>
  <small>${msg('ui.drag_to_reposition')}</small>
  <div class="row zoom"><span>−</span><input aria-label="${msg('ui.zoom')}" type="range" min="1" max="4" step=".01" value="1"><span>＋</span></div></div>
- <p role="alert" hidden></p><div class="row"><button class="link" data-pick hidden>${msg('ui.choose_another')}</button><button class="link" data-close>${msg('ui.cancel')}</button><button class="primary" disabled>${msg('ui.use_picture')}</button></div>`
+ </div><p role="alert" hidden></p><div class="row"><button class="link" data-pick hidden>${msg('ui.choose_another')}</button><button class="link" data-close>${msg('ui.cancel')}</button><button class="primary" disabled>${msg('ui.use_picture')}</button></div>`
  document.body.append(dialog)
- const find=q=>dialog.querySelector(q),canvas=find('canvas'),ctx=canvas.getContext('2d')
+ const find=q=>dialog.querySelector(q),canvas=find('.cropArea canvas'),ctx=canvas.getContext('2d')
  const range=find('[type=range]'),file=find('[type=file]'),drop=find('.dropZone'),err=find('p'),ok=find('.primary')
  let bmp,offsetX=0,offsetY=0,drag,ver=0
+ const preview=find('.avatarPreview'),grid=find('.avatarGrid')
+ function previewAvatar(src){
+  preview.src=src||fallback
+  if(dialog.open)window.MotionAvatar?.sync()
+ }
+ function display(){
+  const uploading=tab==='upload'
+  find('.avatarUpload').hidden=!uploading
+  find('[data-pick]').hidden=!uploading||!bmp
+  grid.hidden=uploading
+  for(const b of dialog.querySelectorAll('[data-tab]'))b.setAttribute('aria-pressed',b.dataset.tab===tab)
+  if(!uploading){
+   grid.innerHTML=options.filter(src=>motion(src)===(tab==='motion')).map((src,i)=>
+    `<button type="button" aria-pressed="${src===selected}" aria-label="${labels[tab]} ${i+1}" data-src="${esc(src)}"><img alt="" src="${esc(src)}"></button>`).join('')
+  }
+  preview.hidden=uploading&&!!bmp
+  previewAvatar(selected)
+  find('[data-reset]').disabled=!selected&&!uploading
+  ok.disabled=uploading?!bmp:selected===(initial||'')
+  err.hidden=true
+ }
+ for(const b of dialog.querySelectorAll('[data-tab]'))b.onclick=()=>{ver++;tab=b.dataset.tab;display()}
+ grid.onclick=e=>{
+  const b=e.target.closest('[data-src]')
+  if(!b)return
+  selected=b.dataset.src
+  previewAvatar(selected)
+  for(const item of grid.children)item.setAttribute('aria-pressed',item===b)
+  ok.disabled=selected===initial
+  find('[data-reset]').disabled=false
+ }
+ find('[data-reset]').onclick=()=>{ver++;selected='';tab='builtin';display()}
+ display()
  function draw(){
   const scale=640/Math.min(bmp.width,bmp.height)*Number(range.value)
   const x=(bmp.width*scale-640)/2,y=(bmp.height*scale-640)/2
@@ -1410,20 +1845,20 @@ function photoDialog(who){
   ctx.drawImage(bmp,offsetX-x,offsetY-y,640+2*x,640+2*y)
  }
  async function read(f){
-  if(!f)return
+  if(!f||file.disabled)return
   const req=++ver
-  err.hidden=true
+  err.hidden=true;ok.disabled=true
   try{
    if(!['image/jpeg','image/png','image/webp'].includes(f.type)||f.size>10485760)throw Error()
    const next=await createImageBitmap(f)
    if(!dialog.open||req!==ver){next.close();return}
    bmp?.close();bmp=next;offsetX=offsetY=0;range.value=1;draw()
    drop.hidden=true;find('.cropArea').hidden=false;find('[data-pick]').hidden=false
-   ok.disabled=false;canvas.focus()
-  }catch{err.hidden=false;err.textContent=msg('ui.use_a_valid_jpg_png_or_webp')}
+   tab='upload';display();canvas.focus()
+  }catch{if(req===ver){ok.disabled=tab==='upload'?!bmp:selected===initial;err.hidden=false;err.textContent=msg('ui.use_a_valid_jpg_png_or_webp')}}
  }
  dialog.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>dialog.close())
- dialog.onclose=()=>{bmp?.close();dialog.remove()}
+ dialog.onclose=()=>{bmp?.close();dialog.remove();window.MotionAvatar?.sync()}
  drop.onclick=find('[data-pick]').onclick=()=>file.click()
  file.onchange=()=>{read(file.files[0]);file.value=''}
  dialog.ondragover=e=>{e.preventDefault();drop.classList.add('over')}
@@ -1444,17 +1879,45 @@ function photoDialog(who){
   offsetY+=({ArrowDown:10,ArrowUp:-10}[e.key]||0);draw()
  }
  range.oninput=draw
- ok.onclick=()=>{
-  const out=document.createElement('canvas')
-  out.width=out.height=320
-  out.getContext('2d').drawImage(canvas,0,0,320,320)
-  let src=out.toDataURL('image/webp',.89)
-  if(src.length>=240000)src=out.toDataURL('image/jpeg',.8)
-  if(who==='work')workAvatar=src;else avatar=src
-  renderPhoto(who)
+ ok.onclick=async()=>{
+  let src=selected
+  if(tab==='upload'){
+   if(!bmp)return
+   const out=document.createElement('canvas')
+   out.width=out.height=320
+   out.getContext('2d').drawImage(canvas,0,0,320,320)
+   src=out.toDataURL('image/webp',.89)
+   if(src.length>=240000)src=out.toDataURL('image/jpeg',.8)
+  }
+  if(draft){
+   if(!draft.isConnected)return dialog.close()
+   if(who==='work')workAvatar=src;else avatar=src
+   renderPhoto(who)
+  }else{
+   const controls=dialog.querySelectorAll('button,input')
+   controls.forEach(b=>b.disabled=true)
+   dialog.oncancel=e=>e.preventDefault()
+   try{
+    const epoch=sessionEpoch
+    await studio('avatar',{id:who,avatar:src})
+    if(epoch!==sessionEpoch||!dialog.open||!state)return
+    if(who==='personal')cfg().profile.avatar=src
+    else if(who==='work')cfg().workAvatar=src
+    else (state.avatars??={})[who]=src
+    for(const node of root.querySelectorAll('.avatarButton')){
+     if(node.dataset.v===who)node.innerHTML=who==='personal'?portrait():who==='work'?workPortrait():memberPicture(kind,who)
+    }
+   }catch(e){
+    controls.forEach(b=>b.disabled=false)
+    dialog.oncancel=null
+    display();err.hidden=false;err.textContent=e.message
+    return
+   }
+  }
   dialog.close()
  }
  dialog.showModal()
+ window.MotionAvatar?.sync()
 }
 
 root.addEventListener('click',e=>{
@@ -1473,26 +1936,31 @@ root.addEventListener('change',async e=>{
  if(f.name==='ref'&&f.form?.dataset.form==='model')showKey(f.form)
  if(f.id==='modelList')selectModel()
  if(['hermesModel','hermesEffort','hermesSpeed'].includes(f.id))changeHermes(f.id)
- if(f.dataset.home){
-  const section=f.closest('section'),key=f.dataset.home
-  const switches=section.querySelectorAll('input')
-  switches.forEach(i=>i.disabled=true);gateChannels()
+ if(f.dataset.home)await channelAction(async panel=>{
+  const platform=f.dataset.home
   try{
-   await studio('home',{platform:key,enabled:f.checked?'1':'0'})
-   await showChannels()
-  }catch(ex){f.checked=!f.checked;section.append($('#error'));throw ex}
-  finally{switches.forEach(i=>i.disabled=false);gateChannels()}
- }
- if(f.id==='notify'){
-  f.disabled=true;gateChannels()
+   await trackedAction({type:'channels',id:platform},()=>studio('home',{platform,binding:bindingFor(platform),enabled:f.checked?'1':'0'}))
+  }catch(ex){if(channelRejected(ex))f.checked=!f.checked;throw ex}
+  if(panel.isConnected)await showChannels()
+ },true)
+ if(f.id==='notify')await channelAction(async panel=>{
+  const platform=f.value
   try{
-   await trackedAction({type:'channels'},()=>studio('notify',{platform:f.value}))
-   cfg().notify=f.value
-   $('#sendResult').hidden=true;$('#testSend').hidden=!f.value;$('#wxTip').hidden=f.value!=='weixin';gateChannels()
+   await trackedAction({type:'channels',id:platform},()=>studio('notify',{platform,binding:bindingFor(platform)}))
+   if(!panel.isConnected)return
+   cfg().notify=platform
+   $('#sendResult').hidden=true;$('#testSend').hidden=!platform;$('#wxTip').hidden=platform!=='weixin'
    $('[data-x=preview]').textContent=msg('ui.preview_and_send_a_test')
-  }catch(ex){f.value=cfg().notify||'';throw ex}finally{f.disabled=false;gateChannels()}
+  }catch(ex){if(channelRejected(ex))f.value=cfg().notify||'';throw ex}
+ },true)
+ if(f.dataset.chat){
+  const id=f.dataset.chat,prior=allChats.items.find(c=>c.id===id)?.folder||''
+  f.disabled=true
+  try{await studio('chat-move',{id,value:f.value})}
+  catch(ex){f.value=prior;throw ex}
+  finally{f.disabled=false}
+  if(f.isConnected)await openChat()
  }
- if(f.dataset.chat){await studio('chat-move',{id:f.dataset.chat,value:f.value});await openChat()}
  }catch(ex){error(ex)}
 })
 root.addEventListener('keydown',e=>{
@@ -1506,26 +1974,20 @@ root.addEventListener('submit',e=>{
  e.preventDefault()
  const data=Object.fromEntries(new FormData(f))
  const b=f.querySelector('button:not([type=button])')
- perform(b,async()=>{
+ const submitting=perform(b,async()=>{
   if(k==='profile'||k==='model'){
    if(k==='profile')Object.assign(data,{avatar,workAvatar})
    const label=b.textContent
    if(k==='model'){
     Object.assign(data,modelData(f))
-    if(savedModel(data)&&!$('#loginStep')?.textContent)return $('.roleModal').close()
     b.textContent=msg('ui.verifying')
+    try{return await saveModel(b,data)}finally{b.textContent=label}
    }
    const pageId=generation
-   let updated
-   try{updated=k==='model'?await trackedAction({type:'model',id:modelRole},()=>studio(k,data)):await studio(k,data)}
-   catch(ex){
-    if(k==='model'&&f.isConnected)f.querySelector('.actions').before($('#error'))
-    throw ex
-   }finally{b.textContent=label}
-   if(pageId!==generation)return
+   const updated=await studio(k,data)
+   if(pageId!==generation||!f.isConnected)return
    if(!updated.assistant)return load()
    Object.assign(state,updated)
-   if(k==='model')return rolesUpdated(updated)
    if(state.step==='home'&&cfg().model)return manage()
    if(state.step!=='home')state.step='model'
    return setupView('model')
@@ -1535,7 +1997,12 @@ root.addEventListener('submit',e=>{
    b.textContent=msg('ui.checking')
    f.querySelector('[role=alert]')?.remove()
    checkBinding(data.platform)
-   try{await studio('bind',data)}catch(err){
+   try{
+    await channelAction(async panel=>{
+     await studio('bind',{...data,binding:bindingFor(data.platform)})
+     if(f.isConnected&&panel.isConnected)await showChannels()
+    },true)
+   }catch(err){
     if(!f.isConnected)return
     workFeedback({type:'channels',id:data.platform},'failed')
     const dot=$('#dot-'+data.platform)
@@ -1544,56 +2011,92 @@ root.addEventListener('submit',e=>{
     problem.className='bad';problem.setAttribute('role','alert');problem.textContent=err.message
     b.parentElement.before(problem)
     return
-   }finally{b.textContent=label}
-   if(f.isConnected)return showChannels()
+   }finally{
+    b.textContent=label
+   }
    return
   }
   if(k==='folder'||k==='rename'){
-   await studio('chat-'+k,{id:f.dataset.id,value:data.title,name:data.title});f.remove();return openChat()
+   await studio('chat-'+k,{id:f.dataset.id,value:data.title,name:data.title})
+   if(f.isConnected){f.remove();return openChat()}
   }
-  if(k==='say'&&data.question.trim()&&!sending){
-   const origin=pageStamp()
-   if(persona()==='workbench'&&!meta.roles){
-    await ensureModelRoles()
-    if(!f.isConnected)return
+  if(k==='say'&&data.question.trim()&&!chatBlocked()&&f.dataset.id===current&&f.isConnected){
+   const origin=pageStamp(),epoch=sessionEpoch,selected=hermesChoices.get(hermesKey())
+   const reference=topicSelection.get(f),sourcePage=generation
+   const implicit=persona()==='workbench'&&!reference
+   const source=implicit&&JSON.stringify(currentObject())
+   const changed=()=>reference!==topicSelection.get(f)||implicit&&(generation!==sourcePage||JSON.stringify(currentObject())!==source)
+   const confirmTarget=()=>{
+    if(!changed())return true
+    chatNotice(f.closest('#conversation'),msg('ui.object_changed'))
+    return false
    }
+   if(persona()==='workbench'&&!meta.roles)await ensureModelRoles()
+   await choiceQueue
+   if(!f.isConnected||f.dataset.id!==current||chatBlocked()||epoch!==sessionEpoch||selected!==hermesChoices.get(hermesKey())||!confirmTarget())return
    const model=$('#hermesModel')?.value||'',effort=$('#hermesEffort')?.value||'',speed=$('#hermesSpeed')?.value||'',context=persona()==='workbench'?assistantPage():null
-   if(current)await choiceQueue
-   else{
-    const starting=choiceQueue.then(startChat)
+   if(!current){
+    const starting=choiceQueue.then(()=>startChat(f))
     choiceQueue=starting.catch(()=>{})
     await starting
    }
+   if(!f.isConnected||f.dataset.id!==current||chatBlocked()||!current||epoch!==sessionEpoch||!confirmTarget())return
    const id=current
    if(context?.object){
     const guide=guideFor(id)
     if(context.reference||!guide.previous||!guide.value)guide.previous=context.object
     if(context.reference)guide.source={generation,restore:context.reference.restore}
    }
-   const turn=thread?.messages?.length||0,epoch=sessionEpoch
-   sending=id;sentText=data.question
-   drawChat()
+   const turn=thread?.messages?.length||0
+   const original=readDraft()
+   if(original.value===data.question)original.value=''
+   const conversation=f.closest('#conversation')
+   sending=id;sendingPersona=persona();sentText=data.question
+   drawChat({value:original.value})
    let reply
    try{reply=await studio('chat-say',{id,persona:persona(),model,effort,speed,value:data.question,page:context?.info||''})}
    catch(ex){
+    if(epoch!==sessionEpoch)return
+    sending=sentText=''
+    const uncertain=!ex.code||ex.code==='api.reply_pending'
     if(current===id&&$('#conversation')){
-     sending=sentText=''
-     const value=$('.composer textarea')?.value||data.question
-     drawChat();$('.composer textarea').value=value
+     const draft=readDraft()||{}
+     if(uncertain||draft.value){
+      thread={...thread,messages:thread?.messages||[],unconfirmed:data.question,pending:uncertain}
+     }else draft.value=data.question
+     if(!draft.topic)draft.topic=original.topic
+     drawChat(draft)
+     if(!uncertain)chatNotice($('#conversation'),ex.message)
+    }else{
+     // Keep failed text and any newer draft with A, never publish A's error into B.
+     const draft=chatDrafts.get(conversation)?.get(id)
+     if(draft){
+      if(uncertain||draft.value)draft.unconfirmed=data.question
+      else{draft.value=data.question;draft.topic=original.topic}
+      draft.turn=turn
+      if(!uncertain)draft.rejection=ex.message
+     }
+     syncSend()
     }
-    throw ex
+    return
    }
-   finally{sending=sentText='';if($('.composer button[type=submit]'))$('.composer button[type=submit]').disabled=false}
+   if(epoch!==sessionEpoch)return
+   sending=sentText=''
+   syncSend()
    const target=context&&automaticTarget(reply?.answer)
    if(target&&epoch===sessionEpoch&&(current!==id||!$('#conversation')))stepResult(guideFor(id),target,turn,'stale')
    if(current===id&&$('#conversation')){
-    const input=$('.composer textarea')
-    await openChat()
-    if(current===id&&input?.value&&$('.composer textarea'))$('.composer textarea').value=input.value
+    const box=$('#conversation')
+    const loading=box.getAttribute('aria-busy')==='true'
+    thread={...thread,messages:[...(thread?.messages||[]),{question:data.question,answer:reply.answer}]}
+    drawChat(readDraft())
+    if(loading){chatNotice(box,msg('ui.loading_chat'));return}
+    if(!await openChat(id,true)||current!==id)return
     if(target&&thread?.messages.length===turn+1&&thread.messages[turn]?.answer===reply.answer)
      await navigateReply(target,id,thread.messages.length-1,unsavedPage()?'unsaved':editingPage()||origin!==pageStamp()?'stale':'')
    }
   }
  })
+ if(k==='bind')submitting.finally(gateChannels)
 })
 window.addEventListener('DOMContentLoaded',()=>load().catch(e=>{login();error(e)}),{once:true})

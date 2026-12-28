@@ -4,7 +4,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
  const colors=['#4367dc','#009482','#8256ce','#ca8125','#cf5874','#387eac']
  const palette=type=>colors[Array.from(type).reduce((a,c)=>(a*31+c.codePointAt(0))%65521,0)%colors.length]
  let all=[],more=false,offset=0,unreadable=0,filter='',query='',pick='',closed=false,article=0,frame=0
- let start=0
+ let start=0,context=null
  let move=null,scale=1,x=0,y=0,nodes=[],lines=[],world=null,svg=null
  const $=s=>container.querySelector(s)
  const text=(v,max=18)=>esc(v.length>max?v.slice(0,max-1)+'…':v)
@@ -20,6 +20,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
  }
  function draw(){
   if(closed||!container.isConnected)return
+  context=null;article++
   cancelAnimationFrame(frame)
   const types=new Map(all.map(e=>[e.type,e.label]))
   let relevant=all.filter(e=>(!filter||filter===e.type)&&(!focus||e.refs.includes(focus)))
@@ -48,10 +49,10 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
      <small>${t('mapHelp')}</small></div>
     </div><div class="aGraphReader" hidden></div>`
   $('.mapControls select').onchange=e=>{filter=e.target.value;start=0;pick='';draw()}
-  $('.mapControls form').onsubmit=e=>{e.preventDefault();query=e.target.elements[0].value.trim();start=0;pick='';draw()}
+  $('.mapControls form').onsubmit=e=>{e.preventDefault();e.stopPropagation();query=e.target.elements[0].value.trim();start=0;pick='';draw()}
   $('.mapControls input').onsearch=e=>{if(!e.target.value){query='';draw()}}
   if(!nodes.length){
-   $('.mapArea').innerHTML=`<div class="aEmpty"><i>${icon('net',26)}</i><strong>${t(!all.length?'noEdges':focus?'noMatch':'noResults')}</strong>${!all.length?`<p>${t('noEdgesHelp')}</p>${button('compile',t('compile'),'sliders','isBlue')}`:button('map-global',t('global'),'net')}</div>`
+   $('.mapArea').innerHTML=`<div class="aEmpty"><i>${icon('net',26)}</i><strong>${t(more?'partialGraph':!all.length?'noEdges':focus?'noMatch':'noResults')}</strong>${more?'':!all.length?`<p>${t('noEdgesHelp')}</p>${button('compile',t('compile'),'sliders','isBlue')}`:button('map-global',t('global'),'net')}</div>`
    return
   }
   const dense=nodes.length>40
@@ -72,7 +73,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
   $('.mapArea').innerHTML=`<svg viewBox="0 0 1000 610" class="mapCanvas" aria-label="${t('graph')}">
     <defs><marker id="arrLink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#7891c5"/></marker></defs>
     <g class="mapWorld">
-     ${lines.map(l=>`<g class="mapLine" data-link="${l.i}"><title>${esc(l.e.source+' → '+l.e.label+' → '+l.e.target)}</title>
+     ${lines.map(l=>`<g class="mapLine" tabindex="0" role="button" aria-label="${esc(l.e.source+' → '+l.e.label+' → '+l.e.target)}" data-link="${l.i}"><title>${esc(l.e.source+' → '+l.e.label+' → '+l.e.target)}</title>
       <path stroke="${palette(l.e.type)}" marker-end="url(#arrLink)"/><text>${text(l.e.label,14)}</text></g>`).join('')}
      ${nodes.map(n=>`<g class="mapNode" role="button" tabindex="0" aria-label="${esc(n.name)}" data-node="${n.id}">
        <title>${esc(n.name)}</title><circle r="${n.radius+9}" fill="${palette(n.type)}" opacity=".12"/>
@@ -156,11 +157,15 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    const p=project(e);x+=p.x-move.x;y+=p.y-move.y;move=p;zoom()
   }
   svg.onpointerup=svg.onpointercancel=()=>move=null
-  svg.onkeydown=e=>{if(e.key==='Enter'||e.key===' '){e.preventDefault();activate(e.target)}}
+  svg.onkeydown=e=>{
+   if(e.key==='Enter'||e.key===' '){e.preventDefault();activate(e.target);return}
+   const delta={ArrowLeft:[40,0],ArrowRight:[-40,0],ArrowUp:[0,40],ArrowDown:[0,-40]}[e.key]
+   if(delta){e.preventDefault();x+=delta[0];y+=delta[1];zoom()}
+  }
   if(pick&&byName.has(pick))inspect(pick)
  }
  function inspect(name){
-  pick=name;article++
+  pick=name;article++;context=null
   const box=$('.aGraphReader')
   const selected=lines.filter(l=>l.e.source===name||l.e.target===name)
   box.hidden=false
@@ -175,9 +180,9 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
  async function read(uri){
   const box=$('.aGraphReader'),n=++article
   if(!box)return
-  box.hidden=false
+  box.hidden=false;context=null
   box.innerHTML=`<div class="aArticleBar">${button('map-node',t('back'),'prev','',pick)}${symbol('map-close','close','close')}</div><div class="mapText">${t('loading')}</div>`
-  try{const html=await readArticle(uri);if(!closed&&n===article&&$('.mapText'))$('.mapText').innerHTML=html}
+  try{const doc=await readArticle(uri);if(!closed&&n===article&&$('.mapText')){context=doc.context;$('.mapText').innerHTML=doc.html}}
   catch(e){if(!closed&&n===article&&$('.mapText'))$('.mapText').textContent=e.message}
  }
  function activate(target){
@@ -200,7 +205,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    case 'map-fit':return fit()
    case 'map-source':return read(v)
    case 'map-read':return read('viking://resources/compiled/graph/entities/'+v+'.md')
-   case 'map-close':pick='';article++;$('.aGraphReader').hidden=true;container.querySelectorAll('.mapOn').forEach(el=>el.classList.remove('mapOn'))
+   case 'map-close':context=null;pick='';article++;$('.aGraphReader').hidden=true;container.querySelectorAll('.mapOn').forEach(el=>el.classList.remove('mapOn'))
   }
  }
  async function load(){
@@ -214,7 +219,20 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    if(all.length&&!query&&!focus&&!filter&&page.edges.length&&all.length%300===0)start=all.length
    all.push(...page.edges);unreadable+=page.unreadable;offset=page.offset;more=page.more
    draw()
-  }catch(e){if(!closed)container.innerHTML=`<div class="aEmpty">${esc(e.message)}${button('map-more',t('retry'),'refresh')}</div>`}
+  }catch(e){context=null;article++;if(!closed)container.innerHTML=`<div class="aEmpty">${esc(e.message)}${button('map-more',t('retry'),'refresh')}</div>`}
  }
- return {load,read,destroy(){closed=true;cancelAnimationFrame(frame);container.onclick=null}}
+ function bookmark(){
+  return {focus,query,filter,start,pick,scale,x,y,uri:context?.id,position:$('.aGraphReader')?.scrollTop}
+ }
+ async function restore(saved){
+  if(closed||!saved||!$('.mapArea'))return
+  ;({focus,query,filter,start,pick}=saved)
+  draw()
+  if(svg?.isConnected){
+   scale=saved.scale;x=saved.x;y=saved.y;zoom()
+   if(saved.uri&&$('.aGraphReader h2'))await read(saved.uri)
+   if(!closed&&$('.aGraphReader'))$('.aGraphReader').scrollTop=saved.position||0
+  }
+ }
+ return {load,read,bookmark,restore,current:()=>context,destroy(){closed=true;cancelAnimationFrame(frame);container.onclick=null}}
 }

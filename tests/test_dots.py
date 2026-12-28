@@ -36,7 +36,7 @@ class Board:
                 self.phase="pairing"
                 return dict(instructions="Connect the private Paperclip Dot plugin.",pairingCode="EXAMPLE",expiresAt="2030-01-01T09:30:00Z")
             phase=self.phase
-            b=dict(id=binding,status="ready" if phase in ("expired","ready") else phase,
+            b=dict(id=binding,agentId=agent,companyId="test",providerKind="openai_dot",status="ready" if phase in ("expired","ready") else phase,
                    connected=phase not in ("new","pairing"),subscriptionExpired=phase=="expired",
                    subscriptionVerified=phase in ("ready","checking","subscribe"),
                    hasPendingChallenge=phase=="checking",wakeVerified=phase=="ready")
@@ -50,10 +50,12 @@ class Board:
         if path=="issues/"+issue:return self.tasks[0]
         if path=="issues/"+issue+"/comments":
             self.tasks[0]["status"]="in_progress"
-            self.comments.append(dict(id=str(uuid.uuid4()),body=data["body"],authorUserId="owner"))
+            self.comments.append(dict(id=str(uuid.uuid4()),issueId=issue,companyId="test",body=data["body"],authorUserId="owner"))
             return self.comments[-1]
         if path=="issues/"+issue+"/comments?order=asc":return self.comments
-        if path=="issues/"+issue+"/runs?view=recent":return [dict(id=binding,agentId=agent,status="succeeded")]
+        if path=="issues/"+issue+"/runs?view=recent":
+            if self.comments:return []
+            return [dict(id=binding,agentId=agent,status="succeeded")]
         if path=="heartbeat-runs/"+binding:return dict(agentId=agent,companyId="test",nativeIssueId=issue,
             resultJson=dict(result=dict(summary="Original summary"),internal="not visible"))
         raise AssertionError(path)
@@ -69,6 +71,18 @@ class Dots(unittest.TestCase):
     def setUp(self):
         self.db=sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
+        import delivery
+        self.enterContext(patch.object(delivery,"reply_address",side_effect=delivery.address,create=True))
+        # These fixtures have no native tool profile. Grant contracts live in test_pair_tools.
+        self.enterContext(patch.object(cloud,"bind_tools",return_value=None))
+        self.enterContext(patch.object(cloud,"read",return_value=dict(hermes="hermes",company="test")))
+        self.enterContext(patch.object(cloud.desktop,"vault",return_value=dict(agent="hermes",company="test",token="fixture")))
+        def assistant(c,path,data=None):
+            result=self.pc(path,data)
+            if data and path==prefix+"issues":result.update(createdByAgentId=c["agent"],createdByUserId=None)
+            elif data and path.endswith("/comments"):result.update(authorAgentId=c["agent"],authorUserId=None)
+            return result
+        self.enterContext(patch.object(cloud.desktop,"pc",side_effect=assistant))
         self.pc=Board()
         setup(self.db,self.pc)
         for p in (patch.object(cloud,"ORIGIN",origin),patch.object(cloud,"management",return_value=(prefix,self.pc)),
@@ -120,7 +134,9 @@ class Dots(unittest.TestCase):
         t=self.handle("send",prompt="Explore")
         self.assertEqual(self.assist("dots_list")["items"][0]["id"],t["id"])
         self.handle("send",id=t["id"],prompt="Update")
-        self.assertEqual(self.pc.posts[-1][1],dict(body="Update",reopen=False))
+        self.assertEqual(self.pc.posts[-1][1]["body"],"Update")
+        self.assertFalse(self.pc.posts[-1][1]["reopen"])
+        self.assertTrue(uuid.UUID(self.pc.posts[-1][1]["clientRequestId"]))
         self.pc.reply("First reply")
         self.pc.phase="expired"
         self.assertEqual(self.handle("read",id=issue)["messages"][-1]["text"],"First reply")
@@ -153,7 +169,8 @@ class Dots(unittest.TestCase):
                  "/comments?order=desc&limit=50","/comments?order=asc"))),patch.object(team,"vault",return_value=actor):
             out=portal.details(actor,dict(id=issue))
             self.assertEqual([r["body"] for r in out["messages"]],["Original summary"])
-            self.assertEqual(team.execute(self.db,"hermes","result",dict(issue=issue))["replies"],["Original summary"])
+            # Changing the native creator cannot turn a personal task into a delegation.
+            with self.assertRaises(ValueError):team.execute(self.db,"hermes","result",dict(issue=issue))
             self.pc.reply("Original comment")
             out=portal.details(actor,dict(id=issue))
             self.assertEqual([r["body"] for r in out["messages"]],["Original comment"])

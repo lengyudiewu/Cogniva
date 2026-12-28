@@ -1,4 +1,5 @@
 """Owner-only staging for portable content and the separate encrypted vault."""
+from contextlib import nullcontext
 import json
 from pathlib import Path
 import re
@@ -10,6 +11,7 @@ import time
 import zipfile
 import zlib
 
+import archive
 import plans
 from studio import Issue, ensure
 
@@ -47,6 +49,9 @@ def begin(folder, sid, data):
     kind, size = data["kind"], int(data["size"])
     ensure(kind in ("content", "safe") and size > 0, "api.invalid")
     ensure(sid not in uploads, "api.migration_pending")
+    if kind == "safe":
+        import migration_safe
+        ensure(size <= migration_safe.LIMIT, "api.migration_safe_size")
     if not uploads:
         # Remove orphaned staging files after an unclean server restart.
         for path in folder.glob("*.part"):
@@ -94,14 +99,14 @@ def append(sid, item, env):
             raise
 
 
-def run(db, item, data, apply):
+def run(db, item, data, apply, writing=lambda: None):
     ensure(data.get("policy", "skip") == "skip", "api.invalid")
     path = item["path"]
     ensure(path.stat().st_size == item["size"], "api.migration_offset")
     if item["kind"] == "safe":
         ensure(data.get("passphrase") and not data.get("scopes"), "api.invalid")
         import migration_safe
-        return migration_safe.run(db, path, data["passphrase"], apply=apply)
+        return migration_safe.run(db, path, data["passphrase"], apply=apply, writing=writing)
 
     meta = item["meta"]
     scopes = data["scopes"].split(",")
@@ -109,12 +114,15 @@ def run(db, item, data, apply):
            and len(scopes) == len(set(scopes)), "api.migration_scope")
     import migration_ov, migration_local
     result = dict(added=0, skipped=0, conflicts=0, items=[], warnings=[])
+    redirects = {}
     with zipfile.ZipFile(path) as bundle:
-        migration_local.check_ready(bundle, scopes)
+        migration_local.check_ready(bundle, scopes, meta)
         if not apply:
             ensure(bundle.testzip() is None, "api.backup_corrupt")
-        for module in (migration_ov, migration_local):
-            part = module.run(db, bundle, meta, scopes, apply=apply, policy="skip")
+        plan = migration_local.prepare_sources(bundle, meta, scopes)
+        for module, args in ((migration_ov, dict(groups=plan[0])), (migration_local, dict(plan=plan))):
+            part = module.run(db, bundle, meta, scopes, apply=apply, policy="skip",
+                              redirects=redirects, writing=writing, **args)
             for key in ("added", "skipped", "conflicts"):
                 result[key] += part[key]
             result["items"] = (result["items"] + part["items"])[:20]
@@ -178,8 +186,22 @@ def handle(db, state, sid, action, data, env):
                 ensure(data.get("proof") and item.get("preview") == (data["proof"], scopes),
                        "api.migration_stale")
                 del item["preview"]
-                result = run(db, item, data, True)
-                db.commit()
+                dirty = False
+                def writing():
+                    nonlocal dirty
+                    dirty = True
+                try:
+                    # Keep the backup worker out until the local commit too.
+                    guard = archive.transfer(restore="history" in scopes.split(",")) if item["kind"]=="content" else nullcontext()
+                    with guard:
+                        result = run(db, item, data, True, writing)
+                        db.commit()
+                except Exception as exc:
+                    db.rollback()
+                    if dirty:
+                        item["partial"] = True
+                        raise Issue("api.migration_partial") from exc
+                    raise
                 discard(sid)
                 return result
             item.pop("preview", None)
@@ -190,6 +212,8 @@ def handle(db, state, sid, action, data, env):
         else:
             ensure(action in ("begin", "status"), "api.invalid")
         info = dict(id=item["id"], kind=item["kind"], size=item["size"], offset=item["path"].stat().st_size)
+        if item.get("partial"):
+            info["partial"] = True
         if "meta" in item:
             info["scopes"] = item["meta"]["scopes"]
         return info

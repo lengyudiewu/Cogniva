@@ -183,6 +183,33 @@ class PairTools(unittest.TestCase):
         self.assertEqual([p.split("/")[-1] for p,_,_ in self.mutations],["bind","grok-binding","grok-binding"])
         self.assertEqual(cloud.member(self.db,"grok",other)[1],"Other")
 
+    def test_rotating_existing_pairing_keeps_the_shared_bot(self):
+        self.setup_role("grok")
+        self.db.execute("INSERT INTO grok_route VALUES(1,?)",(self.agent,))
+        self.db.execute("INSERT INTO external_members VALUES(?,?,?)",("grok:other",uid(),"Other"))
+        self.db.commit()
+        for extra in (dict(route="named"),{}):
+            pair=cloud.handle(self.db,"invite",dict(provider="grok",bot=self.agent,binding=self.bid,**extra))
+            self.assertEqual(pair["phase"],"pairing")
+            self.assertEqual(cloud.shared_bot(self.db),self.agent)
+
+    def test_stale_shared_route_does_not_replace_new_choice(self):
+        self.setup_role("grok")
+        self.bid=self.current=None
+        other=uid()
+        self.db.execute("INSERT INTO grok_route VALUES(1,?)",(other,))
+        with self.assertRaises(cloud.Problem):
+            cloud.handle(self.db,"invite",dict(provider="grok",bot=self.agent,route="shared",previousShared=""))
+        self.assertEqual(cloud.shared_bot(self.db),other)
+        self.assertFalse(self.mutations)
+
+    def test_enrollment_pins_binding_without_waiting_for_a_status_reader(self):
+        with patch.multiple(cloud.public_site,ENABLED=True,origin=lambda:origin):
+            cloud.link_schema(self.db)
+            pair=self.invite()
+            self.assertEqual(self.db.execute("SELECT runner_origin,runner_binding FROM external_members").fetchone(),
+                             (origin,pair["binding"]))
+
     def test_first_read_empty_then_drift_does_not_switch_shared_bot(self):
         self.setup_role("grok")
         other=uid()
@@ -220,6 +247,41 @@ class PairTools(unittest.TestCase):
             else:self.assertIn(self.link,self.links)
             request["binding"]=new
             self.assertNotEqual(cloud.handle(self.db,"invite",request)["binding"],new)
+
+    def test_revoke_resumes_after_delete_and_does_not_clear_replacement_route(self):
+        self.setup_role("grok")
+        self.db.execute("INSERT INTO grok_route VALUES(1,?)",(self.agent,))
+        self.db.commit()
+        def interrupted(path,data=None,method=None):
+            reply=self.call(path,data,method)
+            if method=="DELETE":raise TimeoutError()
+            return reply
+        form=dict(provider="grok",bot=self.agent,binding=self.bid)
+        with patch.object(cloud,"management",return_value=(self.prefix,interrupted)):
+            with self.assertRaises(TimeoutError):cloud.handle(self.db,"disconnect",form)
+        state=cloud.handle(self.db,"state",form)
+        self.assertTrue(state.get("cleanup"))
+        self.assertIsNone(cloud.shared_bot(self.db))
+        with self.assertRaises(cloud.Problem):self.invite()
+        other=uid()
+        self.db.execute("INSERT OR REPLACE INTO grok_route VALUES(1,?)",(other,))
+        self.assertTrue(cloud.handle(self.db,"disconnect",form)["ok"])
+        self.assertEqual(cloud.shared_bot(self.db),other)
+        self.assertNotIn(self.link,self.links)
+        self.assertEqual(sum(method=="DELETE" for _,_,method in self.mutations),1)
+
+    def test_revoke_does_not_unbind_replacement_grant(self):
+        def interrupted(path,data=None,method=None):
+            if path.endswith("/unbind"):raise TimeoutError()
+            return self.call(path,data,method)
+        form=dict(provider="dot",bot=self.agent,binding=self.bid)
+        with patch.object(cloud,"management",return_value=(self.prefix,interrupted)):
+            with self.assertRaises(TimeoutError):cloud.handle(self.db,"disconnect",form)
+        self.link["id"]=uid()
+        state=cloud.handle(self.db,"state",form)
+        self.assertTrue(state.get("cleanup"))
+        with self.assertRaises(cloud.Problem):cloud.handle(self.db,"disconnect",form)
+        self.assertIn(self.link,self.links)
 
     def test_explicit_stale_id_checked_before_invitation_or_settings_write(self):
         for local in (True,False):
@@ -300,6 +362,7 @@ class PairTools(unittest.TestCase):
         orig=self.call
         created=False
         active=False
+        status="idle"
         installs=[]
         connection=uid()
         proof=json.dumps(dict(connection=connection,company=self.company,installs=[]))
@@ -316,7 +379,7 @@ class PairTools(unittest.TestCase):
                 return dict(connectionId=connection,installs=installs)
             r=orig(path,data,method)
             if path==self.info_path and active and data is None:
-                r.update(agentLifecycleState="ready")
+                r.update(agentLifecycleState="ready",agentStatus=status)
                 r["binding"].update(status="ready",connected=True,subscriptionVerified=True,subscriptionExpired=False,wakeVerified=True)
             return r
         self.enterContext(patch.object(cloud,"management",return_value=(self.prefix,native)))
@@ -326,6 +389,7 @@ class PairTools(unittest.TestCase):
         self.assertEqual(cloud.dot_receipt(self.db)[2:4],(None,"initial"))
         empty.side_effect=None
         def approval(path,data=None,method=None):
+            if path.startswith("approvals/"):return dict(id=path.split("/")[-1],companyId=self.company,status="pending",payload=dict(agentId=self.agent))
             result=native(path,data,method)
             if path==self.prefix+"dot-invitations" and result:result["approvalId"]=uid()
             return result
@@ -346,9 +410,15 @@ class PairTools(unittest.TestCase):
         active=True
         with self.assertRaises(cloud.Problem):install(old)
         self.assertTrue(cloud.handle(self.db,"state",dict(provider="dot"))["offerDotTools"])
+        status="paused"
+        with self.assertRaises(cloud.Problem):install(new)
+        self.assertFalse(installs)
+        status="idle"
         install(new)
         self.assertEqual(len(installs),1)
+        self.assertEqual(cloud.handle(self.db,"state",dict(provider="dot"))["dotTools"],"installed")
         installs.clear()  # removed in native UI
+        self.assertNotEqual(cloud.handle(self.db,"state",dict(provider="dot")).get("dotTools"),"installed")
         with self.assertRaises(cloud.Problem):install(new)
         self.assertNotIn("offerDotTools",self.invite())
         self.assertFalse(installs)

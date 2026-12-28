@@ -204,9 +204,13 @@ class StudioTests(unittest.TestCase):
         self.call("bind",platform="feishu",app="demo",user="ou_user",token="only-a-fixture")
         self.assertNotIn("only-a-fixture",json.dumps(studio.config(self.db)))
         self.assertTrue(self.http.call_args.args[0].startswith("https://open.feishu.cn/"))
-        self.call("notify",platform="feishu")
-        self.call("unlink",platform="feishu")
-        self.vault.assert_called_with("feishu",erase=True)
+        cfg=studio.config(self.db)
+        ref=cfg["channelRefs"]["feishu"]
+        self.assertEqual(ref,"channel-feishu-"+cfg["bindings"]["feishu"])
+        self.assertEqual(self.vault.call_args.args[0],ref)
+        self.call("notify",platform="feishu",binding=cfg["bindings"]["feishu"])
+        self.call("unlink",platform="feishu",binding=cfg["bindings"]["feishu"])
+        self.vault.assert_called_with(ref,erase=True)
         self.assertEqual(studio.config(self.db)["notify"],"")
         with self.assertRaises(studio.Issue):
             self.call("deliver",text="demo")

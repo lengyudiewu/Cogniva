@@ -98,10 +98,16 @@ main:has(.cxPage){height:100dvh;display:flex;flex-direction:column;position:rela
 .memberHead,.memberActions{display:flex;gap:12px;align-items:center}
 .memberBox:has(.httpsMember),.enrollGrid .localBox:has(.httpsMember){background:#f6f7f9;border-color:#e2e6ed;color:#546174}
 .httpsMember img{filter:grayscale(1);opacity:.65}
-.memberBox .httpsMember{margin-bottom:16px}
-.flow .enrollGrid .localBox:has(.httpsMember){display:flex;flex-wrap:wrap;align-items:center;gap:8px}
-.enrollGrid .httpsMember{flex:1 1 148px}
-.flow .enrollGrid .httpsMember+.memberActions{margin:0 0 0 auto}
+.memberBox:has(.httpsMember){justify-content:center}
+.flow .enrollGrid .localBox:has(.httpsMember){display:flex;justify-content:center}
+.memberLimit{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;color:var(--secondary);font-size:14px;margin:12px 0}
+#cxManage label,#cxManage small{display:block;margin:12px 0}
+#cxManage label select{margin-top:6px;width:100%;min-width:0}
+#cxManage .memberActions,#cxDialog h2,.confirmBox h2,.confirmBox p,#dotWarning{overflow-wrap:anywhere}
+#cxDialog h2{min-width:0}
+#cxDialog .toggle{flex-shrink:0}
+#dotBack{align-items:center;gap:6px}
+#dotWarning button{white-space:normal}
 .memberHead>div:first-of-type{min-width:0;flex:1}
 .memberHead h2,.memberState b{overflow-wrap:anywhere}
 .memberHead .cxMark,.memberHead .portrait{width:44px;height:44px}
@@ -398,3 +404,14 @@ select:disabled{cursor:default}
 .joinCheck>div{min-width:0;overflow-wrap:anywhere}
 .joinCheck small{margin-top:3px}
 .joinCheck .link{margin-inline-start:8px}
+
+.memberResume,.memberRecovery{padding:12px 14px;margin:0 0 14px;border-radius:12px;background:#edf3ff;color:#354f79;font-size:14px;line-height:1.55;overflow-wrap:anywhere}
+.memberResume,.memberRecovery>div{display:flex;flex-wrap:wrap;align-items:center;gap:6px 14px}
+.memberResume{flex:none}
+.memberResume .link,.memberRecovery .link{font-size:inherit;text-align:left;white-space:normal;overflow-wrap:anywhere}
+.memberRecovery{flex:0 0 auto;width:100%;margin-top:12px}
+.memberRecovery p{margin:5px 0 10px}
+.memberRecovery>div+div{margin-top:10px}
+.memberRecovery a{color:var(--blue);font-weight:600}
+.memberRecovery code{font-size:13px;user-select:all;min-width:0}
+@media(max-width:850px){.memberResume{margin-left:42px}}

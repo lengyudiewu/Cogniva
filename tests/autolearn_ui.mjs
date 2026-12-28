@@ -13,7 +13,7 @@ for(const [locale,innerWidth] of [['zh-CN',390],['en',1440]]){
  const labels=JSON.parse(read('locales/'+locale+'.json')).messages
  let legacy=false,saveError=false,refreshError=false,delay=null
  let enabled=false,changes=0,mode="combined",failed=false
- const node=()=>({isConnected:true,setAttribute(){},removeAttribute(){}})
+ const node=()=>({isConnected:true,contains(){return false},focus(){},setAttribute(){},removeAttribute(){}})
  const toggle=node(),recent=node(),list=node(),error=node()
  const selector=node(),feedback=node()
  const body={querySelector:k=>({'#aDocumentSearch':selector,'[data-search-status]':feedback,'[data-learning]':toggle,'[data-receipts] div':recent,'.aProcesses':list})[k]}
@@ -107,7 +107,9 @@ for(const [locale,innerWidth] of [['zh-CN',390],['en',1440]]){
    refreshError=true
    await set(false)
    state(target,'completed')
-   assert.equal(error.textContent,'reload failed')
+   assert.ok(list.innerHTML.includes('reload failed'))
+   assert.ok(list.innerHTML.includes('data-lib="reloadJobs"'))
+   assert.equal(error.hidden,true)
    refreshError=false
    legacy=true
    await window.Library.jobs()

@@ -15,6 +15,7 @@ import locker
 FEED=Path("/feed")
 HOME=Path("/ingest")
 OV="http://openviking:1933"
+HEALTH_WINDOW=40
 stopping=False
 
 def stop(*_):
@@ -36,8 +37,8 @@ def launch():
     return subprocess.Popen(["/app/.venv/bin/openviking-server","ingest","run"],env=env,
                             stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)
 
-def snapshot(status):
-    data=dict(state=status,sessions=0,messages=0,pending=0,time=int(time.time()))
+def snapshot(status,generation=None):
+    data=dict(state=status,generation=generation,sessions=0,messages=0,pending=0,time=int(time.time()))
     dbpath=HOME/"cursors/state.db"
     if dbpath.exists():
         try:
@@ -49,7 +50,7 @@ def snapshot(status):
                 data.update(sessions=n,messages=m or 0,pending=p or 0)
             finally:db.close()
         except sqlite3.Error:
-            data["state"]="starting"
+            if status=="watching":data["state"]="starting"
     tmp=FEED/"progress.new"
     tmp.write_text(json.dumps(data))
     tmp.replace(FEED/"progress.json")
@@ -147,7 +148,8 @@ def main():
     report=0
     try:
         while not stopping:
-            marker=signal_file.read_text() if signal_file.exists() else ""
+            try:marker=signal_file.read_text()
+            except FileNotFoundError:marker=""
             if not marker:
                 finish(proc)
                 proc=None
@@ -165,12 +167,12 @@ def main():
                 state="watching" if proc else "failed"
             try:
                 if state=="paused":
-                    if last!=state or not (FEED/"paused.json").exists():publish_cursors()
+                    if last!=(state,marker) or not (FEED/"paused.json").exists():publish_cursors()
                     restore_cursors()
             except (OSError,ValueError,sqlite3.Error):pass
-            if state!=last or (proc and time.monotonic()>report):
-                snapshot(state)
-                last=state
+            if (state,marker)!=last or (proc and time.monotonic()>report):
+                snapshot(state,marker)
+                last=(state,marker)
                 report=time.monotonic()+4
             try:checkpoint()
             except (OSError,sqlite3.Error):pass
@@ -181,6 +183,6 @@ if __name__=="__main__":
     if sys.argv[1:]==["health"]:
         status=json.loads((FEED/"progress.json").read_bytes())
         ok=status.get("state")=="paused" or (
-            status.get("state")=="watching" and time.time()-status.get("time",0)<40)
+            status.get("state")=="watching" and time.time()-status.get("time",0)<HEALTH_WINDOW)
         raise SystemExit(0 if ok else 1)
     main()

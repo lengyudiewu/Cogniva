@@ -46,6 +46,7 @@ def run():
     # Change both the device and task, keeping only the server-side Codex identity.
     import io,sqlite3,team
     with sqlite3.connect(":memory:") as paired:
+        paired.row_factory=sqlite3.Row
         paired.executescript("""CREATE TABLE desktop(slot,fingerprint,team,roots,seen);
             CREATE TABLE jobs(id,device,kind,state);""")
         def read_from_device(task,expected):

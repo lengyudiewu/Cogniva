@@ -114,9 +114,9 @@ class Plans(unittest.TestCase):
     def test_once_per_native_occurrence(self):
         ref=uuid.uuid4().hex
         self.db.execute("INSERT INTO plan_routes(ref,job,route) VALUES(?,?,?)",
-                        (ref,"job",json.dumps({"kind":"backup","scopes":["settings"]})))
+                        (ref,"job",json.dumps(dict(kind="backup",scopes=["settings"],_proof=plans.proof("Copy","","0 0 * * *")))))
         instant="2026-06-01T00:00:00+08:00"
-        receipt={"instant":instant,"execution":"exec","name":"Copy","prompt":""}
+        receipt={"instant":instant,"execution":"exec","name":"Copy","prompt":"","schedule":{"expr":"0 0 * * *"}}
         with patch.object(plans,"control",return_value=receipt) as check:
             self.assertFalse(plans.fire(self.db,ref)["duplicate"])
             self.assertTrue(plans.fire(self.db,ref)["duplicate"])
@@ -152,7 +152,7 @@ class Plans(unittest.TestCase):
         self.assertEqual(plans.edition(dt.date(2026,2,28),"en"),"Daily + Monthly")
         self.assertEqual(plans.edition(dt.date(2026,5,24),"en"),"Daily + Weekly")
         self.assertEqual(plans.edition(dt.date(2026,5,25),"en"),"Daily")
-        route=dict(kind="agent",edition=True,agent=self.member,partners=[],lang="zh")
+        route=dict(kind="agent",notify=plans.notification(self.db),edition=True,agent=self.member,partners=[],lang="zh")
         issue=str(uuid.uuid4())
         plans.enqueue(self.db,"abc","流域",route,instant="2026-05-30T16:01:00Z",prompt="资料")
         self.assertNotIn("inventory",plans.receipt_rows(self.db,{})["items"][0])
@@ -186,7 +186,7 @@ class Plans(unittest.TestCase):
             self.assertRaises(studio.Issue,plans.paper,r,route,"没有全文",dt.date.today())
 
     def test_edition_resume_after_local_interruption(self):
-        route=dict(kind="agent",edition=True,agent=self.member,partners=[],lang="zh")
+        route=dict(kind="agent",notify=plans.notification(self.db),edition=True,agent=self.member,partners=[],lang="zh")
         plans.enqueue(self.db,"abc","流域",route,instant="2026-05-30T16:01:00Z",prompt="资料")
         self.db.execute("UPDATE occurrences SET state='assigned',issue='source'")
         self.db.commit()
@@ -210,7 +210,7 @@ class Plans(unittest.TestCase):
             self.assertEqual(len(snapshots),1)
 
     def test_edition_existing_unknown_origin_stops_before_forward(self):
-        route=dict(kind="agent",edition=True,agent=self.member,partners=[],lang="zh")
+        route=dict(kind="agent",notify=plans.notification(self.db),edition=True,agent=self.member,partners=[],lang="zh")
         plans.enqueue(self.db,"abc","流域",route,instant="2026-05-30T16:01:00Z",prompt="资料")
         self.db.execute("UPDATE occurrences SET state='assigned',issue='source'")
         self.db.commit()
@@ -228,7 +228,7 @@ class Plans(unittest.TestCase):
                          ("failed","api.knowledge_exists",None))
 
     def test_edition_permanent_rejection_and_failed_history_stop(self):
-        route=dict(kind="agent",edition=True,agent=self.member,partners=[],lang="zh")
+        route=dict(kind="agent",notify=plans.notification(self.db),edition=True,agent=self.member,partners=[],lang="zh")
         plans.enqueue(self.db,"abc","流域",route,instant="2026-05-30T16:01:00Z",prompt="资料")
         outcome=dict(status="done",agent=self.member,messages=[dict(agent=self.member,body="概要\n---\n原文")])
         for stage,code in [("content/batch-write",n) for n in (400,409,413,422)]+[
@@ -259,7 +259,7 @@ class Plans(unittest.TestCase):
                 self.assertEqual(tuple(row),("failed","api.plan_rejected" if rejected else "api.operation_failed",None))
 
     def test_edition_only_native_path_busy_has_bounded_continuation(self):
-        route=dict(kind="agent",edition=True,agent=self.member,partners=[],lang="zh")
+        route=dict(kind="agent",notify=plans.notification(self.db),edition=True,agent=self.member,partners=[],lang="zh")
         plans.enqueue(self.db,"abc","流域",route,instant="2026-05-30T16:01:00Z",prompt="资料")
         original=self.db.execute("SELECT route FROM occurrences").fetchone()[0]
         outcome=dict(status="done",agent=self.member,messages=[dict(agent=self.member,body="概要\n---\n原文")])
@@ -375,7 +375,7 @@ class Plans(unittest.TestCase):
         self.assertRaises(studio.Issue,synthesis.schedules,ov)
 
     def test_native_review_to_publication(self):
-        route=dict(kind="agent",edition=True,agent=self.member,partners=[],lang="zh")
+        route=dict(kind="agent",notify=plans.notification(self.db),edition=True,agent=self.member,partners=[],lang="zh")
         uid=str(uuid.uuid4())
         plans.enqueue(self.db,"abc","流域",route,instant="2026-05-30T16:01:00Z",prompt="资料")
         self.db.execute("UPDATE occurrences SET state='assigned',issue=?",(uid,))
@@ -412,6 +412,7 @@ class Plans(unittest.TestCase):
     def test_slow_export_cannot_hold_the_assignment_queue(self):
         plans.enqueue(self.db,"snap","",dict(kind="backup",scopes=["knowledge"]))
         plans.enqueue(self.db,"study","A",dict(kind="agent",agent=self.member,partners=[],lang="en",edition=False),prompt="Test")
+        reply=dict(id=str(uuid.uuid4()),companyId="lab",assigneeAgentId=self.member,createdByAgentId="author",title="A",description="Test")
         def snapshot(_db,_id,_scopes):
             # A second worker is able to consume a study while this export runs.
             plans.process(self.db,"agent")
@@ -419,8 +420,8 @@ class Plans(unittest.TestCase):
             self.assertEqual(self.db.execute("SELECT state FROM occurrences WHERE id='study'").fetchone()[0],"assigned")
         with patch.object(parcels,"build",side_effect=snapshot) as build, \
              patch.object(plans,"options",return_value=[dict(id=self.member,name="A")]), \
-             patch.object(locker,"vault"), patch.object(plans.desktop,"pc",return_value={"id":"form"}) as issue, \
-             patch.object(portal,"work",return_value=[dict(id="form",status="in_progress")]):
+             patch.object(locker,"vault",return_value=dict(company="lab",agent="author")), patch.object(plans.desktop,"pc",return_value=reply) as issue, \
+             patch.object(portal,"work",return_value=[dict(id=reply["id"],status="in_progress")]):
             plans.process(self.db,"backup")
             build.assert_called_once()
             issue.assert_called_once()
@@ -538,8 +539,8 @@ class Plans(unittest.TestCase):
     def test_restart_keeps_next_fire_but_never_repeats_interrupted_export(self):
         ref=uuid.uuid4().hex
         self.db.execute("INSERT INTO plan_routes(ref,job,route) VALUES(?,?,?)",
-                        (ref,"job",json.dumps(dict(kind="backup",scopes=["settings"]))))
-        first=dict(instant="2026-06-01T00:00:00+08:00",execution="one",name="Copy",prompt="")
+                        (ref,"job",json.dumps(dict(kind="backup",scopes=["settings"],_proof=plans.proof("Copy","","0 0 * * *")))))
+        first=dict(instant="2026-06-01T00:00:00+08:00",execution="one",name="Copy",prompt="",schedule=dict(expr="0 0 * * *"))
         second=dict(first,instant="2026-06-02T00:00:00+08:00",execution="two")
         with patch.object(plans,"control",return_value=first) as check:
             plans.fire(self.db,ref)
@@ -548,7 +549,7 @@ class Plans(unittest.TestCase):
             with patch.object(parcels,"build",side_effect=SystemExit),self.assertRaises(SystemExit):
                 plans.process(self.db,"backup")
             self.db.rollback()
-            with patch.object(plans.threading.Thread,"start"):
+            with patch.object(plans.threading.Thread,"start"),patch("parcels.recover",create=True):
                 plans.launch(lambda:self.db)
             check.return_value=dict(first,instant="2026-05-31T16:00:00Z",execution="retry")
             self.assertTrue(plans.fire(self.db,ref)["duplicate"])

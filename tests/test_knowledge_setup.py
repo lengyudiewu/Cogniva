@@ -35,6 +35,7 @@ class Installation(unittest.TestCase):
         self.events=[]
         self.is_dir=True
         self.reply=lambda uri: snapshot(uri,self.now-self.created[uri]<self.lag.get(uri,0))
+        self.marker=self.enterContext(patch("locker.read",return_value=None))
         self.done=Mock()
         self.enterContext(patch.multiple(setup,ready=lambda:None,request=self.admin,
             Path=lambda _:SimpleNamespace(read_text=lambda:json.dumps(dict(server=dict(root_api_key="fixture")))),
@@ -157,6 +158,12 @@ class Installation(unittest.TestCase):
         setup.provision()
         self.assertEqual(self.now,76)
         self.done.assert_called_once()
+
+    def test_failed_recheck_invalidates_old_ready_marker_before_probing(self):
+        self.marker.return_value=dict(version=1)
+        self.reply=Mock(side_effect=HTTPError("",403,"denied",None,None))
+        with self.assertRaises(HTTPError):setup.provision()
+        self.done.assert_called_once_with("knowledge-ready.json",False)
 
     def test_read_error_propagates_without_retry_or_readiness(self):
         self.reply=Mock(side_effect=HTTPError("",403,"denied",None,None))

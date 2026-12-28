@@ -11,6 +11,7 @@ from urllib.parse import urlencode
 from urllib.request import Request, ProxyHandler, build_opener
 import zipfile
 
+import archive
 import knowledge
 import viking
 from studio import Issue, ensure
@@ -242,7 +243,7 @@ def batch(c, root, uri, body, tags, *, previous=None):
            "api.operation_failed")
 
 
-def document(c, root, uri, checksum, tags, read, apply):
+def document(c, root, uri, checksum, tags, read, apply, writing):
     # OV persists the body before its direct ACL. A revoked author's folder
     # grants write access, so reserve a harmless marker and verify privacy
     # before committing any content or labels. CAS also handles lost replies.
@@ -264,6 +265,7 @@ def document(c, root, uri, checksum, tags, read, apply):
             if actual != reserved:
                 return "conflicts"
         if apply:
+            writing()
             if inbox:
                 root = uri.rsplit("/", 1)[0]
                 if not current:
@@ -280,7 +282,49 @@ def document(c, root, uri, checksum, tags, read, apply):
     return "added"
 
 
-def merge(c, z, pkg, data, selected, apply, result):
+ARCHIVE = archive.SESSIONS_URI
+
+
+def archive_conflicts(c, entries, groups):
+    # Only the archive identity has an associated raw log and ingest cursor.
+    # Check siblings before merging a single missing file into an existing session.
+    root = stat(c, ARCHIVE)
+    if not root:
+        return
+    if not root["isDir"]:
+        groups.update(dict.fromkeys(groups, True))
+        return
+    for session in groups:
+        if not groups[session] and session not in entries and stat(c, ARCHIVE + "/" + session):
+            groups[session] = True
+    for path, entry in entries.items():
+        session = path.split("/", 1)[0]
+        if not path or groups.get(session) or path.rsplit("/", 1)[-1] in SIDECARS:
+            continue
+        uri = ARCHIVE + "/" + path
+        old = stat(c, uri)
+        if not old:
+            continue
+        if old["isDir"] != (entry["kind"] == "directory"):
+            groups[session] = True
+        elif not old["isDir"]:
+            if fingerprint(c, uri) != entry["sha256"]:
+                groups[session] = True
+        else:
+            offset = 0
+            while True:
+                page = c.ls(uri, limit=200, offset=offset)
+                for item in page["result"]:
+                    child = item["uri"].removeprefix(ARCHIVE + "/")
+                    if child not in entries and child.rsplit("/", 1)[-1] not in SIDECARS:
+                        groups[session] = True
+                if groups.get(session) or not page.get("has_more"):
+                    break
+                ensure(page["result"], "api.operation_failed")
+                offset += len(page["result"])
+
+
+def merge(c, z, pkg, data, selected, apply, result, groups, writing, redirects):
     entries, records, dense, labels = data
     uri = pkg["uri"]
     base = uri.rsplit("/", 1)[1]
@@ -297,10 +341,30 @@ def merge(c, z, pkg, data, selected, apply, result):
 
     def count(state, path):
         result[state] += 1
+        # Recheck at the point of use too. A late conflict must not admit
+        # the matching raw log and cursor even if preflight had a match.
+        if uri == ARCHIVE and state == "conflicts":
+            if path == base:
+                groups.update(dict.fromkeys(groups, True))
+            else:
+                groups[path.split("/", 1)[0]] = True
         if state == "conflicts" and len(result["items"]) < 20:
             result["items"].append(path.rsplit("/", 1)[-1][:100])
 
+    if uri == ARCHIVE:
+        archive_conflicts(c, entries, groups)
+    any_blocked = uri == ARCHIVE and any(groups.values())
+    if any_blocked:
+        records.pop("", None)
+
     def include(p):
+        if any_blocked:
+            if p in SIDECARS:
+                return False
+            if groups.get(p.split("/", 1)[0]):
+                if entries[p]["kind"] == "file" and p.rsplit("/", 1)[-1] not in SIDECARS:
+                    count("conflicts", p)
+                return False
         if mixed and p:
             if p in SIDECARS:
                 return False
@@ -337,13 +401,18 @@ def merge(c, z, pkg, data, selected, apply, result):
                 if shared and "api.migration_private_skills" not in result["warnings"]:
                     result["warnings"].append("api.migration_private_skills")
             valid(viking.path_ok(target, [root]))
-            count(document(c, root, target, entry["sha256"], tags,
-                           lambda: z.read(base + "/files/" + p), apply), target)
+            state = document(c, root, target, entry["sha256"], tags,
+                             lambda: z.read(base + "/files/" + p), apply, writing)
+            count(state, target)
+            if skill and state != "conflicts" and redirects is not None:
+                redirects[c.user, uri + "/" + p] = target
         else:
             paths[p.rpartition("/")[0]].append(p)
 
     def visit(p):
         nonlocal vectors
+        if uri == ARCHIVE and p and groups.get(p.split("/", 1)[0]):
+            return
         target = uri + "/" + p if p else uri
         entry = entries[p]
         directory = entry["kind"] == "directory"
@@ -369,6 +438,7 @@ def merge(c, z, pkg, data, selected, apply, result):
         if not files:
             return
         if apply:
+            writing()
             if uri == viking.COMPILED:
                 ensure(c("acl", uri=target.rsplit("/", 1)[0])["effective_entries"] ==
                        viking.PRIVATE["entries"], "api.object_denied")
@@ -395,7 +465,9 @@ def merge(c, z, pkg, data, selected, apply, result):
         visit("")
 
 
-def run(db, bundle, meta, scopes, *, apply=False, policy="skip"):
+def run(db, bundle, meta, scopes, *, apply=False, policy="skip", groups=None, writing=lambda: None, redirects=None):
+    if groups is None:
+        groups = {}
     ensure(policy == "skip", "api.invalid")
     result = dict(added=0, skipped=0, conflicts=0, items=[], warnings=[])
     try:
@@ -418,6 +490,8 @@ def run(db, bundle, meta, scopes, *, apply=False, policy="skip"):
             if scope in selected or (mixed and "compiled" in selected):
                 jobs.append(pkg)
         clients = {}
+        if groups and ARCHIVE not in seen:
+            archive_conflicts(viking.Client("archive"), {}, groups)
         for pkg in jobs:
             with bundle.open(pkg["file"]) as source, zipfile.ZipFile(source) as z:
                 data = inventory(bundle, pkg, z)
@@ -426,7 +500,7 @@ def run(db, bundle, meta, scopes, *, apply=False, policy="skip"):
                     clients[role] = viking.Client(role)
                 if not pkg["vectors"] and "api.backup_vectors" not in result["warnings"]:
                     result["warnings"].append("api.backup_vectors")
-                merge(clients[role], z, pkg, data, selected, apply, result)
+                merge(clients[role], z, pkg, data, selected, apply, result, groups, writing, redirects)
     except (KeyError, TypeError, ValueError, AttributeError, zipfile.BadZipFile, EOFError) as exc:
         raise Issue("api.backup_corrupt") from exc
     except (OSError, RuntimeError) as exc:

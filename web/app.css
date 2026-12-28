@@ -13,10 +13,10 @@ input,select{display:block;width:100%;max-width:100%;border-radius:9px;border:1p
 input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .pwd{position:relative}.pwd input{padding-right:48px}.pwd button{position:absolute;right:5px;top:5px;width:36px;color:var(--secondary)}
 .siteHint{margin:9px 0 18px;line-height:1.6;overflow-wrap:anywhere}
+#siteImpact{margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff4da;color:#795017;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 #siteStatus{font-size:13px;line-height:1.55;height:3.1em;overflow:auto;overflow-wrap:anywhere;margin:10px 0;color:var(--secondary)}
+#siteStatus.siteUnverified{height:auto;color:#815018}
 #siteStatus:has(progress){color:var(--blue)}
-.httpWarning{display:flex;gap:8px;align-items:flex-start;color:#8b5019;font-size:13px;background:#fff6e6;border-radius:9px;padding:10px 12px;margin:12px 0}
-.httpWarning svg{flex:none;margin-top:2px}
 .siteProtocol{display:flex;align-items:center;justify-content:space-between;gap:12px}
 .siteProtocol label{display:flex;align-items:center;gap:8px;margin:0;min-height:32px;cursor:pointer}
 .siteProtocol input{width:17px;height:17px;min-height:0;margin:0;accent-color:var(--blue)}
@@ -60,6 +60,8 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .tile,.tag{background:#edf3ff;color:#365ed6;border-radius:10px;display:grid;place-items:center;flex:none}
 .tile{width:43px;height:43px}.tag{margin-left:auto;font-size:12px;padding:3px 8px;color:var(--secondary);background:#f1f4fa}
 .actions{margin-top:28px}.actions .link{color:var(--secondary)}.retry{margin-top:12px;flex-wrap:wrap}
+.row.retry:not(:has(button:not([hidden]))){display:none}
+#services [data-service=assistant]{white-space:normal;text-align:end;overflow-wrap:anywhere}
 #services{border:1px solid var(--line);border-radius:12px;padding:0 18px}
 .service{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:53px;font-size:14px}
 .service+.service{border-top:1px solid #edf1f8}
@@ -132,15 +134,19 @@ section{border:1px solid var(--line);border-radius:16px;background:white;padding
 .languageSwitch #language{min-height:0;appearance:none;cursor:pointer;border:0;background:transparent;color:inherit;padding:0 29px 0 35px;width:auto;margin:0;height:35px;font-size:14px;font-weight:500}
 @media(max-width:700px){.login .languageSwitch{position:absolute;top:23px;right:16px}.login .languageSwitch #language{max-width:44vw}.login .main{padding:0 0 22px}}
 
-#siteStatus progress{display:block;width:100%;height:8px;margin:6px 0;accent-color:#345eea}
+#siteStatus progress,#siteStarting{display:block;width:100%;height:8px;margin:6px 0;accent-color:#345eea}
 form #error,#testSend #error{margin:8px 0 12px;font-size:14px;padding:0;background:none}
 input[aria-invalid=true]{border-color:#d74e40}
 .confirmBox{width:min(420px,92vw);padding:26px;border:none;border-radius:20px;color:#13213e;box-shadow:0 16px 70px #1229582b}
 .confirmBox::backdrop{background:#12254459}
 .confirmBox h2{margin:0;line-height:1.45;font-size:19px}
 .confirmBox p,#wxTip:not([hidden]){display:block;color:#506585;line-height:1.65;margin:12px 0}
+.confirmBox p{white-space:pre-line;overflow-wrap:anywhere}
 .confirmBox form>div{display:flex;gap:12px;justify-content:flex-end;margin-top:24px}
 input.secretField{-webkit-text-security:disc}
+.vectorDialog [data-endpoint]{overflow-wrap:anywhere}
+.vectorDialog [data-estimate]{display:block;font-weight:600}
+.vectorDialog [data-estimate-retry]{font-size:inherit;min-height:0;text-decoration:underline}
 
 /* Morning landscape on the sign-in page. */
 #start.scenic{position:relative;isolation:isolate;background:linear-gradient(165deg,#d6e8ff 0%,#eef6ff 31%,#fbfaf7 56%,#dcecff 100%)}

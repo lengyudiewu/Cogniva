@@ -87,11 +87,12 @@ class GrokBoard:
             _,key,*route=path.split("/")
             i=self.issues[key]
             if not route:return i
+            if route==["runs?view=recent"]:return []
             if route==["comments?order=asc"]:return self.comments[key]
             if route==["comments"]:
                 assert data["reopen"]==(i["status"]=="done")
                 i["status"]="in_progress"
-                c=dict(id=uid(),body=data["body"],authorUserId="owner")
+                c=dict(id=uid(),issueId=key,companyId="test",body=data["body"],authorUserId="owner")
                 self.comments[key].append(c)
                 return c
         raise AssertionError(path)
@@ -109,6 +110,18 @@ class Grok(unittest.TestCase):
         self.db=sqlite3.connect(":memory:")
         self.addCleanup(self.db.close)
         setup(self.db)
+        import delivery
+        self.enterContext(patch.object(delivery,"reply_address",side_effect=delivery.address,create=True))
+        # These fixtures have no native tool profile. Grant contracts live in test_pair_tools.
+        self.enterContext(patch.object(cloud,"bind_tools",return_value=None))
+        self.enterContext(patch.object(cloud,"read",return_value=dict(hermes="hermes",company="test")))
+        self.enterContext(patch.object(cloud.desktop,"vault",return_value=dict(agent="hermes",company="test",token="fixture")))
+        def assistant(c,path,data=None):
+            result=self.pc(path,data)
+            if data and path==prefix+"issues":result.update(createdByAgentId=c["agent"],createdByUserId=None)
+            elif data and path.endswith("/comments"):result.update(authorAgentId=c["agent"],authorUserId=None)
+            return result
+        self.enterContext(patch.object(cloud.desktop,"pc",side_effect=assistant))
         self.pc=GrokBoard()
         for p in (patch.object(cloud,"ORIGIN",origin),patch.object(cloud,"management",return_value=(prefix,self.pc)),
                   patch.object(studio,"config",return_value={"notify":"demo"})):

@@ -13,6 +13,7 @@ import subprocess
 import sys
 import time
 import urllib.request
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -22,12 +23,30 @@ from ops import download
 
 start = time.monotonic()
 
-def progress(detail,pct):
+def language():
+    lang=os.getenv("COGNIVA_LANG") or os.getenv("LC_ALL") or os.getenv("LANG","")
+    return "en" if lang=="en" or lang.startswith("en_") else "zh"
+
+def label(zh,en):
+    return en if language()=="en" else zh
+
+def progress(step,note="",rows=(),**details):
     path=os.getenv("COGNIVA_PROGRESS")
     if path:
         tmp=Path(path+".next")
-        tmp.write_text(f"{pct}|{detail}\n",encoding="utf8")
+        tmp.write_text(json.dumps(dict(step=step,note=note,rows=list(rows),**details),ensure_ascii=False)+"\n",encoding="utf8")
         tmp.replace(path)
+
+def service(name):
+    return {"web":label("工作台","Web"),"database":label("数据库","Database"),
+            "openbao":"OpenBao","openviking":"OpenViking","paperclip":"Paperclip",
+            "assistant":"Hermes","indexer":"llama.cpp"}.get(name,name)
+
+def fetch(url,target,meta,workers,update,status):
+    def retry(message):
+        log(message)
+        status("retrying")
+    download.fetch(url,target,meta,workers,update,notify=retry)
 
 def log(msg):
     print(f"[{time.monotonic()-start:5.1f}s] {msg}", flush=True)
@@ -61,7 +80,7 @@ def private_dir(folder):
     else:
         folder.chmod(0o700)
 
-def model(update=lambda *args:None, workers=4):
+def model(update=lambda *args:None, workers=4, status=lambda *args:None):
     # The official OpenViking image loads this model by default on its first index.
     folder=ROOT/".local"/"models"
     if not folder.parent.exists() or folder.parent.is_symlink():private_dir(folder.parent)
@@ -76,13 +95,15 @@ def model(update=lambda *args:None, workers=4):
         return h.hexdigest()==expected
     if target.is_symlink() or target.with_suffix(".part").is_symlink():raise RuntimeError("模型路径异常")
     if target.exists():
+        status("verifying")
         if matches(target):
             log("本地索引模型已校验")
-            return
+            return "cached"
         raise RuntimeError("已有索引模型校验失败，请检查 .local/models 中的文件。")
     partial=target.with_suffix(".part")
     bundled=ROOT/"offline"/target.name
     if bundled.is_file():
+        status("verifying")
         if not matches(bundled):
             raise RuntimeError("内置索引模型校验未通过。")
         shutil.copyfile(bundled,partial)
@@ -95,7 +116,7 @@ def model(update=lambda *args:None, workers=4):
     meta=json.loads((ROOT/"ops/index-model.json").read_text("utf8"))
     if meta["sha256"] != expected:
         raise RuntimeError("索引模型清单不匹配")
-    download.fetch(url,target,meta,workers,update)
+    fetch(url,target,meta,workers,update,status)
     log("本地索引模型 100%，已校验")
 
 def credentials():
@@ -147,22 +168,39 @@ def check():
         data["web"]=False
     return data
 
-def ready(wait):
+def ready(wait,initialize_board=False):
     deadline=time.monotonic()+wait
     last=None
+    names=("database","web","openbao","openviking","paperclip")
     while True:
         state=check()
-        progress(f"检查 / Checks · {sum(bool(x) for x in state.values())}/5",80+min(15,3*sum(bool(x) for x in state.values())))
+        rows=[dict(name=service(k),state="ready" if state.get(k) else "verifying")
+              for k in names]
+        if initialize_board and state.get("paperclip"):rows[-1]["state"]="awaiting_init"
+        progress(8,rows=rows)
         if last!=state:
             log("　".join(f"{k} {'正常' if v else '未就绪'}" for k,v in state.items()))
             last=state
-        if len(state)==5 and all(state.values()):
+        if all(state.get(k) for k in names):
+            if initialize_board:
+                rows[-1]["state"]="verifying"
+                progress(8,label("正在初始化 Paperclip","Initializing Paperclip"),rows)
+                try:dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
+                except Exception:
+                    rows[-1]["state"]="failed"
+                    progress(8,label("Paperclip 初始化失败","Paperclip initialization failed"),rows)
+                    raise
+                rows[-1]["state"]="ready"
+                progress(8,rows=rows)
             return
         if time.monotonic()>=deadline:
+            for row in rows:
+                if row["state"]=="verifying":row["state"]="failed"
+            progress(8,label("部分服务尚未就绪","Some services are unavailable"),rows)
             raise RuntimeError("基础服务尚未就绪。稍后运行 python3 install.py status 再检查。")
         time.sleep(.6)
 
-def paperclip_image(image, update=lambda *args:None, workers=4):
+def paperclip_image(image, update=lambda *args:None, workers=4, status=lambda *args:None):
     # This tag belongs to the local build. Never resolve it via a public registry.
     release=image.rsplit(":",1)[1]
     def version():
@@ -170,6 +208,7 @@ def paperclip_image(image, update=lambda *args:None, workers=4):
                    '{{index .Config.Labels "io.cogniva.paperclip.release"}}',
                    capture=True,optional=True)
     current=version()
+    cached=current is not None
     if current is None:
         archive=ROOT/"offline"/"paperclip.tar"
         prebuilt=ROOT/"paperclip/prebuilt.json"
@@ -188,11 +227,15 @@ def paperclip_image(image, update=lambda *args:None, workers=4):
                 package=offline
             if not package.exists():
                 url="https://github.com/lengyudiewu/Cogniva/releases/download/"+meta["tag"]+"/paperclip-linux-amd64.tar.gz"
-                download.fetch(url,package,meta,workers,update)
-            elif download.digest(package)!=meta["sha256"]:
-                raise RuntimeError("镜像校验失败，请检查缓存或离线包")
+                fetch(url,package,meta,workers,update,status)
+            else:
+                status("verifying")
+                if download.digest(package)!=meta["sha256"]:
+                    raise RuntimeError("镜像校验失败，请检查缓存或离线包")
+            status("extracting")
             run("docker","load","-i",str(package))
         elif archive.exists():
+            status("verifying")
             log("校验并载入内置 Paperclip")
             expected=archive.with_suffix(".sha256").read_text("ascii").strip()
             h=hashlib.sha256()
@@ -201,9 +244,11 @@ def paperclip_image(image, update=lambda *args:None, workers=4):
                     h.update(chunk)
             if h.hexdigest()!=expected:
                 raise RuntimeError("内置 Paperclip 镜像校验失败。")
+            status("extracting")
             run("docker","load","-i",str(archive))
         else:
             log("从锁定版本的 npm 依赖构建 Paperclip")
+            status("building")
             build=("docker","build","-t",image)
             context=str(ROOT/"paperclip")
             output=run(*build,"--output","type=image,compression=zstd,compression-level=1",context,
@@ -215,23 +260,40 @@ def paperclip_image(image, update=lambda *args:None, workers=4):
     if not current or current.strip()!=release:
         raise RuntimeError("Paperclip 本地镜像与发行版本不符，请核对镜像标签。")
 
+    return "cached" if cached else "done"
+
 def login_info():
+    from ops import install_view
     current=current_address()
+    elapsed=os.getenv("COGNIVA_ELAPSED","")
+    reason=""
+    retry=os.getenv("COGNIVA_RETRY_UTC","")
+    confirmed=os.getenv("COGNIVA_CONFIRMED_URL")
+    if confirmed:
+        if confirmed!=current:raise RuntimeError("访问地址已改变，请重新核验。 / Site URL changed. Verify again.")
+        remember_instance(current)
     if current.startswith("http://") and (ROOT/".release").is_file():
-        print("HTTP 未加密，请仅在可信网络登录。在服务器设置中可重试 HTTPS。 / HTTP is unencrypted. Sign in only on a trusted network and retry HTTPS in server settings.")
-    print(f"登录地址 / URL       {current}\n登录账号 / Account   admin",flush=True)
+        reason=os.getenv("COGNIVA_REASON") or "http"
+        if reason=="http" and instance.is_file() and saved.get("retryOrigin")==current:
+            retry=saved.get("retryUTC","")
     path=ROOT/".local"/project/"首次登录.txt"
+    password=""
+    redirected=False
     if path.is_file() and not path.is_symlink():
-        if not sys.stdout.isatty():
-            print("请在本人终端查看首次登录信息 / Initial login file",path)
-            return
-        password=path.read_text(encoding="utf-8-sig").splitlines()[-1]
-        if dc("exec","-T","web","python","app.py","verify-initial",
-              stdin=password+"\n",capture=True).strip()=="initial":
-            print("临时密码 / Password ",password)
-            print("首次登录后请设置新密码。 / Set a new password on first sign-in.")
-            return
-    print("请使用已设置的密码。 / Use your existing password.")
+        if sys.stdout.isatty():
+            candidate=path.read_text(encoding="utf-8-sig").splitlines()[-1]
+            if dc("exec","-T","web","python","app.py","verify-initial",
+                  stdin=candidate+"\n",capture=True).strip()=="initial":
+                password=candidate
+        else:
+            redirected=True
+    duration=int(elapsed) if elapsed.isdecimal() else None
+    lines=install_view.finish(duration,current,"admin",password,reason,language(),retry)
+    if redirected:
+        lines.append(label("请在本人终端查看首次登录信息。","View initial sign-in details in your terminal."))
+    elif not password:
+        lines.append(label("请使用已设置的密码。","Use your existing password."))
+    print("\n".join(lines),flush=True)
 
 def pull_image(image,status):
     layers=set()
@@ -244,17 +306,24 @@ def pull_image(image,status):
             if not re.fullmatch("[0-9a-f]{8,64}",name):continue
             layers.add(name)
             if stage in ("Pull complete","Already exists"):done.add(name)
-            status(f"{len(done)}/{len(layers)} layers")
+            state="downloading"
+            if stage.startswith("Retrying"):state="retrying"
+            elif stage.startswith("Extracting"):state="extracting"
+            elif stage.startswith("Verifying"):state="verifying"
+            # A layer byte counter describes one stream, never the whole image.
+            amount=re.search(r"([0-9.]+[kMGT]?B)\s*/\s*([0-9.]+[kMGT]?B)",stage)
+            detail="/".join(amount.groups()) if amount else ""
+            status(state,detail,layers=[len(done),len(layers)])
         if child.wait():
             raise RuntimeError("镜像下载未完成 "+image.split("@")[0])
 
 def image_asset(image,update,status,workers):
     if image.startswith("cogniva/paperclip:"):
-        paperclip_image(image,update,workers)
-        return
+        return paperclip_image(image,update,workers,status)
     if run("docker","image","inspect",image,"--format","{{.Id}}",capture=True,optional=True) is None:
         cache=ROOT/"offline"/"hermes.tar"
         if "nousresearch/hermes-agent" in image and cache.is_file():
+            status("verifying")
             log("从离线包载入 Hermes")
             with cache.open("rb") as f:
                 checksum=hashlib.sha256()
@@ -262,10 +331,13 @@ def image_asset(image,update,status,workers):
                     checksum.update(block)
             if checksum.hexdigest()!="8b4c0055e07095d6ce9c3be93df85678c2fc0acc7a071ef70113321cd1fac147":
                 raise RuntimeError("内置 Hermes 镜像校验失败。")
+            status("extracting")
             run("docker","load","-i",str(cache))
             run("docker","image","inspect",image,"--format","{{.Id}}",capture=True)
         else:
             pull_image(image, status)
+    else:
+        return "cached"
 
 def limits():
     cores=os.cpu_count() or 1
@@ -276,37 +348,85 @@ def limits():
     return (2,4) if cores<2 else (3,6) if ram<3<<30 else (4,6)
 
 class Downloads:
-    def __init__(self,count):
-        self.count=count
+    def __init__(self,images):
         self.lock=threading.Lock()
-        self.state={}
-        self.level=0
-        self.last=0
-    def report(self,name,detail,fraction=0):
-        with self.lock:
-            self.state[name]=(detail,fraction)
-            now=time.monotonic()
-            if now-self.last<.25 and fraction!=1:return
-            self.last=now
-            done=sum(v==1 for _,v in self.state.values())
-            rows=[f"{k:<18} {d}" for k,(d,v) in self.state.items()]
-            self.level=max(self.level,int(sum(v for _,v in self.state.values())*59/self.count))
-            progress("|".join([f"下载组件 {done}/{self.count}",*rows]),self.level)
-    def acquire(self,image,workers):
-        name=image.split("@")[0].split(":")[0].split("/")[-1] if image else "BGE"
-        self.report(name,"…")
-        def update(done,total,speed):
-            self.report(name,f"{done*100//total}% {speed/1048576:.1f}MB/s",.98*done/total)
-        if image:
-            image_asset(image,update,lambda msg:self.report(name,msg),workers)
+        self.assets={}
+        for image in [*images,None]:
+            key=image.split("@")[0].split("/")[-1].split(":")[0] if image else "BGE"
+            name={"python":"Python","hermes-agent":"Hermes","caddy":"Caddy"}.get(key,service(key))
+            self.assets[image]=dict(name=name,state="waiting")
+        self.services={}
+        self.note=""
+        self.emit()
+
+    def emit(self):
+        # The last worker switches to deployment even if Compose is still blocked.
+        if any(r["state"]=="failed" for r in self.services.values()):
+            progress(6,self.note,list(self.services.values()),downloads=list(self.assets.values()))
+        elif all(r["state"] in ("done","cached") for r in self.assets.values()):
+            progress(6,self.note or label("正在准备部署","Preparing deployment"),list(self.services.values()))
         else:
-            model(update,workers)
-        self.report(name,"OK",1)
+            progress(5,self.note or label("正在下载组件","Downloading components"),list(self.assets.values()),
+                     deploying=any(r["state"]=="starting" for r in self.services.values()))
+
+    def deploy(self,note,names=(),state="starting"):
+        with self.lock:
+            self.note=note
+            for name in names:
+                self.services[name]=dict(name=service(name),state=state)
+            self.emit()
+
+    @contextmanager
+    def launching(self,note,names):
+        self.deploy(note,names)
+        try:
+            yield
+        except Exception:
+            # Later worker callbacks must not replace the deployment failure.
+            self.deploy(label("部署失败，请检查日志","Deployment failed. Check the log."),names,"failed")
+            raise
+        self.deploy(label("正在启动服务","Starting services"),names,"done")
+
+    def acquire(self,image,workers):
+        name=self.assets[image]["name"]
+        last=0
+        def status(state,detail="",**metrics):
+            nonlocal last
+            with self.lock:
+                now=time.monotonic()
+                old=self.assets[image]
+                # The watcher runs on the same host and can age a stalled row without polling Docker.
+                if state not in ("done","cached","failed"):
+                    metrics["updated"]=now
+                self.assets[image]=dict(name=name,state=state,detail=detail,**metrics)
+                if (old["state"]!=state or old.get("layers")!=metrics.get("layers")
+                        or (detail and not old.get("detail")) or now-last>=.25):
+                    last=now
+                    self.emit()
+        def update(done,total,speed):
+            size=f"{done/1048576:.1f} / {total/1048576:.1f} MiB"
+            metrics=dict(pct=done*100//total)
+            if speed>0 and done<total:
+                metrics.update(speed=speed,eta=round((total-done)/speed))
+            status("verifying" if done==total else "downloading",size,**metrics)
+        status("downloading")
+        try:
+            result=image_asset(image,update,status,workers) if image else model(update,workers,status)
+        except Exception:
+            status("failed")
+            raise
+        status(result or "done")
         log(f"{name} 就绪")
 
 def prepare_services(images, fresh):
     parallel,workers=limits()
-    downloads=Downloads(len(images)+1)
+    groups={"paperclip":("cogniva/paperclip:","caddy:"),"openbao":("ghcr.io/openbao/",),
+            "indexer":("ghcr.io/ggml-org/",),"openviking":("ghcr.io/volcengine/",)}
+    if fresh:
+        groups.update(web=("python:",),assistant=("nousresearch/",))
+    # Count every planned service before parallel workers can report their first completion.
+    downloads=Downloads(images)
+    downloads.services={k:dict(name=service(k),state="waiting") for k in ("database",*groups)}
     private_dir(ROOT/".local")
     # Launch each group once its images are available. Only the main
     # thread touches Compose, volumes and initial credentials.
@@ -323,21 +443,19 @@ def prepare_services(images, fresh):
             for future in jobs.values():future.result()
             index.result()
         wait_for("python:")
-        log("3/6　准备私人空间、数据库和首次登录文件")
-        password,_=credentials()
-        dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
-        log("4/6　并行启动协作、知识与凭证服务")
+        with downloads.launching(label("正在准备数据库和管理账号","Preparing database and admin account"),["database"]):
+            log("准备私人空间、数据库和首次登录文件")
+            password,_=credentials()
+            dc("run","--rm","--no-deps","-T","prepare",stdin=password+"\n")
+        launching=label("正在启动服务","Starting services")
+        log("并行启动协作、知识与凭证服务")
         # Start heavy services as soon as their own assets are verified.
         # Compose calls stay serialized. Never expose the HTTPS listener here.
-        groups={"paperclip":("cogniva/paperclip:","caddy:"),"openbao":("ghcr.io/openbao/",),
-                "indexer":("ghcr.io/ggml-org/",),"openviking":("ghcr.io/volcengine/",)}
-        if fresh:
-            groups.update(web=("python:",),assistant=("nousresearch/",))
         required={name:[f for img,f in jobs.items() if img.startswith(prefix)] for name,prefix in groups.items()}
         if not all(required.values()):raise RuntimeError("缺少服务镜像")
         required["indexer"].append(index)
         required["openviking"]+=required["indexer"]
-        log("5/6　准备工作空间和本地成员接口")
+        log("准备工作空间和本地成员接口")
         while required:
             ready_now=[name for name,deps in required.items() if all(f.done() for f in deps)]
             if not ready_now:
@@ -346,16 +464,27 @@ def prepare_services(images, fresh):
                 continue
             for name in ready_now:
                 for future in required.pop(name):future.result()
-            dc("up","-d",*ready_now)
+            with downloads.launching(launching,ready_now):
+                dc("up","-d",*ready_now)
         for future in jobs.values():future.result()
+        progress(7,label("正在准备凭证、知识库和 Paperclip","Preparing credentials, knowledge base and Paperclip") if fresh else
+                 label("正在准备凭证服务","Preparing credential service"))
         dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","bootstrap" if fresh else "vault")
+        progress(7,label("正在启动资料导入服务","Starting archive import"))
         dc("up","-d","archive-import")
         if not fresh:
+            progress(7,label("正在启动助手和工作台","Starting assistant and workspace"))
             dc("up","-d","assistant","web")
 
-def remember_instance():
+def remember_instance(confirmed=""):
     updated=dict(saved) if instance.exists() else dict(project=project,port=port,origin=origin)
-    if (ROOT/".https-pending").is_file() and origin:
+    if confirmed:
+        if confirmed!=updated.get("retryOrigin"):
+            updated.pop("retryOrigin",None)
+            updated.pop("retryUTC",None)
+        if os.getenv("COGNIVA_REASON")=="limit" and os.getenv("COGNIVA_RETRY_UTC"):
+            updated.update(retryOrigin=confirmed,retryUTC=os.environ["COGNIVA_RETRY_UTC"])
+    if origin and (confirmed or (ROOT/".https-pending").is_file()):
         updated["origin"]=origin
     if origin and (ROOT/".release").is_file():
         updated.update(port=port,httpPort=int(os.environ["COGNIVA_HTTP_PORT"]),
@@ -367,29 +496,53 @@ def remember_instance():
 
 def install():
     marker=ROOT/".local"/project/"installed"
-    if marker.is_file():
+    # Public installs predating saved ports still own their site and TLS volumes.
+    established=(ROOT/".release").is_file() and (
+        (ROOT/".local"/"edge-established").is_file() or
+        os.getenv("COGNIVA_EXISTING_EDGE")=="1" or
+        (saved.get("origin") and not (ROOT/".https-pending").exists())
+    )
+    if marker.is_file() or established:
         volumes=run("docker","volume","ls","--format","{{.Name}}",capture=True).splitlines()
         required=["accounts","bao","seal","recovery","archive","paper"]
-        if marker.read_text().strip() in ("2","3"):
+        generation=marker.read_text().strip() if marker.is_file() else ""
+        if generation in ("2","3"):
             required.extend(["link","hermes"])
-        if marker.read_text().strip()=="3":required.extend(["feed","ingest"])
+        if generation=="3":required.extend(["feed","ingest"])
+        if established:
+            edge=["site","tls"]
+            receipt=ROOT/".local"/"upgrade-source.json"
+            if receipt.is_file() and not (ROOT/".local"/"edge-established").is_file():
+                source=json.loads(receipt.read_text("utf8"))
+                if (source["after"]==hashlib.sha256((ROOT/".release").read_bytes()).hexdigest()
+                        and source["version"]=="v0.3.0-preview.2"):
+                    edge=["tls"]  # site was introduced in preview.3
+            required.extend(edge)
         missing=[name for name in required if project+"_"+name not in volumes]
         if missing:
             raise RuntimeError("已有安装缺少数据卷，请先核对备份　"+", ".join(missing))
-    log("2/6　核对基础镜像。已下载的版本会复用")
+        if established:
+            labels=run("docker","volume","inspect","--format","{{json .Labels}}",
+                       *(project+"_"+key for key in edge),capture=True).splitlines()
+            if len(labels)!=len(edge):raise RuntimeError("无法核对 site、tls 数据卷，请检查原安装。")
+            for key,line in zip(edge,labels):
+                data=json.loads(line) or {}
+                if (data.get("com.docker.compose.project",project)!=project or
+                        data.get("com.docker.compose.volume",key)!=key):
+                    raise RuntimeError("数据卷与原安装不匹配，请核对备份　"+key)
+    progress(5,label("正在检查本地组件","Checking local components"))
+    log("核对基础镜像。已下载的版本会复用")
     images=sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines()))
     fresh=not marker.exists() and not (ROOT/".local"/project/"首次登录.txt").exists() and not instance.exists()
     if os.environ.get("SITE_DOMAIN") and (ROOT/".release").is_file():
         images=sorted(set(images)|set(run("docker","compose","-p",project,"-f","compose.yaml","-f","edge.yaml","config","--images",capture=True).splitlines()))
     prepare_services(images,fresh)
-    progress("启动 / Starting",75)
-    log("6/6　等待基础服务通过实际检查")
-    ready(180)
-    if not fresh:
-        progress("Paperclip · 初始化 / Setup",97)
-        dc("run","--rm","--no-deps","-T","prepare","python","ops/board.py")
+    progress(8,label("正在检查服务","Checking services"))
+    log("等待基础服务通过实际检查")
+    ready(180,initialize_board=not fresh)
     marker.write_text("3\n",encoding="ascii")
-    remember_instance()
+    if not (ROOT/".access-ports").exists():
+        remember_instance()
     if not origin:
         login_info()
 
@@ -403,7 +556,7 @@ def main():
                    urlsplit(origin).path or "@" in origin or "?" in origin or "#" in origin):
         raise RuntimeError("对外网址仅支持 HTTPS 域名和可选端口。")
     if action!="login-info":
-        log("1/6　检查本机 Docker、Compose 和 Linux 容器环境" if action=="install" else "检查环境")
+        log("检查本机 Docker、Compose 和 Linux 容器环境" if action=="install" else "检查环境")
     if os.environ.get("DOCKER_CONTEXT"):
         raise RuntimeError("请在目标服务器本机运行，取消 DOCKER_CONTEXT 后重试。")
     endpoint=os.environ.get("DOCKER_HOST") or run("docker","context","inspect","--format",

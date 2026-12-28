@@ -33,6 +33,13 @@
 .hBillButton{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr) 16px;align-items:center;text-align:left;gap:8px;height:100%;min-height:76px;width:100%;padding:14px clamp(14px,1.45vw,24px)}
 .hBillButton:hover{background:#f9fbff}
 .hBillButton>span+span{border-left:1px solid var(--line);padding-left:15px}
+.hBillButton.hEmbed{grid-template-columns:repeat(3,minmax(0,1fr));height:auto;cursor:default;background:transparent}
+.hEmbed b,.hEmbed strong{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hEmbed .hBars{display:none}
+.hDialog .hText small,.hDialog .hNotice,.hDialog .hReview{overflow-wrap:anywhere;white-space:normal}
+.hDash .hNotice{display:block;white-space:normal}
+.hDash .summary .hReview{max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere}
+.hDash .summary>.hLines{min-height:0;overflow:auto}
 .hBillButton>span{min-width:0;overflow:hidden}
 .hBillButton small{font-size:12px;white-space:nowrap}
 .hDash .hBillButton b,.hDash .hBillButton strong{font-size:clamp(16px,1.4vw,21px);display:block;margin:4px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}

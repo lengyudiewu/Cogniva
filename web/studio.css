@@ -1,5 +1,6 @@
 [hidden]{display:none!important}
 .health{grid-column:1/-1;display:grid;grid-template-columns:auto minmax(0,1fr) auto;align-items:center;gap:18px}
+.dashboard .health:has(#health .state.good):not(:has(#health .state:not(.good),#health [role=alert])) [data-x=refresh]{visibility:hidden}
 .health h2{font-size:15px}
 #health{display:flex;flex-wrap:wrap;align-items:center;justify-content:space-evenly;gap:6px 12px}
 #health .state.good{color:#405674}
@@ -97,13 +98,34 @@ main:has(.chatShell)>#error,.bubble>#error{position:absolute;top:55px;right:15px
 }
 .photoBtn{border:1px solid #cfdaee;color:#284473;padding:0 15px;font-size:14px}
 .photoBtn:hover{background:#f4f7ff}
+.avatarButton{flex:none;position:relative;border-radius:50%;line-height:1}
+.avatarButton:hover,.avatarButton:focus-visible{box-shadow:0 0 0 3px #d7e5ff}
+img.customAvatar:is(.cxMark,.providerMark){border-radius:50%;object-fit:cover;background:none}
+.cropper [hidden]{display:none}
+.avatarHeader,.avatarTabs,.avatarGrid{display:flex;align-items:center;justify-content:center;gap:12px;margin:16px 0}
+.avatarHeader{position:relative;min-height:40px}
+.avatarHeader .portrait{width:76px;height:76px}
+.avatarHeader .link{position:absolute;right:0;font-size:13px}
+.avatarTabs{padding:4px;background:#f1f5fb;border-radius:11px;gap:4px}
+.avatarTabs button{flex:1;font-size:14px;color:var(--secondary)}
+.avatarTabs button[aria-pressed=true]{background:white;color:var(--blue);box-shadow:0 1px 5px #17305a16}
+.avatarGrid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:10px;margin:18px 0 22px}
+.avatarGrid button{aspect-ratio:1;border-radius:50%;padding:3px;border:2px solid transparent}
+.avatarGrid button:hover{background:#edf4ff}
+.avatarGrid button[aria-pressed=true]{border-color:var(--blue)}
+.avatarGrid img{display:block;width:100%;border-radius:50%;aspect-ratio:1;object-fit:cover}
+.cropper [role=alert]{color:#a32c32;margin:12px 0}
+.cropper>.row:last-child{flex-wrap:wrap}
+.avatarGrid:has(>button:nth-child(3):last-child){grid-template-columns:repeat(3,minmax(0,84px))}
+@media(max-width:450px){.cropper>.row:last-child button{padding-inline:6px;font-size:13px}}
+@media(max-width:400px){.avatarGrid{gap:5px}.avatarTabs button{font-size:13px}}
 .cropper{padding:24px;width:min(426px,94vw);max-height:94svh;color:inherit;margin:auto;border:none;border-radius:20px;box-shadow:0 24px 80px #16284a38}
 .cropper::backdrop{background:#13244c66;backdrop-filter:blur(4px)}
-.cropper [aria-label=关闭]{font-size:24px;color:var(--secondary);width:32px}
+.cropper [data-close][aria-label]{font-size:24px;color:var(--secondary);width:32px}
 .cropper .dropZone{background:#f7f9ff;width:100%;min-height:230px;border:1.5px dashed #b2c7f6;border-radius:16px;display:flex;flex-direction:column;gap:12px;font-size:15px;transition:.18s}
 .cropper .dropZone:hover,.cropper .over{background:#edf3ff;border-color:var(--blue)}
 .dropZone svg{color:var(--blue);margin-bottom:4px}
-.cropper .row:last-child{justify-content:flex-end;gap:20px}.cropper [data-pick]{margin-right:auto}
+.cropper>.row:last-child{justify-content:flex-end;gap:20px}.cropper [data-pick]{margin-right:auto}
 .dropZone,.cropArea{margin:16px 0 22px}
 .cropper .stage{position:relative;width:min(100%,320px,48svh);margin:auto;border-radius:12px;overflow:hidden;background:#e9eff7}
 .cropper canvas{display:block;width:100%;touch-action:none;cursor:grab}
@@ -250,8 +272,8 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .homeTargets input:disabled{opacity:.55;cursor:wait}.resetRole{margin-top:16px}
 
 .roleModal{width:min(480px,94vw);max-height:90dvh;overflow:auto;padding:24px;border:1px solid var(--line);border-radius:19px;color:inherit;box-shadow:0 16px 70px #1223512b}
-.roleModal::backdrop{background:#162c4e4d}.roleModal h2{font-size:19px;margin:0}
-.roleModal .row{gap:10px;flex-wrap:wrap}.pickModel>.row,.roleModal .actions{margin-top:18px}
+.roleModal::backdrop{background:#162c4e4d}.roleModal h2{font-size:19px;margin:0;text-wrap:balance}
+.roleModal .row{gap:10px;flex-wrap:wrap}.roleModal>.row{flex-wrap:nowrap;align-items:flex-start}.roleModal>.row .toggle{flex:none}.pickModel>.row,.roleModal .actions{margin-top:18px}
 .pickModel select{width:100%;min-width:0;text-overflow:ellipsis}.roleModal .resetRole{width:100%}
 #roles .roleItem:first-child{border-top:0}#sendResult{color:#087850}
 .setup .steps,.steps{gap:6px;flex-wrap:wrap}.steps span{min-width:fit-content;font-size:12px}
@@ -317,6 +339,17 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .assistantChoice:hover{border-color:#9eb6ed}
 .assistantChoice:has(:checked){background:#f5f8ff;border-color:var(--blue)}
 .assistantChoice input{width:18px;height:18px;min-height:0;margin:0;padding:0;flex:none;accent-color:var(--blue)}
+.otherReply{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--secondary)}
+.chatRecovery,.progressFailure,.channelRecheck{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:8px 12px;color:#835116;background:#fff6e6;border-radius:10px;overflow-wrap:anywhere;font-size:14px}
+#conversation[aria-busy=true] .chatRecovery{background:#f4f7fd;color:#475f87}
+#conversation .chatRecovery{margin:4px auto;max-width:min(770px,100%)}
+#modelPanel .modelUsage{margin-block:14px;padding:12px 14px;border-radius:14px;background:#f4f7fe;font-size:14px}
+#usageSummary .hBillButton{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:6px 0 0;min-height:0}
+#usageSummary .hBillButton>span{min-width:0;padding-inline:0 4px}
+#usageSummary .hBillButton>span+span{padding-left:10px}
+#usageSummary .hBillButton small{white-space:normal;margin:0}
+#usageSummary .hBillButton :is(strong,b){display:block;font-size:16px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#usageSummary .hBillButton b{font-size:13px}
 #modelPanel h2{margin:18px 0 6px}
 #modelPanel summary{padding-block:8px}
 #modelPanel small{overflow-wrap:anywhere}
@@ -340,10 +373,6 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .httpNotice{display:flex;align-items:center;gap:10px;flex:none;margin-bottom:12px;padding:3px 8px 3px 12px;border-radius:9px;background:#fff4da;color:#795017;font-size:13px;line-height:1.45}
 .httpNotice .link{margin-left:auto;white-space:nowrap;font-size:inherit}
 .httpNotice button:last-child{min-width:32px;min-height:32px;color:inherit;font-size:20px}
-main:has(.httpNotice):has(.chatShell){display:flex;flex-direction:column;height:100svh}
-main:has(.httpNotice) .chatShell{flex:1;min-height:0}
-main:has(.chatShell) .httpNotice,main:has(.cxPage) .httpNotice{margin-bottom:0;border-radius:0}
 @media(max-width:850px){
  .httpNotice{margin-left:42px;gap:5px;padding-inline:7px 2px;font-size:12px}
- main:has(.chatShell) .httpNotice,main:has(.cxPage) .httpNotice{margin-left:54px}
 }

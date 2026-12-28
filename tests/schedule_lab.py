@@ -44,7 +44,9 @@ def run():
         response=client.getresponse()
         data=response.read()
         client.close()
-        assert response.status==expected,(path,response.status)
+        if response.status!=expected:
+            code=json.loads(data).get("code") if response.getheader("Content-Type","").startswith("application/json") else None
+            raise AssertionError((path,response.status,code))
         if response.getheader("Set-Cookie"):cookie=response.getheader("Set-Cookie").split(";")[0]
         if response.getheader("Content-Type")=="application/zip":return data
         return json.loads(data)
@@ -104,7 +106,7 @@ def run():
         cfg.update(active=True,model=dict(id="native",provider="custom",url="http://lab:8111/v1",ref="schedulelab"),
                    profile=dict(name="Example",style="",call=""))
         studio.bind(db,cfg,dict(platform="weixin",nonce=studio.qr()["nonce"]))
-        studio.handle(db,{},"notify",dict(platform="weixin"))
+        studio.handle(db,{},"notify",dict(platform="weixin",binding=studio.config(db)["bindings"]["weixin"]))
     def online():
         with app.connect() as db:return studio.passed(studio.config(db))
     until(online)
@@ -112,7 +114,11 @@ def run():
         chat=send("studio/chat-new",persona=who)
         send("studio/chat-say",id=chat["id"],value="PLAN-FROM-CHAT-73",persona=who)
     def listing():return send("plans/list")["jobs"]
-    def update(op,**fields):return send("plans/update",op=op,**fields)
+    def update(op,**fields):
+        if "id" in fields:
+            fields["revision"]=next(j["revision"] for j in listing() if j["id"]==fields["id"])
+        if op=="trigger":fields["request"]=str(uuid.uuid4())
+        return send("plans/update",op=op,**fields)
     two=[j for j in listing() if "每周复盘" in j["name"]]
     assert len(two)==2
     a,b=sorted(two,key=lambda j:j.get("persona","")=="workbench")
@@ -150,7 +156,7 @@ def run():
     fake("wx-arrive")
     until(lambda:locker.read("weixin-stamp.json",""))
     target=until(lambda:next((m["id"] for m in send("plans/targets")["members"] if m["role"]=="hermes"),None))
-    req=dict(name="Fictional river bulletin",kind="agent",prompt="EDITION-73",agent=target,
+    req=dict(notify=send("plans/list")["notify"],name="Fictional river bulletin",kind="agent",prompt="EDITION-73",agent=target,
              repeat="daily",time="08:30",request=str(uuid.uuid4()),edition="1")
     uid=update("create",**req)["id"]
     assert update("trigger",id=uid)["requested"]

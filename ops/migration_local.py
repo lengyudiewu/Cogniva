@@ -1,5 +1,5 @@
 """Private workspace data in cogniva-content-1. The caller owns the SQL transaction."""
-from contextlib import closing
+from contextlib import closing, contextmanager
 import hashlib
 from itertools import groupby
 import json
@@ -118,7 +118,37 @@ def summary(db):
     return dict(members=hints["members"],models=[dict(role=k,id=m["id"]) for k,m in hints["models"].items()],
                 compiled=compiled)
 
-def settings(db,prefs,out):
+def bookmark_labels(db,prefs,out):
+    # Local tags win if an opaque path already points at different content.
+    # Read under the bookmark's own identity and before opening a write transaction.
+    labels={}
+    clients={}
+    for star in prefs.get("saved",[]):
+        role,uri,ts=star["role"],star["uri"],star["ts"]
+        valid(knowledge.allowed(role,uri) and "/sessions/" not in uri and type(ts)==int)
+        if not out.apply:continue
+        if exists(db,"library_stars") and db.execute(
+                "SELECT 1 FROM library_stars WHERE role=? AND uri=?",(role,uri)).fetchone():continue
+        try:
+            if role not in clients:clients[role]=viking.Client(role)
+            c=clients[role]
+            item=c("fs/stat",uri=uri)
+            if not item or item.get("isDir"):raise ValueError()
+            if viking.path_ok(uri,knowledge.ROOTS) or role in viking.AGENTS:
+                item["tags"]=(c("fs/attrs",uri=uri).get("attrs") or {}).get("tags",[])
+            meta=knowledge.record(dict(item,uri=uri),role)
+            labels[role,uri]=(meta["title"],meta["kind"],meta["author"])
+        except (OSError,RuntimeError,studio.Issue,ValueError,KeyError,AttributeError,TypeError):
+            # Offline and old settings-only packages retain the reference. The
+            # cached title is a search hint, never evidence of access or authorship.
+            title=star.get("label")
+            labels[role,uri]=(title if isinstance(title,str) and len(title)<=1024 else None,None,None)
+            if "api.migration_unlinked" not in out["warnings"]:out["warnings"].append("api.migration_unlinked")
+    return labels
+
+def settings(db,prefs,out,labels=None):
+    if labels is None:labels=bookmark_labels(db,prefs,out)
+    if out.apply and not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     # Validate with the native setters in a throwaway database, including during preview.
     with closing(sqlite3.connect(":memory:")) as check:
         if prefs.get("prices"):
@@ -129,26 +159,31 @@ def settings(db,prefs,out):
             portal.update(check,form)
             home=portal.update(check,dict(form,scope="seats"))
             remember(db,out,"home",home)
+    activate=False
     zone=prefs.get("zone")
     if zone:
         valid(re.fullmatch(r"[\w+.-]+(?:/[\w+.-]+)*",zone) and ".." not in zone)
         zones=available_timezones()
         valid(not zones or zone in zones-{"Factory","localtime"})
         old=db.execute("SELECT zone FROM owner").fetchone()[0]
-        if out.accept("zone",old or MISSING,zone):db.execute("UPDATE owner SET zone=?",(zone,))
-    cfg=json.loads(db.execute("SELECT config FROM studio WHERE id=1").fetchone()[0])
-    changed=False
+        if out.accept("zone",old or MISSING,zone):
+            db.execute("UPDATE owner SET zone=?",(zone,))
+            activate=True
+    cfg=studio.config(db)
+    profile_changed=False
     for key,limit in (("workName",28),("workAvatar",239999),("name",28),("avatar",239999),("call",50),("style",1600)):
         work=key.startswith("work")
         value=(prefs if work else prefs.get("profile",{})).get(key)
         if not value:continue
         valid(isinstance(value,str) and len(value)<=limit and not archive.SENSITIVE.search(value))
-        if key.lower().endswith("avatar"):valid(re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+",value))
+        if key.lower().endswith("avatar"):
+            try:studio.validate_avatar(value)
+            except studio.Issue:raise studio.Issue(CORRUPT) from None
         target=cfg if work else cfg.setdefault("profile",{})
         if out.accept(key,target.get(key) or MISSING,value):
             target[key]=value
-            changed=True
-    if changed:studio.save(db,cfg)
+            profile_changed=True
+            if key in ("workName","name","call","style"):activate=True
     # Retain unbound names and model hints as owner-only data. A live agent ID,
     # recall consent or an operational route cannot be inferred from a label.
     members=[{k:m[k] for k in ("provider","name")} for m in prefs.get("members",[])]
@@ -179,11 +214,19 @@ def settings(db,prefs,out):
     if changed:meter.save(db,"migration/members",previous)
     for star in prefs.get("saved",[]):
         role,uri,ts=star["role"],star["uri"],star["ts"]
-        valid(knowledge.allowed(role,uri) and "/sessions/" not in uri and type(ts)==int)
         row=exists(db,"library_stars") and db.execute("SELECT ts FROM library_stars WHERE role=? AND uri=?",(role,uri)).fetchone()
-        if out.accept("star/"+uri.split("/")[-1],row[0] if row else MISSING,ts):
+        old=row[0] if row else MISSING
+        if out.apply and not row and (role,uri) not in labels:
+            old=None  # unstarred locally while resolving other labels
+        if out.accept("star/"+uri.split("/")[-1],old,ts):
             knowledge.bookmarks(db)
-            db.execute("INSERT INTO library_stars(role,uri,ts) VALUES(?,?,?)",(role,uri,ts))
+            db.execute("INSERT INTO library_stars(role,uri,ts,label,category,author) VALUES(?,?,?,?,?,?)",
+                       (role,uri,ts,*labels[role,uri]))
+    if activate and cfg.get("active"):
+        if "profile" in cfg:
+            for field in ("call","style","avatar"):cfg["profile"].setdefault(field,"")
+        studio.activate(db,cfg)
+    elif profile_changed:studio.save(db,cfg)
 
 def compiled(db,data,out):
     # The snapshot contains receipts, not executable compile configs or triggers.
@@ -221,7 +264,7 @@ def cursors(bundle):
         rows={}
         for row in src.execute("SELECT "+ingest.COLUMNS+" FROM ingest_cursor"):
             harness,key,session,kind,value,locator=row[:6]
-            valid(harness=="codex" and kind=="byte_offset" and re.fullmatch(r"[\w.-]+",session or ""))
+            valid(harness=="codex" and kind=="byte_offset" and session not in (".","..") and re.fullmatch(r"[\w.-]+",session or ""))
             sid=PurePosixPath(locator).stem.removeprefix("rollout-")
             valid(archive.ID.fullmatch(sid) and sid not in rows)
             # OV 0.5.10 appends the fork UUID to session_meta.id on forked logs.
@@ -284,17 +327,35 @@ def send_cursors(rows):
         raise studio.Issue("api.backup_cursor")
     finally:request.unlink(missing_ok=True)
 
-def check_ready(bundle,scopes):
+def check_ready(bundle,scopes,meta=None):
     """May also run before OV writes, including when applying a prior preview."""
-    if "history" in scopes and any(n.startswith("feed/") for n in bundle.namelist()):
+    if "history" not in scopes:return
+    native=any(isinstance(p,dict) and p.get("uri")==archive.SESSIONS_URI for p in (meta or {}).get("packages",[]))
+    if native or any(n.startswith("feed/") for n in bundle.namelist()):
         ensure(not archive.ACTIVE.exists() and (archive.FEED/"paused.json").is_file(),
                "api.migration_pause_feed")
 
-def sources(bundle,meta,scopes,out):
+@contextmanager
+def validated():
+    try:yield
+    except (KeyError,IndexError,AttributeError,ValueError,TypeError,OverflowError,RecursionError,sqlite3.DatabaseError,BadZipFile):
+        raise studio.Issue(CORRUPT) from None
+
+def prepare_sources(bundle,meta,scopes):
+    with validated():
+        return inspect_sources(bundle,meta,scopes)
+
+def inspect_sources(bundle,meta,scopes):
+    # Keep just the identities and digests. OV can now mark an entire group
+    # conflicted before any missing branch or local cursor is published.
+    check_ready(bundle,scopes,meta)
+    groups={}
+    planned=[]
+    warnings=[]
     if "history" not in scopes:
         if "compiled" in scopes and "history" not in meta["scopes"] and "state/ingest.sqlite" in bundle.namelist():
-            out["warnings"].append("api.migration_unmatched_cursor")
-        return
+            warnings.append("api.migration_unmatched_cursor")
+        return groups,planned,warnings
     files={}
     for name in bundle.namelist():
         if not name.startswith("feed/"):continue
@@ -304,14 +365,12 @@ def sources(bundle,meta,scopes,out):
         files[sid]=name
     valid(len(files)==meta.get("sessions",len(files)))
     rows=cursors(bundle)
-    if rows.keys()-files.keys():out["warnings"].append("api.migration_unmatched_cursor")
-    if not files:return
-    if not rows and not meta.get("checkpoint"):out["warnings"].append("api.migration_no_cursor")
+    if rows.keys()-files.keys():warnings.append("api.migration_unmatched_cursor")
+    if not files:return groups,planned,warnings
+    if not rows and not meta.get("checkpoint"):warnings.append("api.migration_no_cursor")
     with archive.LOCK:
         check_ready(bundle,scopes)
         local=json.loads((archive.FEED/"paused.json").read_bytes())
-        pending=[]
-        publish=[]
         for sid,name in files.items():
             path=archive.path(sid)
             valid(path.resolve()==path)
@@ -329,10 +388,31 @@ def sources(bundle,meta,scopes,out):
                         native=ingest.portable_cursor(row,path.stat().st_ino)
                         if local[row[1]]==ingest.fingerprint(native):row=native
                     elif old is MISSING and local[row[1]]!=ingest.fingerprint(row):old=None
+            session=row[2] if row else "import__codex__"+sid
+            valid(session not in groups)
+            existing=local.get(row[1] if row else sid,MISSING)
+            # An orphaned native cursor cannot safely be rebound to a legacy
+            # file with unknown offsets. Identical files need no replacement.
+            groups[session]=(old not in (MISSING,digest) or
+                             existing is not MISSING and (not row or existing!=ingest.fingerprint(row)))
+            planned.append((session,sid,path,name,old,digest,row,existing))
+    return groups,planned,warnings
+
+def sources(bundle,scopes,out,plan,writing):
+    groups,planned,warnings=plan
+    out["warnings"].extend(warnings)
+    if not planned:return
+    with archive.LOCK:
+        check_ready(bundle,scopes)
+        pending=[]
+        publish=[]
+        for session,sid,path,name,old,digest,row,existing in planned:
+            if groups[session]:
+                if old is MISSING:old=None
+                if existing is MISSING:existing=None
             if out.accept("feed/"+sid,old,digest):publish.append((path,name))
-            if row:
-                existing=local.get(row[1],MISSING) if old is MISSING or old==digest else None
-                if out.accept("cursor/"+sid,existing,ingest.fingerprint(row)):pending.append(row)
+            if row and out.accept("cursor/"+sid,existing,ingest.fingerprint(row)):pending.append(row)
+        if pending or publish:writing()
         if pending:send_cursors(pending)
         for path,name in publish:
             path.parent.mkdir(mode=0o700,parents=True,exist_ok=True)
@@ -342,19 +422,25 @@ def sources(bundle,meta,scopes,out):
                     shutil.copyfileobj(stream,target,512*1024)
                 os.link(tmp,path)
 
-def run(db,bundle,meta,scopes,*,apply=False,policy="skip"):
+def run(db,bundle,meta,scopes,*,apply=False,policy="skip",plan=None,writing=lambda:None,redirects=None):
     ensure(policy=="skip","api.invalid")
     out=Result(apply)
-    try:
+    with validated():
         valid(meta["format"]=="cogniva-content-1" and set(scopes)<=set(meta["scopes"]))
-        if "compiled" in scopes or "history" in scopes:sources(bundle,meta,scopes,out)
+        if "compiled" in scopes or "history" in scopes:
+            sources(bundle,scopes,out,plan or prepare_sources(bundle,meta,scopes),writing)
+        if "settings" in scopes:
+            prefs=json.loads(bundle.read("workspace/preferences.json"))
+            # Use only verified private copies from this import, never a path
+            # supplied in the preferences as a redirect.
+            if redirects:
+                for star in prefs.get("saved",[]):
+                    star["uri"]=redirects.get((star["role"],star["uri"]),star["uri"])
+            labels=bookmark_labels(db,prefs,out)
         if "history" in scopes:
             conversations(db,bundle,out)
             if meta.get("omittedTurns"):out["warnings"].append("api.backup_omitted")
-        if "settings" in scopes:
-            settings(db,json.loads(bundle.read("workspace/preferences.json")),out)
         if "compiled" in scopes:
             compiled(db,json.loads(bundle.read("state/compile.json")),out)
+        if "settings" in scopes:settings(db,prefs,out,labels)
         return dict(out)
-    except (KeyError,IndexError,AttributeError,ValueError,TypeError,OverflowError,RecursionError,sqlite3.DatabaseError,BadZipFile):
-        raise studio.Issue(CORRUPT) from None

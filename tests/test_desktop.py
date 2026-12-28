@@ -33,7 +33,7 @@ class DesktopTests(unittest.TestCase):
         self.poll(models=["model-a","model-b"])
         with self.assertRaises(desktop.Problem):
             self.action("send",root="project",prompt="test",model="unknown")
-        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-1"}):
+        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), patch.object(desktop,"pc",return_value={"companyId":"c","assigneeAgentId":"a","createdByAgentId":"a","id":"issue","identifier":"T-1"}):
             self.action("send",root="project",prompt="test",model="model-b")
             self.db.execute("UPDATE jobs SET state='queued' WHERE state='assigning'")
             self.db.commit()
@@ -51,7 +51,7 @@ class DesktopTests(unittest.TestCase):
         for invalid in ({"effort":"high"},{"speed":"ultrafast"}):
             with self.assertRaises(desktop.Problem):
                 self.action("send",root="project",thread="t",prompt="test",**invalid)
-        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-2"}):
+        with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), patch.object(desktop,"pc",return_value={"companyId":"c","assigneeAgentId":"a","createdByAgentId":"a","id":"issue","identifier":"T-2"}):
             self.action("send",root="project",thread="t",prompt="test",speed="default",effort="low")
             self.db.execute("UPDATE jobs SET state='queued' WHERE state='assigning'")
             self.db.commit()
@@ -124,7 +124,7 @@ class DesktopTests(unittest.TestCase):
             with self.assertRaises(desktop.Problem):
                 self.action("send", root=root, prompt="reject")
         with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), \
-             patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-1"}):
+             patch.object(desktop,"pc",return_value={"companyId":"c","assigneeAgentId":"a","createdByAgentId":"a","id":"issue","identifier":"T-1"}):
             task=self.action("send", root=r"D:\新项目", prompt="test")
         self.assertEqual(task["number"],"T-1")
 
@@ -134,7 +134,7 @@ class DesktopTests(unittest.TestCase):
         from unittest.mock import patch
         self.action("approve", **self.request)
         with patch.object(desktop,"vault",return_value={"company":"c","agent":"a"}), \
-             patch.object(desktop,"pc",return_value={"id":"issue","identifier":"T-1"}) as pc:
+             patch.object(desktop,"pc",return_value={"companyId":"c","assigneeAgentId":"a","createdByAgentId":"a","id":"issue","identifier":"T-1"}) as pc:
             job=self.action("send",root="project",prompt="test")["id"]
             self.db.execute("update jobs set state='working',run='r' where id=?",(job,))
             self.db.commit()
@@ -151,3 +151,43 @@ class DesktopTests(unittest.TestCase):
         self.poll(result=dict(id=job,state="done",text="[]"))
         self.assertFalse(desktop.snapshot(self.db,False)["tasks"])
         self.assertEqual(self.action("history-result",id=job)["answer"],"[]")
+
+class ToolReceiptTests(unittest.TestCase):
+    def setUp(self):
+        import runpy
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        server=SimpleNamespace(tool=lambda:lambda func:func)
+        mcp=SimpleNamespace(MCPServer=lambda name:server)
+        with patch.dict(sys.modules,{"mcp.server.mcpserver":mcp}):
+            self.api=runpy.run_path(str(Path(desktop.__file__).with_name("codex_tools.py")))
+        self.scope=self.api["ask"].__globals__
+        self.enterContext(patch.dict(self.scope,Path=lambda _:SimpleNamespace(read_text=lambda:"fixture")))
+
+    def test_tool_transport_loss_and_unknown_response_require_lookup(self):
+        import io,json
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        for name,lookup in [("codex_assign","codex_list"),("dots_assign","dots_list"),("grok_assign","grok_list")]:
+            for failure in [TimeoutError(),HTTPError("fixture",400,"unknown",{},io.BytesIO(
+                    json.dumps({"code":"api.member_unconfirmed","error":"unknown"}).encode())),
+                    HTTPError("fixture",503,"upstream",{},io.BytesIO(b"unavailable"))]:
+                with self.subTest(tool=name,reason=type(failure)):
+                    transport=Mock()
+                    transport.return_value.open.side_effect=failure
+                    self.scope["build_opener"]=transport
+                    args=("project","example") if name=="codex_assign" else ("example",)
+                    result=self.api[name](*args)
+                    self.assertIn(lookup,result["error"])
+                    self.assertIn("勿重发",result["error"])
+                    transport.return_value.open.assert_called_once()
+                    payload=json.loads(transport.return_value.open.call_args.args[0].data)
+                    self.assertNotIn("requestId",payload)
+
+    def test_read_failure_remains_a_read_error(self):
+        import io
+        from unittest.mock import Mock
+        from urllib.error import HTTPError
+        transport=self.scope["build_opener"]=Mock()
+        transport.return_value.open.side_effect=HTTPError("fixture",404,"missing",{},io.BytesIO(b'{"error":"missing"}'))
+        self.assertEqual(self.api["codex_result"]("example"),{"error":"missing"})

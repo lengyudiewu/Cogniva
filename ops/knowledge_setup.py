@@ -1,5 +1,6 @@
 """Short-lived installation only. App and assistant use ordinary OpenViking users."""
 import json
+import locker
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -19,6 +20,8 @@ def ready():
     raise RuntimeError("OpenViking unavailable")
 
 def provision():
+    # A previous successful bootstrap cannot attest to this run's ACL checks.
+    if locker.read("knowledge-ready.json"):write("knowledge-ready.json",False)
     ready()
     config=json.loads(Path("/archive/ov.conf").read_text())
     key=config["server"]["root_api_key"]

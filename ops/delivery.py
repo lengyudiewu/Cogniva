@@ -11,27 +11,38 @@ SENDER=threading.Lock()
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS forwards(
         id TEXT PRIMARY KEY, route TEXT NOT NULL, state TEXT NOT NULL, text TEXT,
-        marker TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, changed INTEGER NOT NULL, resume TEXT)""")
+        marker TEXT NOT NULL DEFAULT '', created INTEGER NOT NULL, changed INTEGER NOT NULL,
+        resume TEXT, origin TEXT NOT NULL DEFAULT 'legacy')""")
     if not any(row[1]=="resume" for row in db.execute("PRAGMA table_info(forwards)")):
         db.execute("ALTER TABLE forwards ADD COLUMN resume TEXT")
+    if not any(row[1]=="origin" for row in db.execute("PRAGMA table_info(forwards)")):
+        db.execute("ALTER TABLE forwards ADD COLUMN origin TEXT NOT NULL DEFAULT 'legacy'")
     db.execute("CREATE INDEX IF NOT EXISTS forwards_state ON forwards(state,created)")
 
 def address(db):
     return studio.destination(studio.config(db))
 
+def reply_address(db):
+    # The current stdio delegation carries no authenticated inbound session.
+    # Never substitute the owner's proactive notification destination.
+    return ""
+
 def code(identity):
     return hashlib.sha256(identity.encode()).hexdigest()
 
 def reserve(db,identity,route):
-    if not route:return
+    if not route:return False
+    reply=identity.startswith(("codex-","member-"))
+    if reply and route!=reply_address(db):return False
     schema(db)
     now=int(time.time())
-    db.execute("INSERT OR IGNORE INTO forwards(id,route,state,created,changed) VALUES(?,?,'pending',?,?)",
-               (code(identity),route,now,now))
+    db.execute("INSERT OR IGNORE INTO forwards(id,route,state,created,changed,origin) VALUES(?,?,'pending',?,?,?)",
+               (code(identity),route,now,now,"reply" if reply else "notification"))
+    return True
 
 def enqueue(db,identity,route,text):
     if not route or not isinstance(text,str) or not text.strip():return ""
-    reserve(db,identity,route)
+    if not reserve(db,identity,route):return ""
     uid=code(identity)
     db.execute("UPDATE forwards SET state='waiting',text=?,changed=? WHERE id=? AND state='pending' AND route=?",
                (text,int(time.time()),uid,route))
@@ -48,22 +59,35 @@ def finish(db,identity,text):
 def recover(db):
     schema(db)
     db.execute("UPDATE forwards SET state='unconfirmed',text=NULL,resume=NULL,changed=? WHERE state='sending'",(int(time.time()),))
+    # Old rows retained only a digest, not the origin. A linked schedule is
+    # independently verifiable. Do not forward other ambiguous originals.
+    if db.execute("SELECT 1 FROM forwards WHERE origin='legacy' AND state IN ('pending','waiting','contact')").fetchone():
+        if any(row[1]=="notices" for row in db.execute("PRAGMA table_info(occurrences)")):
+            db.execute("""UPDATE forwards SET origin='notification' WHERE origin='legacy'
+                          AND id IN (SELECT notices FROM occurrences WHERE notices IS NOT NULL)""")
+        db.execute("""UPDATE forwards SET state='detached',text=NULL,resume=NULL,changed=?
+                      WHERE origin='legacy' AND state IN ('pending','waiting','contact')""",(int(time.time()),))
 
 def flush(db):
     schema(db)
     if not SENDER.acquire(blocking=False):return
     try:
-        rows=db.execute("""SELECT id,route,state,text,resume FROM forwards
-            WHERE state IN ('waiting','contact') ORDER BY created,rowid LIMIT 25""").fetchall()
-        if not rows:return
-        cfg=studio.config(db)
-        route=address(db)
-        channel=cfg.get("notify")
-        # Account changes must never forward previously private text to a different person.
-        db.execute("""UPDATE forwards SET state='detached',text=NULL,resume=NULL,changed=?
-                      WHERE state IN ('waiting','contact') AND route<>?""",(int(time.time()),route))
-        db.commit()
-        if not route or studio.report(cfg).get("live",{}).get(channel)!="connected":return
+        if not db.execute("SELECT 1 FROM forwards WHERE state IN ('waiting','contact')").fetchone():return
+        # A new destination and its first notification may commit together. Take
+        # one writer snapshot for detaching old rows and choosing the next batch.
+        with db:
+            if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
+            cfg=studio.config(db)
+            route=studio.destination(cfg)
+            channel=cfg.get("notify")
+            db.execute("""UPDATE forwards SET state='detached',text=NULL,resume=NULL,changed=?
+                          WHERE state IN ('waiting','contact') AND
+                            (route<>? OR origin='legacy' OR (origin='reply' AND route<>?))""",
+                       (int(time.time()),route,reply_address(db)))
+            rows=db.execute("""SELECT id,route,state,text,resume FROM forwards
+                WHERE state IN ('waiting','contact') ORDER BY created,rowid LIMIT 25""").fetchall()
+        if not rows or not route or studio.report(cfg).get("live",{}).get(channel)!="connected":return
+        if address(db)!=route:return
         marker=str(locker.read("weixin-stamp.json","") or "") if channel=="weixin" else ""
         # One stale context applies to the entire contact, including later arrivals.
         if channel=="weixin" and (not marker or db.execute(

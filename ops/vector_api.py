@@ -1,4 +1,5 @@
 """Owner-selected embedding routes. Provider keys stay in OpenBao."""
+import hashlib
 import hmac
 import json
 import math
@@ -24,20 +25,38 @@ def route(db,alias):
     ensure(row,"api.vector_missing")
     return json.loads(row[0]),row[1]
 
+def revision(binding):
+    # Bind confirmation to the displayed destination and the KV version. No key material.
+    fields=[binding.get(k) for k in ("cabinet","url","id","version")]
+    return hashlib.sha256(json.dumps(fields).encode()).hexdigest()
+
+def extracting(db,binding):
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='studio'").fetchone():
+        return False
+    return cabinet.same_binding(binding,studio.config(db).get("knowledge"))
+
 def status(db):
     try:state=json.loads((HOME/"status.json").read_bytes())
-    except FileNotFoundError:return dict(stage="unavailable",model="",count=0,total=0)
+    except FileNotFoundError:return dict(stage="unavailable",available=False,endpoint="",model="",count=0,total=0)
     try:job=json.loads((HOME/"requests"/"job.json").read_bytes())
     except FileNotFoundError:job={}
     if job and state.get("id")!=job["id"]:
         state.update(stage="queued",target=job["route"],count=0)
     active=state["route"]
     name,dim="BGE · bge-small-zh-v1.5",512
-    if active!="local":
-        record,dim=route(db,active)
-        name=record["id"]
-    return dict(stage=state["stage"],local=active=="local",model=name,dim=dim,
-                key=record["cabinet"] if active!="local" else "",
+    available=active=="local"
+    record={}
+    if not available:
+        name,dim="",0
+        try:
+            record,dim=route(db,active)
+            name=record["id"]
+            current,_=cabinet.model_binding(db,record["cabinet"],"knowledge")
+            available=cabinet.same_binding(record,current)
+        except (studio.Issue,OSError):
+            pass  # Keep the local recovery choice even when the old grant has gone.
+    return dict(stage=state["stage"],local=active=="local",model=name,dim=dim,available=available,
+                key=record.get("cabinet",""),endpoint=record.get("url",""),
                 count=state.get("count",0),total=state.get("total",9))
 
 def embed(url,model,key,inputs,dim=None):
@@ -56,15 +75,19 @@ def embed(url,model,key,inputs,dim=None):
 
 def estimate():
     count=0
+    more=False
     for role in viking.READERS:
         c=viking.Client(role)
         roots=["viking://user/"+role]
         if role=="owner":roots+=["viking://resources","viking://agent/skills"]
         for root in roots:
             page=c.ls(root,recursive="true",limit=250,timeout=2)
-            count+=sum(1 for r in page["result"] if not r["isDir"] and "/sessions/" not in r["uri"])
-            if page.get("has_more"):return dict(count=count,more=True)
-    return dict(count=count,more=False)
+            count+=sum(1 for r in page["result"] if not r["isDir"] and r.get("access")!="denied"
+                       and "/sessions/" not in r["uri"] and "/privacy/" not in r["uri"])
+            # Recursive ls stops at depth three even without a next page.
+            if page.get("has_more") or any(r["isDir"] and r["uri"][len(root):].count("/")>=3
+                                           for r in page["result"]):more=True
+    return dict(count=count,more=more)
 
 def select(db,d):
     schema(db)
@@ -72,8 +95,9 @@ def select(db,d):
     if d.get("action")=="status":return state
     if d.get("action")=="estimate":return estimate()
     if d.get("action")=="options":
-        return dict(state,models=[dict(key=v["cabinet"],name=v["provider"],id=v["id"])
-                              for v in cabinet.available_models(db,"knowledge").values()])
+        return dict(state,models=[dict(key=v["cabinet"],name=v["provider"],id=v["id"],
+                                       endpoint=v["url"],revision=revision(v))
+                              for v in cabinet.available_models(db,"knowledge").values() if not extracting(db,v)])
     ensure(d.get("action")=="change" and state["stage"] not in (*BUSY,"unavailable"),"api.vector_busy")
     alias="local"
     dim=512
@@ -89,14 +113,22 @@ def select(db,d):
             cabinet.check("api",values)
             url,model,key=values["endpoint"],values["model"],values["secret"]
         else:
+            ensure(d.get("revision"),"api.connection_changed")
             binding,key=cabinet.model_binding(db,pick,"knowledge")
+            ensure(d["revision"]==revision(binding) and not extracting(db,binding),"api.connection_changed")
             url,model=binding["url"],binding["id"]
         try:_,dim=embed(url,model,key,"Cogniva")
         except (OSError,ValueError,KeyError,TypeError,OverflowError):raise studio.Issue("api.vector_test") from None
         if pick=="new":
-            created=cabinet.handle(db,"save",dict(kind="api",name=model,values=json.dumps(values)))
-            cabinet.handle(db,"grant",dict(id=created["id"],version=created["version"],knowledge="1"))
+            created=cabinet.create_embedding(db,values)
             binding,_=cabinet.model_binding(db,created["id"],"knowledge")
+            ensure(binding["url"]==url.rstrip("/") and binding["id"]==model and
+                   binding["version"]==created["version"],"api.connection_changed")
+        else:
+            current,_=cabinet.model_binding(db,pick,"knowledge")
+            ensure(revision(current)==d["revision"],"api.connection_changed")
+        if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
+        ensure(not extracting(db,binding),"api.connection_changed")
         alias="cv-"+secrets.token_hex(16)
         db.execute("INSERT INTO embedding_routes VALUES(?,?,?)",(alias,json.dumps(binding),dim))
     db.commit()
@@ -129,7 +161,7 @@ def relay(env,start,connect):
         with connect() as db:
             binding,dim=route(db,alias)
             current,key=cabinet.model_binding(db,binding["cabinet"],"knowledge")
-            if any(current[k]!=binding[k] for k in ("id","url","cabinet")):return fail("403 Forbidden")
+            if not cabinet.same_binding(binding,current):return fail("403 Forbidden")
         result,_=embed(current["url"],current["id"],key,data["input"],dim)
         result["model"]=alias
         if result.get("usage"):

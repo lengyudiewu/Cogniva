@@ -29,7 +29,7 @@ services:
       - ingest:/ingest
     command: ["python", "ops/prepare.py"]
   web:
-    labels: {"io.cogniva.release": "preview.13"}
+    labels: {"io.cogniva.release": "preview.14"}
     <<: *python
     user: "10001:10001"
     init: true
@@ -55,7 +55,7 @@ services:
     ports:
       - "127.0.0.1:${COGNIVA_PORT:-18231}:8080"
   assistant:
-    labels: {"io.cogniva.release": "preview.13"}
+    labels: {"io.cogniva.release": "preview.14"}
     image: nousresearch/hermes-agent:v1.1.0@sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e
     entrypoint: ["/opt/hermes/.venv/bin/python","-B","/bundle/engine.py"]
     working_dir: /opt/hermes
@@ -108,7 +108,7 @@ services:
       interval: 2s
       retries: 15
   paperclip:
-    labels: {"io.cogniva.release": "preview.13"}
+    labels: {"io.cogniva.release": "preview.14"}
     depends_on:
       team-tls:
         condition: service_healthy
@@ -137,6 +137,8 @@ services:
       SERVE_UI: "true"
       DATABASE_IDLE_TIMEOUT_SECONDS: "10"
       PAPERCLIP_PUBLIC_URL: ${COGNIVA_PAPERCLIP_ORIGIN:-}
+      COGNIVA_HTTP_PORT: ${COGNIVA_HTTP_PORT:-80}
+      COGNIVA_HTTPS_PORT: ${COGNIVA_HTTPS_PORT:-443}
       COGNIVA_SITE: ${COGNIVA_SITE:-0}
       PAPERCLIP_HOME: /paperclip
       PAPERCLIP_DEPLOYMENT_MODE: authenticated
@@ -163,7 +165,7 @@ services:
     volumes:
       - ./.local/models:/models:ro
   archive-import:
-    labels: {"io.cogniva.release": "preview.13"}
+    labels: {"io.cogniva.release": "preview.14"}
     image: ghcr.io/volcengine/openviking:v0.5.10@sha256:d445cd6d5216f3a06b193128464cc326575dc456568ccb2ef97bdf8476c46285
     entrypoint: ["/app/.venv/bin/python","-IB","/bundle/ingest.py"]
     healthcheck:
@@ -189,7 +191,7 @@ services:
       - feed:/feed
       - ingest:/ingest
   openviking:
-    labels: {"io.cogniva.release": "preview.13"}
+    labels: {"io.cogniva.release": "preview.14"}
     depends_on:
       indexer:
         condition: service_started

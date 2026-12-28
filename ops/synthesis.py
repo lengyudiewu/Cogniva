@@ -62,7 +62,7 @@ def history(client,current):
                     counts={k:result[k] for k in ("created","updated","deleted") if k in result})
     return [receipt(run) for run in runs]
 
-def schedules(client):
+def schedules(client,*,skip_drift=False,drifted=None):
     """Expose only the workspace's managed schedules. OpenViking owns the clock."""
     configs=client("compile/configs",timeout=3)["configs"]
     items=[]
@@ -70,7 +70,10 @@ def schedules(client):
         spec=job_spec(key)
         current=next((r for r in configs if r.get("compile_name")==spec["compile_name"]),None)
         if not current or not current.get("update_schedule"):continue
-        ensure(all(current.get(k)==v for k,v in spec.items()),"api.compile_drift")
+        if not all(current.get(k)==v for k,v in spec.items()):
+            ensure(skip_drift,"api.compile_drift")
+            if drifted is not None:drifted.append(key)
+            continue
         enabled=current.get("auto_update")
         last=current.get("last_run_time")
         items.append(dict(id="compile:"+key,state="scheduled" if enabled else "paused",name=key,
@@ -79,13 +82,22 @@ def schedules(client):
                     last=round(last*1000) if isinstance(last,(int,float)) else None))
     return items
 
-def status(client):
+def status(client,*,capabilities=False):
     out={}
     for kind in JOBS:
-        config=saved(client,kind)
+        try:config=saved(client,kind)
+        except studio.Issue as exc:
+            if exc.args!=("api.compile_drift",):raise
+            out[kind]=dict(runs=[],auto=False,next=None,drift=True)
+            continue
         out[kind]=dict(runs=history(client,config),auto=bool(config and config.get("auto_update")),
                        next=config and config.get("next_triggered_slot"))
-    return dict(jobs=out,available=client("compile/capabilities").get("can_create",False))
+    result=dict(jobs=out,partial=any(v.get("drift") for v in out.values()))
+    if capabilities:
+        try:result["available"]=client("compile/capabilities").get("can_create",False)
+        except (OSError,RuntimeError):
+            result.update(available=False,partial=True)
+    return result
 
 def submit(client,d,enabled):
     kind=d.get("job")
@@ -134,17 +146,19 @@ def session_report(client,uri,submit=False,request="",enabled=False):
         task=client("compile",dict(compile_name=key),submission="cogniva-"+request)
         return dict(status=task["status"])
     content=""
+    record=None
     if status not in ("pending","queued","running","cancelling"):
         try:
             rows=client.ls(target,recursive="true",sort_by="mtime",sort_order="desc",limit=100)["result"]
         except HTTPError as exc:
             if exc.code!=404:raise
             rows=[]
-        record=next((r for r in rows if not r["isDir"] and path_ok(r["uri"],[target]) and r["uri"].endswith(".md")),None)
+        record=next((r for r in rows if not r["isDir"] and r.get("access")!="denied" and path_ok(r["uri"],[target]) and r["uri"].endswith(".md")),None)
         if record:
             content=client.read(record["uri"])
-            if not runs:status="completed"
-    return dict(status=status,content=content,time=last.get("time"))
+    # Native output files do not carry a run ID. Never infer which run wrote them.
+    return dict(status=status,content=content,time=last.get("time"),
+                artifactTime=record and record.get("modTime"),artifactUri=record and record["uri"])
 
 
 def edges(content):

@@ -9,13 +9,14 @@ import subprocess
 import sys
 import time
 import zipfile
+from urllib.parse import urlsplit
 
 # These are bind-mounted program files. Database migrations and new dependencies
 # need a reviewed release. Never archive the whole installation or .local.
 WEB = {"ops/workspace_status.py","studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/autolearn.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
 ENGINE = {"ops/engine.py","ops/plan_fire.py","ops/plan_native.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
 SHARED = {"ops/locker.py","ops/meter.py"}
-STATIC = {"desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}
+STATIC = {"ops/install_view.py","desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}
 FIXED = ("compose.yaml","edge.yaml","Caddyfile","wheels.json","ops/bao.hcl","ops/site.mjs","ops/https_setup.py",
          "ops/prepare.py","ops/prepare_safe.py","ops/tls_import.py","ops/vector_worker.py","ops/board.py","ops/team_setup.py","ops/knowledge_setup.py","ops/ingest.py","paperclip/package.json","paperclip/package-lock.json",
          "paperclip/Dockerfile")
@@ -25,6 +26,8 @@ def targets(name):
         return {"web"}
     if name in ENGINE:
         return {"assistant"}
+    if name=="ops/locker.py":
+        return {"web","assistant","archive-import"}
     if name in SHARED:
         return {"web","assistant"}
     if name in STATIC or re.fullmatch(r"web/[\w-]+\.(js|css|html|png|svg|ico|webp|woff2)",name):
@@ -87,6 +90,7 @@ def build(old,new,out):
     print("变更文件",", ".join(diff))
 
 def docker(root):
+    if (root/".access-ports").exists():raise ValueError("访问端口尚未确认，请先完成安装")
     saved=json.loads((root/".local/instance.json").read_text("utf8"))
     project=saved["project"]
     if not re.fullmatch("[a-z][a-z0-9_-]{0,39}",project):raise ValueError("实例名无效")
@@ -97,7 +101,7 @@ def docker(root):
     os.environ.update(COMPOSE_PROJECT_NAME=project,COMPOSE_DISABLE_ENV_FILE="1",
                       COGNIVA_PORT=str(saved["port"]),COGNIVA_ORIGIN=origin,
                       COGNIVA_HTTP_PORT=str(saved.get("httpPort",80)),
-                      COGNIVA_HTTPS_PORT=str(saved.get("httpsPort",443)),
+                      COGNIVA_HTTPS_PORT=str(saved.get("httpsPort",urlsplit(origin).port or 443)),
                       COGNIVA_PAPERCLIP_ORIGIN=origin,COGNIVA_SITE="1" if origin and (root/".release").is_file() else "0")
     def inspect(*args):
         return subprocess.check_output(["docker",*args],cwd=root,encoding="utf8",timeout=30).strip()
@@ -116,6 +120,13 @@ def docker(root):
             health=subprocess.run([sys.executable,"-IB","install.py","status"],cwd=root,
                                   stdout=subprocess.DEVNULL,timeout=40)
             if health.returncode==0:
+                if "archive-import" in services and subprocess.run(
+                        ["docker","compose","-p",project,"-f","compose.yaml","exec","-T","archive-import",
+                         "/app/.venv/bin/python","-IB","/bundle/ingest.py","health"],
+                        cwd=root,timeout=10).returncode:
+                    if time.monotonic()>=deadline:raise RuntimeError("资料导入服务未能正常启动")
+                    time.sleep(2)
+                    continue
                 if "assistant" not in services:return
                 if subprocess.run(["docker","compose","-p",project,"-f","compose.yaml","exec","-T",
                                    "assistant","/opt/hermes/.venv/bin/python","-B","-c","import sys;sys.path.insert(0,'/bundle');import engine"],

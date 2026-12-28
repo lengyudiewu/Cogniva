@@ -16,6 +16,7 @@ from unittest.mock import patch
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import app
 import public_site as site
+worker_exchange=site.exchange
 
 IP="1.1.1.1"
 DOMAIN="desk.example"
@@ -63,10 +64,27 @@ class Access(unittest.TestCase):
         if expected==303:self.assertEqual(env["wsgi.input"].tell(),0)
         return json.loads(body) if body else {},headers
 
+    def test_original_pc_recognizes_server_before_sharing_credentials(self):
+        import hashlib,hmac
+        key=hashlib.sha256(b"fixture only").hexdigest()
+        with app.connect() as db:
+            db.execute("INSERT INTO desktop(slot,fingerprint,endpoint) VALUES(1,?,?)",(key,BASE))
+        site.publish(DOMAIN)
+        payload={"nonce":"7a"*32}
+        proof,_=self.request(DESK,"desktop/reconnect",payload)
+        self.request(DESK,"desktop/reconnect",payload,expected=403,HTTP_ORIGIN="")
+        message="cogniva-reconnect\n"+DESK+"\n"+payload["nonce"]
+        self.assertEqual(proof,{"proof":hmac.digest(key.encode(),message.encode(),"sha256").hex()})
+        self.request(DESK,"desktop/reconnect",{},expected=409)
+        self.request(BASE,"desktop/reconnect",payload,expected=403)
+        with app.connect() as db:
+            self.assertEqual(db.execute("SELECT endpoint FROM desktop WHERE slot=1").fetchone()[0],BASE)
+
     def test_member_access_tracks_active_protocol(self):
-        def allowed():
+        def allowed(host=""):
             statuses=[]
-            env=dict(HTTP_HOST="web:8080",PATH_INFO="/internal/member-access",REQUEST_METHOD="GET")
+            env=dict(HTTP_HOST="web:8080",PATH_INFO="/internal/member-access",REQUEST_METHOD="GET",
+                     HTTP_X_FORWARDED_HOST=host)
             self.assertEqual(b"".join(app.app(env,lambda status,h:statuses.append(status))),b"")
             return statuses[0]
         self.assertEqual(allowed(),"204 No Content")
@@ -74,6 +92,121 @@ class Access(unittest.TestCase):
         self.assertEqual(allowed(),"403 Forbidden")
         site.publish(DOMAIN)
         self.assertEqual(allowed(),"204 No Content")
+        self.assertEqual(allowed(IP+":8443"),"403 Forbidden")
+        self.assertEqual(allowed(DOMAIN+":8443"),"204 No Content")
+
+    def test_same_device_requires_heartbeat_at_new_endpoint(self):
+        import desktop,secrets
+        secret=secrets.token_hex(32)
+        body=dict(machine="fixture",roots=["*"],readOnly=True,team=False)
+        def poll(url,expected=200,**extra):
+            return self.request(url,"desktop/poll",{**body,**extra},expected=expected,HTTP_X_DEVICE=secret)[0]
+        offer=poll(BASE,join=True)
+        with app.connect() as db:
+            desktop.handle(db,"approve",offer)
+            key=desktop.device(db)["fingerprint"]
+            db.execute("INSERT INTO jobs(id,device,kind,state,thread,origin) VALUES('old',?,'send','done','history','web')",(key,))
+        site.publish(DOMAIN)
+        poll(BASE,403)
+        with app.connect() as db:
+            snapshot=desktop.handle(db,"status",{})
+            self.assertFalse(snapshot["device"]["online"])
+            self.assertTrue(snapshot["device"]["reconnect"])
+            self.assertEqual(snapshot["device"]["endpoint"],DESK)
+            self.assertEqual(snapshot["tasks"][0]["thread"],"history")
+            with self.assertRaisesRegex(desktop.Problem,"offline"):
+                desktop.handle(db,"send",{"prompt":"test"})
+        self.assertEqual(poll(DESK),{"online":True})
+        with app.connect() as db:
+            self.assertEqual(desktop.device(db)["fingerprint"],key)
+            self.assertTrue(desktop.handle(db,"status",{})["device"]["online"])
+            self.assertEqual(db.execute("SELECT count(*) FROM jobs").fetchone()[0],1)
+        with patch.dict(os.environ,COGNIVA_HTTPS_PORT="9443"):
+            with app.connect() as db:self.assertFalse(desktop.recent(desktop.device(db)))
+            self.assertEqual(poll("https://desk.example:9443"),{"online":True})
+
+    def test_cloud_link_requires_current_native_proof(self):
+        from datetime import datetime,timezone
+        import cloud,desktop,studio,team,uuid
+        for provider in ("dot","grok"):
+            site.publish(IP)
+            agent=str(uuid.uuid4())
+            binding=dict(id=str(uuid.uuid4()),agentId=agent,companyId="test",status="ready",connected=True,
+                         providerKind="openai_dot" if provider=="dot" else "grok_bot",
+                         wakeVerified=True,subscriptionVerified=True,subscriptionExpired=False)
+            if provider=="grok":
+                binding.update(routine=dict(bindingId=binding["id"],revision=1,verified=True,configured=True))
+            proof=binding if provider=="dot" else binding["routine"]
+            field="readyAt" if provider=="dot" else "verifiedAt"
+            proof[field]=datetime.now(timezone.utc).isoformat()
+            info=dict(enabled=True,agentLifecycleState="ready",resourceUrl=BASE+"/mcp/runner",binding=binding)
+            form=dict(provider=provider,bot=agent)
+            def call(path,*args):
+                self.assertFalse(args,"No invitations, verification messages or task sends")
+                self.assertEqual(path,"companies/test/agents/"+agent+"/"+provider+"-binding")
+                return info
+            with app.connect() as db,patch.object(cloud,"management",return_value=("companies/test/",call)), \
+                    patch.object(cloud,"read",return_value={}),patch.object(studio,"config",return_value={}), \
+                    patch.object(team,"vault",return_value=dict(agent="cx",company="test")), \
+                    patch.object(desktop,"pc",return_value=[dict(id=agent,lifecycleState="ready",status="idle")]):
+                # The initial binding was already recorded at enrollment. Reading state need not write it.
+                db.execute("INSERT INTO external_members(kind,agent,name,runner_origin,runner_binding) VALUES(?,?,?,?,?)",
+                           (provider,agent,"test",BASE,binding["id"]))
+                def state():return cloud.handle(db,"state",form)
+                # Start with a known current native readiness receipt.
+                os.utime(site.ROOT/"domain",(1,1))
+                self.assertEqual(state()["phase"],"ready")
+                site.publish(IP,"http")
+                self.assertEqual(state()["phase"],"local")
+                site.publish(IP)
+                self.assertEqual(state()["phase"],"ready")
+                site.publish(DOMAIN)
+                pending=state()
+                self.assertEqual(pending["phase"],"reconnect")
+                if provider=="grok":self.assertEqual(pending["bots"][0]["id"],agent)
+                info["resourceUrl"]=DESK+"/mcp/runner"
+                proof[field]="2001-01-01T00:00:00Z"
+                self.assertEqual(state()["endpoint"],DESK+"/mcp/runner")
+                self.assertEqual(list(team.members(db)),[])
+                with self.assertRaisesRegex(cloud.Problem,"offline"):
+                    cloud.handle(db,"send",dict(form,prompt="test"))
+                os.utime(site.ROOT/"domain",(1700000000,1700000000))
+                proof[field]=datetime.now(timezone.utc).isoformat()
+                self.assertEqual(state()["phase"],"ready")
+                self.assertEqual(list(team.members(db))[0]["id"],agent)
+                binding["id"]=str(uuid.uuid4())
+                if provider=="grok":binding["routine"]["bindingId"]=binding["id"]
+                self.assertEqual(state()["phase"],"reconnect")
+
+    def test_grok_reconnect_can_verify_existing_routine(self):
+        import cloud
+        import uuid
+        from datetime import datetime, timezone
+        agent, key = str(uuid.uuid4()), str(uuid.uuid4())
+        site.publish(DOMAIN)
+        os.utime(site.ROOT/"domain",(1700000000,1700000000))
+        routine=dict(bindingId=key,revision=1,verified=True,configured=True,verifiedAt="2001-01-01T00:00:00Z")
+        binding=dict(id=key,agentId=agent,companyId="test",status="ready",connected=True,
+                     providerKind="grok_bot",wakeVerified=True,routine=routine)
+        info=dict(enabled=True,agentLifecycleState="ready",resourceUrl=DESK+"/mcp/runner",binding=binding)
+        writes=[]
+        def call(path, data=None):
+            if not data:return info
+            self.assertTrue(path.endswith("/verify"))
+            self.assertEqual(data["bindingId"],key)
+            writes.append(data["requestId"])
+            routine["verifiedAt"]=datetime.now(timezone.utc).isoformat()
+        form=dict(provider="grok",bot=agent,binding=key,revision=1)
+        with app.connect() as db,patch.object(cloud,"management",return_value=("companies/test/",call)):
+            db.execute("INSERT INTO external_members(kind,agent,name,runner_origin,runner_binding) VALUES(?,?,?,?,?)",
+                       ("grok",agent,"test",BASE,key))
+            first=cloud.handle(db,"state",form)
+            self.assertEqual(first["phase"],"reconnect")
+            self.assertTrue(first["canVerifyReconnect"])
+            self.assertFalse(writes)
+            self.assertEqual(cloud.handle(db,"verify",form)["phase"],"ready")
+            self.assertEqual(cloud.handle(db,"verify",form)["phase"],"ready")
+            self.assertEqual(len(writes),1)
 
     def login(self,url):
         _,headers=self.request(url,"login",dict(username="admin",password="first-password"))
@@ -81,6 +214,30 @@ class Access(unittest.TestCase):
         self.assertEqual("; Secure" in value,url.startswith("https://"))
         self.assertIn("HttpOnly; SameSite=Strict",value)
         return value.split(";")[0]
+
+    def test_site_switch_only_delays_entry_while_collaboration_is_starting(self):
+        site.publish(DOMAIN)
+        stamp=(site.ROOT/"domain").stat().st_mtime
+        with app.connect() as db,patch.object(app.time,"time",return_value=stamp+5),patch.object(app,"probe",return_value=False) as health:
+            self.assertTrue(app.collaboration_starting(db,DESK))
+            health.assert_called_once_with("paperclip")
+            health.return_value=True
+            with patch.object(app,"service_json",side_effect=OSError):
+                self.assertFalse(app.collaboration_starting(db,DESK))
+                db.execute("INSERT INTO external_members(kind,agent,name) VALUES('dot','example','Fixture')")
+                self.assertTrue(app.collaboration_starting(db,DESK))
+            with patch.object(app,"service_json",return_value={"resource":BASE+"/mcp/runner"}):
+                self.assertTrue(app.collaboration_starting(db,DESK))
+            with patch.object(app,"service_json",return_value={"resource":DESK+"/mcp/runner"}):
+                self.assertFalse(app.collaboration_starting(db,DESK))
+            with patch.object(app.time,"time",return_value=stamp+50):
+                health.return_value=False
+                self.assertFalse(app.collaboration_starting(db,DESK))
+        site.publish(IP,"http")
+        with app.connect() as db,patch.object(app,"probe",return_value=True):
+            self.assertTrue(app.collaboration_starting(db,PLAIN))
+            with patch.object(app.time,"time",return_value=(site.ROOT/"domain").stat().st_mtime+5):
+                self.assertFalse(app.collaboration_starting(db,PLAIN))
 
     def test_fallback_login_and_upgrade_downgrade_invalidate_all_sessions(self):
         self.assertEqual(site.initial_http(),PLAIN)
@@ -104,6 +261,21 @@ class Access(unittest.TestCase):
         self.request(PLAIN,cookie=secure+"; "+fresh)
         self.request(PLAIN,"site",dict(domain=IP,https="1",mode="keep"),fresh)
         self.request(BASE,cookie=secure,expected=401)
+
+    def test_lost_ack_changes_origin_and_expires_sessions(self):
+        first,second=self.login(BASE),self.login(BASE)
+        with patch.object(site,"exchange",worker_exchange),patch.object(site,"socket") as transport:
+            stream=transport.socket.return_value.__enter__.return_value.makefile.return_value.__enter__.return_value
+            stream.readline.side_effect=[b'{"verify":true}',b'{"publish":true}',ConnectionResetError(),b'{"error":"api.cert_unavailable"}']
+            result,headers=self.request(BASE,"site",dict(domain=DOMAIN,mode="auto"),first)
+            self.assertTrue(result["verificationPending"])
+            self.assertEqual(result["origin"],DESK)
+            self.assertNotIn("certificate",result)
+            self.assertIn("Max-Age=0",headers["Set-Cookie"])
+        self.request(DESK,cookie=second,expected=401)
+        with app.connect() as db:
+            self.assertEqual(db.execute("SELECT COUNT(*) FROM sessions").fetchone()[0],0)
+        self.login(DESK)
 
     def test_domain_switch_and_ip_alias_origin_and_port(self):
         site.initial_http()

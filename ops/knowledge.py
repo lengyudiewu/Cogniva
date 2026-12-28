@@ -1,5 +1,6 @@
 """Workspace views over OpenViking. Local receipts track recent submissions separately from native memory."""
 from functools import lru_cache
+from http.client import IncompleteRead
 import hashlib
 import threading
 import hmac
@@ -13,6 +14,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler
 import studio
 import autolearn
+from cabinet import same_binding
 from studio import ensure
 from locker import read, team_key, chat_routes, vault
 from viking import LIBRARY, INBOX, COMPILED, AGENTS, PROFILES, PRIVATE, SHARED, Client, Direct, path_ok
@@ -75,10 +77,10 @@ def settings(db):
     choices=compatible(cfg,db)
     active=cfg.get("knowledge")
     mode=model_mode(cfg)
-    selected=next((alias for alias,m in choices.items() if m==active),"")
+    selected=next((alias for alias,m in choices.items() if same_binding(m,active)),"")
     can_follow=bool(cfg.get("active") and extraction_route(cfg.get("model")))
     incompatible=bool(mode=="follow" and cfg.get("active") and cfg.get("model") and not can_follow)
-    return dict(**autolearn.display(cfg),documentSearch=cfg.get("documentSearch","combined"),
+    return dict(**autolearn.display(dict(cfg,knowledge=choices.get(selected,active))),documentSearch=cfg.get("documentSearch","combined"),
                 ready=bool(read("knowledge-ready.json")),assistant=bool(cfg.get("active")),
                 learning=cfg.get("learning",[]),recall=cfg.get("recall",[]),models=[dict(key=alias,name=m["id"],provider=m.get("provider",""),
                     label=cfg.get("refs",{}).get(m.get("ref"),{}).get("label","")) for alias,m in choices.items()],
@@ -86,7 +88,7 @@ def settings(db):
                 canFollow=can_follow,paused=bool(not selected and (active or mode=="follow" and cfg.get("model"))))
 
 def set_extraction(cfg,mode,chosen):
-    if cfg.get("knowledge") and chosen!=cfg["knowledge"]:
+    if cfg.get("knowledge") and not same_binding(chosen,cfg["knowledge"]):
         import archive
         if archive.state()["enabled"]:archive.switch(False)
     cfg.update(knowledgeMode=mode,knowledge=chosen)
@@ -95,7 +97,18 @@ def follow_main(cfg):
     if model_mode(cfg)=="follow":
         set_extraction(cfg,"follow",extraction_route(cfg.get("model")) if cfg.get("active") else None)
 
+def current_config(db,before):
+    # Only lock after any slow provider checks. Do not overwrite independently
+    # changed learning/search/profile fields with the earlier snapshot.
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
+    current=studio.config(db)
+    ensure(all(current.get(k)==before.get(k) for k in
+               ("knowledge","knowledgeMode","active","model","routes","refs")),"api.connection_changed")
+    return current
+
 def configure_extraction(db,cfg,data):
+    before=dict(cfg)
+    if "refs" in cfg:before["refs"]=cfg["refs"].copy()
     mode=data.get("mode")
     ensure(mode in ("follow","fixed","off"),"api.model_role")
     chosen=None
@@ -107,27 +120,43 @@ def configure_extraction(db,cfg,data):
         if data.get("reuse"):
             chosen=compatible(cfg,db).get(data["reuse"])
             ensure(chosen,"api.model_gone")
-            if "cabinet" in chosen and chosen!=cfg.get("knowledge"):
+            if "cabinet" in chosen and not same_binding(chosen,cfg.get("knowledge")):
                 import cabinet
                 current,key=cabinet.model_binding(db,chosen["cabinet"],"knowledge")
-                ensure(current==chosen,"api.model_gone")
+                ensure(same_binding(current,chosen),"api.model_gone")
                 studio.verify_compatible(current["url"],current["id"],key)
         else:
             # Reuse endpoint-scoped OpenBao references and the same test request.
             chosen=studio.model(db,cfg,data)
-    set_extraction(cfg,mode,chosen)
-    studio.save(db,cfg)
+    try:current=current_config(db,before)
+    except studio.Issue:
+        # Only this request's new reference can be orphaned by a rejected save.
+        if (chosen and chosen.get("ref") and mode=="fixed" and not data.get("reuse")
+                and not data.get("ref") and chosen["ref"] not in before.get("refs",{})
+                and chosen["ref"] not in studio.config(db).get("refs",{})):
+            studio.vault(chosen["ref"],erase=True)
+        raise
+    if "refs" in cfg:current["refs"]=cfg["refs"]
+    if chosen and "cabinet" in chosen:
+        ensure(exclude_embeddings(db,{"kv-"+chosen["cabinet"]:chosen}),"api.model_gone")
+    set_extraction(current,mode,chosen)
+    studio.save(db,current)
+    cfg.clear()
+    cfg.update(current)  # The caller renders its response from this object.
 
 def configure(db,data):
     cfg=studio.config(db)
     requested=data.get("model","")
     chosen=compatible(cfg,db).get(requested)
     ensure(not requested or chosen,"api.model_gone")
+    cfg=current_config(db,cfg)
+    if chosen and "cabinet" in chosen:
+        ensure(exclude_embeddings(db,{"kv-"+chosen["cabinet"]:chosen}),"api.model_gone")
     managed="autoLearning" in cfg
     recall=[] if managed else [p for p in PROFILES if data.get(p)=="1"]
     ensure(not recall or (chosen and cfg.get("active") and read("knowledge-ready.json")),"api.knowledge_model")
     previous=cfg.get("recall",[])
-    if chosen!=cfg.get("knowledge"):
+    if not same_binding(chosen,cfg.get("knowledge")):
         cfg["knowledgeMode"]="fixed" if chosen else "off"
         import archive
         if archive.state()["enabled"]:archive.switch(False)
@@ -161,20 +190,23 @@ def inference(env,start,connect):
         cfg=studio.config(db)
         route=cfg.get("knowledge")
         if not route:return fail("503 Service Unavailable")
+    request=json.loads(env["wsgi.input"].read(n))
+    if not isinstance(request,dict) or not isinstance(request.get("messages"),list):
+        return fail("400 Bad Request")
+    with connect() as db:
+        cfg=studio.config(db)
+        if not same_binding(route,cfg.get("knowledge")):return fail("503 Service Unavailable")
         if "cabinet" in route:
             import cabinet
             try:
                 active,key=cabinet.model_binding(db,route["cabinet"],"knowledge")
             except (studio.Issue,HTTPError):
                 return fail("503 Service Unavailable")
-            if active!=route or not exclude_embeddings(db,{"kv-"+route["cabinet"]:route}):
+            if not same_binding(active,route) or not exclude_embeddings(db,{"kv-"+route["cabinet"]:route}):
                 return fail("503 Service Unavailable")
         else:
             if route not in studio_routes(cfg).values():return fail("503 Service Unavailable")
             key=vault(route["ref"])
-    request=json.loads(env["wsgi.input"].read(n))
-    if not isinstance(request,dict) or not isinstance(request.get("messages"),list):
-        return fail("400 Bad Request")
     request["model"]=route["id"]
     endpoint=route["url"]+"/chat/completions"
     req=Request(endpoint,json.dumps(request,ensure_ascii=False).encode(),
@@ -306,7 +338,8 @@ def literal_documents(c,opts,offset):
         if set(tags).issubset(current):rows.append(dict(uri=uri,tags=current))
     return rows
 
-def document_search(c,opts,*,shared=False,offset=0):
+def document_search(c,opts,*,shared=False,offset=0,info=None):
+    if info is None:info={}
     # Use the native index for semantic results, plus literal hits in the body.
     # Members may read individual shared documents without access to their parents.
     targets=opts["target_uri"]
@@ -316,26 +349,32 @@ def document_search(c,opts,*,shared=False,offset=0):
     # Varying top-k between pages changes the ordering of ties in the native
     # vector backend. Keep the existing search cap fixed, never fetch bodies.
     hits=c("search/find",dict(opts,level=2,limit=36 if shared else 500))["resources"]
+    if len(hits)>=(36 if shared else 500):info["partial"]=True
+    denied={r.get("uri") for r in hits if r.get("access")=="denied"}
     hits.sort(key=lambda r:(-float(r.get("score") or 0),r["uri"]))
-    candidates={r["uri"]:r for r in hits if r.get("level")==2 and path_ok(r.get("uri"),roots)}
+    candidates={r["uri"]:r for r in hits if r.get("level")==2 and r["uri"] not in denied and path_ok(r.get("uri"),roots)}
     if len(query)<2 or (shared and not candidates):return list(candidates.values())[:limit]
     scope=list(candidates) if shared else targets
     try:
         matches=c("search/grep",dict(uri=scope,pattern=re.escape(query),files_with_matches=True,
                   case_insensitive=True,tags=opts.get("tags")),timeout=2)
     except HTTPError as exc:
+        info["partial"]=True
         if exc.code==403:return []
         if exc.code not in (400,404):raise
         matches={}
     except TimeoutError:
+        info["partial"]=True
         matches={}
     exact=sorted({u for u in matches.get("files",[]) if path_ok(u,roots) and u.endswith(".md")
-                  and (not shared or u in candidates)})
+                  and u not in denied and (not shared or u in candidates)})
     # Fetch native tags only for exact hits on this page outside the semantic window.
     missing=[u for u in exact[offset:limit] if u not in candidates]
     if missing:
         extra=c("search/find",dict(opts,target_uri=missing,limit=len(missing)))["resources"]
-        candidates.update({r["uri"]:r for r in extra if r["uri"] in missing and r.get("level")==2})
+        denied.update(r.get("uri") for r in extra if r.get("access")=="denied")
+        exact=[u for u in exact if u not in denied]
+        candidates.update({r["uri"]:r for r in extra if r["uri"] in missing and r["uri"] not in denied and r.get("level")==2})
     order=dict.fromkeys(exact+list(candidates))
     return [candidates.get(u,dict(uri=u,level=2)) for u in list(order)[:limit]]
 
@@ -434,7 +473,7 @@ def route_active(db,cfg,route):
         import cabinet
         try:active,_=cabinet.model_binding(db,route["cabinet"],"knowledge")
         except (studio.Issue,HTTPError):return False
-        return active==route and bool(exclude_embeddings(db,{"kv-"+route["cabinet"]:route}))
+        return same_binding(active,route) and bool(exclude_embeddings(db,{"kv-"+route["cabinet"]:route}))
     return route in studio_routes(cfg).values()
 
 def learning_state(db,cfg,ready):
@@ -662,7 +701,8 @@ def record(row,role):
 
 def shelves(role):
     if role=="owner":
-        return dict(all="viking://resources",briefing=COMPILED+"/briefing",library=LIBRARY,notes=INBOX,skills=SKILLS,
+        return dict(all="viking://resources",memory="viking://user/owner/memories/experiences",
+                    briefing=COMPILED+"/briefing",library=LIBRARY,notes=INBOX,skills=SKILLS,
                     wiki=COMPILED+"/wiki",analysis=COMPILED+"/analysis",graph=COMPILED+"/graph/entities")
     if role in AGENTS:
         root="viking://user/"+role
@@ -674,6 +714,8 @@ def shelves(role):
 
 def allowed(role,uri):
     choices=shelves(role)
+    if role=="owner" and path_ok(uri,["viking://user/owner/memories/trajectories"]):
+        return uri.endswith(".md")
     return path_ok(uri,[v for k,v in choices.items() if k!="all"])
 
 def page_args(data):
@@ -728,6 +770,7 @@ def listing(db,c,role,data):
     tags=[ORIGIN] if resource else None
     if resource and kind:tags.append("kind="+kind)
     if author:tags.append("by="+author)
+    info={}
     query=data.get("query","").strip()
     sort=data.get("sort","newest")
     if query and view!="sessions":
@@ -743,10 +786,14 @@ def listing(db,c,role,data):
             rows=[record(r,role) for r in hits[:size]]
             pin_rows(db,rows)
             return dict(items=rows,more=len(hits)>size,offset=offset)
-        elif resource or view=="notebook":found={"resources":document_search(c,opts,offset=offset)}
+        elif resource or view=="notebook":found={"resources":document_search(c,opts,offset=offset,info=info)}
         else:found=c("search/find",opts)
         results=[r for k in ("resources","memories","skills") for r in found.get(k,[])
-                 if allowed(role,r.get("uri")) and not r.get("uri","").endswith("/.abstract.md")]
+                 if r.get("access")!="denied" and allowed(role,r.get("uri"))
+                 and path_ok(r.get("uri"),ROOTS if view=="all" else [folder])
+                 and not r.get("uri","").endswith("/.abstract.md")]
+        if not resource and len(results)>=opts["limit"] and opts["limit"] in (100,500):
+            info["partial"]=True
         rows=[record(r,role) for r in results[offset:offset+size]]
         more=len(results)>offset+size
     else:
@@ -756,14 +803,15 @@ def listing(db,c,role,data):
         except HTTPError as e:
             if e.code==404 and not data.get("folder"):return dict(items=[],more=False,offset=offset)
             raise
-        rows=[record(r,role) for r in page["result"] if r.get("access")!="denied" and allowed(role,r["uri"])]
+        rows=[record(r,role) for r in page["result"] if r.get("access")!="denied" and allowed(role,r["uri"])
+              and path_ok(r["uri"],ROOTS if view=="all" else [folder])]
         if view=="skills" and folder==root:
             for r in rows:
                 if r["folder"]:
                     r.update(uri=r["uri"]+"/SKILL.md",folder=False)
         more=page["has_more"]
     pin_rows(db,rows)
-    return dict(items=rows,more=more,offset=offset)
+    return dict(items=rows,more=more,offset=offset,**info)
 
 def session_page(c,role,uri,d):
     root="viking://user/"+role+"/sessions/"
@@ -830,13 +878,15 @@ def register(c,data,enabled):
     return dict(uri=result["uri"]+"/SKILL.md")
 
 def lineage(c,role,uri,d):
-    ensure(role!="owner" and path_ok(uri,[shelves(role)["memory"]+"/experiences"]),"api.object_denied")
+    shelves(role)
+    base="viking://user/"+role+"/memories"
+    ensure(path_ok(uri,[base+"/experiences"]) and uri.endswith(".md"),"api.object_denied")
     size,offset=page_args(d)
     a="agent-evolution/experiences/"
     track=c(a+"trajectories",experience_uri=uri,offset=offset,limit=size)
     counts=c(a+"outcomes",experience_uri=uri)["outcome_distribution"]
     items=[dict(uri=i["uri"],title=i.get("name") or title(i["uri"]),time=i.get("updated_at"))
-           for i in track["items"] if path_ok(i.get("uri"),[shelves(role)["memory"]+"/trajectories"])]
+           for i in track["items"] if i.get("access")!="denied" and path_ok(i.get("uri"),[base+"/trajectories"])]
     return dict(counts=counts,items=items,more=track["has_more"],page=offset//size+1)
 
 def detail(db,client,role,uri):
@@ -870,6 +920,11 @@ def detail(db,client,role,uri):
         if dest:
             row["channel"]=dest.partition(":")[0]
             row["deliveryTag"]=delivery.code(json.dumps([uri,dest,data["result"]]))
+            row["delivery"]=""
+            if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forwards'").fetchone():
+                uid=delivery.code("briefing-"+row["deliveryTag"])
+                sent=db.execute("SELECT state FROM forwards WHERE id=? AND route=?",(uid,dest)).fetchone()
+                if sent:row["delivery"]=sent[0]
     version=data.get("meta",{}).get("timestamp_version")
     # JSON numbers beyond JS safe integers must round-trip exactly.
     if type(version) is int and version>2**53-1:version=str(version)
@@ -929,6 +984,13 @@ def create_document(client,uri,body,tags,*,report_busy=False):
            result.get("unchanged")==[] and not result.get("conflicts") and
            not result.get("failed") and result.get("vector_status")=="complete","api.operation_failed")
 
+def saved_detail(db,client,role,uri):
+    # Called only after the native write has been acknowledged. Do not make
+    # the user resubmit a change or trigger learning again to refresh a view.
+    try:return detail(db,client,role,uri)
+    except (OSError,IncompleteRead,RuntimeError,ValueError,KeyError,TypeError,AttributeError,studio.Issue):
+        return dict(uri=uri,role=role,readPending=True)
+
 def handle(db,action,d):
     uri=d.get("uri","")
     if action=="save" and not uri:
@@ -946,6 +1008,7 @@ def _handle(db,action,d,new_uri=None):
     if action=="document-search":
         mode=d.get("mode")
         ensure(mode in ("combined","literal"),"api.invalid")
+        if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
         cfg=studio.config(db)
         cfg["documentSearch"]=mode
         studio.save(db,cfg)
@@ -966,7 +1029,17 @@ def _handle(db,action,d,new_uri=None):
             ensure(d["enable"]=="0" or settings(db)["model"],"api.knowledge_model")
             return archive.switch(d["enable"]=="1")
         ensure(settings(db)["model"],"api.knowledge_model")
-        return archive.accept(d.get("id",""),int(d.get("offset","0")),json.loads(d.get("items","null")))
+        items=json.loads(d.get("items","null"))
+        generation=archive.active_generation()
+        ensure(generation,"api.archive_inactive")
+        ensure(items is None or d.get("generation")==generation,"api.archive_changed")
+        try:
+            result=archive.accept(d.get("id",""),int(d.get("offset","0")),items,generation=generation)
+        except studio.Issue as exc:
+            if exc.args==("api.archive_inactive",) and archive.active_generation():
+                raise studio.Issue("api.archive_changed") from None
+            raise
+        return dict(result,generation=generation) if items is None else result
     if action=="configure":return configure(db,d)
     ensure(read("knowledge-ready.json"),"api.knowledge_missing")
     bookmarks(db)
@@ -979,7 +1052,7 @@ def _handle(db,action,d,new_uri=None):
         import synthesis
         ensure(role=="owner","api.object_denied")
         if action=="graph":return synthesis.graph(c,d)
-        if action=="jobs":return synthesis.status(c)
+        if action=="jobs":return synthesis.status(c,capabilities=True)
         return synthesis.submit(c,d,settings(db)["model"])
     if action=="register":
         ensure(role=="owner","api.object_denied")
@@ -993,7 +1066,7 @@ def _handle(db,action,d,new_uri=None):
         if not uri:
             create_document(c,new_uri,body,tags+["title="+d["title"].strip()])
             autolearn.submit(db,stamp,role,"document",d["title"],d["title"],body)
-            return detail(db,c,role,new_uri)
+            return saved_detail(db,c,role,new_uri)
         ensure(path_ok(uri,[LIBRARY]),"api.object_denied")
         old=detail(db,c,role,uri)
         check_document(old,d)
@@ -1001,9 +1074,10 @@ def _handle(db,action,d,new_uri=None):
                str(old["version"])==str(d.get("version")),"api.object_conflict")
         # Change only content. Never replay a previously observed grant.
         result=c.write(uri,body,acl=None,tags=tags+["title="+old["title"]],version=int(old["version"]))
+        ensure(isinstance(result,dict) and result.get("uri")==uri,"api.operation_failed")
         db.execute("UPDATE library_stars SET category=?,author='owner' WHERE role=? AND uri=?",(d["kind"],role,uri))
         autolearn.submit(db,stamp,role,"document",old["title"],old["title"],body)
-        return detail(db,c,role,result["uri"])
+        return saved_detail(db,c,role,uri)
     ensure(allowed(role,uri),"api.object_denied")
     if action in ("report-status","report-run"):
         import synthesis

@@ -40,7 +40,13 @@ def write_script(token):
     folder.mkdir(mode=0o700,exist_ok=True)
     path=folder/("cogniva-"+token+".py")
     # Only this read-only, bundled program is registered. User strings never become Python.
-    with path.open("xb") as f:f.write(Path("/bundle/plan_fire.py").read_bytes())
+    source=Path("/bundle/plan_fire.py").read_bytes()
+    try:
+        with path.open("xb") as f:f.write(source)
+    except FileExistsError:
+        # A crash can leave the script before Hermes records the job.
+        if path.resolve()!=path or not path.is_file() or path.stat().st_nlink!=1 or path.read_bytes()!=source:
+            raise PermissionError() from None
     return path
 
 @contextlib.contextmanager
@@ -125,8 +131,10 @@ def one(req):
                 changed+=1
         return {"updated":changed}
     if op=="create":
-        existing=next((j for j in jobs.load_jobs() if ref(j)==req["ref"]),None)
-        if existing:return job(existing)
+        existing=[j for j in jobs.load_jobs() if ref(j)==req["ref"]]
+        if existing:
+            if not req.get("retry") or len(existing)!=1:raise PermissionError()
+            return job(existing[0])
         path=write_script(req["ref"])
         try:
             new=jobs.create_job(req["prompt"],req["expression"],name=req["name"],deliver="local",
@@ -149,7 +157,7 @@ def one(req):
         if not live or ref(row)!=req["ref"] or row.get("deliver")!="local" or not row.get("enabled"):
             raise PermissionError()
         return dict(execution=live["id"],instant=live.get("scheduled_instant") or live["claimed_at"],
-                    name=row["name"],prompt=row["prompt"])
+                    id=ident,ref=ref(row),name=row["name"],prompt=row["prompt"],schedule=row["schedule"])
     if op=="get":return job(dict(row,live_execution=live))
     if live:raise BlockingIOError()
     if op=="remove":

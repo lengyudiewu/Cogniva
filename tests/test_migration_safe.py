@@ -171,6 +171,58 @@ class Transfer(unittest.TestCase):
             safe.export(self.db, self.path.with_suffix(".new"), self.password)
         self.assertFalse(self.path.with_suffix(".new").exists())
 
+    def test_safe_limits(self):
+        import migration
+        with patch.dict(migration.uploads, {}), patch.object(migration, "schedule_cleanup"):
+            with self.assertRaisesRegex(studio.Issue, "api.migration_safe_size"):
+                migration.begin(self.path.parent, "sid", dict(kind="safe", size=safe.LIMIT + 1))
+            self.assertFalse(migration.uploads)
+        self.create("a", note="fixture")
+        safe.export(self.db, self.path, self.password)
+        with self.assertRaisesRegex(studio.Issue, "api.backup_corrupt"):
+            safe.run(self.db, self.path, "short")
+
+    def test_lost_receipt_at_apply_boundary(self):
+        import migration
+        self.create("first", note="fixture")
+        self.create("second", note="fixture")
+        safe.export(self.db, self.path, self.password)
+        self.empty()
+        item=dict(id="item",size=self.path.stat().st_size,path=self.path,kind="safe")
+        self.enterContext(patch.dict(migration.uploads, {"sid":item}))
+        data=dict(id=item["id"],passphrase=self.password)
+        def handle(action):return migration.handle(self.db,self.path.parent,"sid",action,data,{})
+        data["proof"]=handle("preview")["proof"]
+        put=cabinet.Store.put
+        def lose_second(store,key,body,version):
+            result=put(store,key,body,version)
+            if len(self.items)==2:raise TimeoutError("lost ack")
+            return result
+        with patch.object(cabinet.Store, "put", lose_second), self.assertRaisesRegex(studio.Issue, "api.migration_partial"):
+            handle("apply")
+        self.assertTrue(handle("status")["partial"])
+        self.assertEqual(len(self.items),2)
+        with self.assertRaisesRegex(studio.Issue, "api.migration_stale"):handle("apply")
+        data["proof"]=handle("preview")["proof"]
+        handle("apply")
+        self.assertEqual(len(self.items),2)
+        self.assertEqual(self.db.execute("SELECT COUNT(*) FROM cabinet_labels").fetchone()[0],2)
+        self.assertTrue(all(item["metadata"]["version"]==1 for item in self.items.values()))
+
+    def test_apply_serializes_with_regular_mutations(self):
+        import threading
+        self.create("a", note="fixture")
+        safe.export(self.db, self.path, self.password)
+        self.empty()
+        lock=threading.Lock()
+        put=cabinet.Store.put
+        def checked(store,key,body,version):
+            self.assertTrue(lock.locked())
+            return put(store,key,body,version)
+        with patch.object(cabinet, "MUTATIONS", lock, create=True), patch.object(cabinet.Store,"put",checked):
+            safe.run(self.db,self.path,self.password,apply=True)
+        self.assertFalse(lock.locked())
+
     def test_retry_after_partial_kv_failure(self):
         for name in ["a", "b", "c"]:
             self.create(name, note="fixture-note")

@@ -8,18 +8,88 @@ translations.push(()=>{labels={assigning:msg('ui.assigning'),queued:msg('ui.wait
 const ongoing=t=>!['done','failed','stopped'].includes(t.state)
 const shortPath=x=>x.split(/[\\/]/).filter(Boolean).pop()||x
 const cxMark='<img class="cxMark" src="/codex.png" alt="">'
-const cxTime=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:state.zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+const cxTime=t=>new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
 const memberRestricted=()=>!!state.site&&!siteSecure(state.site)
+// Inspect existing identities only. Never open a pairing guide or change the selected bot here.
+async function linkedMembers(){
+ const found=[],epoch=sessionEpoch
+ async function cloud(kind,bot=''){
+  if(epoch!==sessionEpoch)return
+  const item=await api('members/state',{provider:kind,...(bot?{bot}:{})})
+  if((bot&&item.agent!==bot)||item.phase==='error')throw Error(msg('api.connection_changed'))
+  if(['ready','reconnect','routine','verify','rejected','recovery','checking','subscribe','expired'].includes(item.phase)){
+   const botName=item.bots?.find(b=>b.id===item.agent)
+   const name=botName?memberLabel(item.bots,botName):item.name||providers[kind].name
+   found.push({kind,name,agent:item.agent,reconnect:item.phase==='reconnect'})
+  }
+  if(kind==='grok'&&!bot){
+   const others=(item.bots||[]).filter(b=>b.id&&b.id!==item.agent)
+   const reads=await Promise.allSettled(others.map(b=>cloud(kind,b.id)))
+   if(reads.some(r=>r.status==='rejected'))throw Error(msg('api.connection_changed'))
+  }
+ }
+ async function pc(){
+  const {device}=await desktopApi('status')
+  if(device)found.push({kind:'codex',name:'Codex · '+device.machine,reconnect:device.reconnect})
+ }
+ const results=await Promise.allSettled([pc(),cloud('dot'),cloud('grok')])
+ return {found,incomplete:results.some(r=>r.status==='rejected')}
+}
+function scanSiteMembers(){
+ if(!state?.site||memberRestricted())return
+ const impact=$('#siteImpact'),main=$('#desk main')
+ if(!impact&&(!main||view!=='home'))return
+ const owner=impact||main
+ async function scan(attempt=0){
+  if(!owner.isConnected)return
+  const {found,incomplete}=await linkedMembers()
+  if(!owner.isConnected)return
+  if(impact){
+   impact.checkedAt=Date.now()
+   impact.members=found
+   impact.incomplete=incomplete
+   impact.textContent=siteImpact(state.site,$('#sitePreview').textContent)
+   impact.hidden=!impact.textContent
+  }else{
+   const pending=found.filter(m=>m.reconnect)
+   const previous=main.querySelector('.memberResume')
+   if(!pending.length&&!incomplete)previous?.remove()
+   if(pending.length){
+    const html=pending.map(m=>deskButton('resume-site',esc(m.name),'link',m.kind+(m.agent?':'+m.agent:''))).join('')
+    const notice=previous||document.createElement('div')
+    notice.className='memberResume'
+    notice.setAttribute('role','status')
+    const content='<span>'+msg('ui.site_resume')+'</span>'+html
+    if(notice.innerHTML!==content)notice.innerHTML=content
+    if(!previous)main.prepend(notice)
+   }
+  }
+  if(!impact&&attempt<4&&(incomplete||found.some(m=>m.reconnect)))setTimeout(()=>scan(attempt+1),2000*(attempt+1))
+ }
+ owner.scan=scan()
+}
+function reconnectHelp(kind,item){
+ const pc=kind==='codex',origin=state.site?.origin||location.origin
+ const url=origin+(pc?'':'/mcp/runner')
+ if(url!==item.endpoint||!/^https:\/\/[a-z0-9.-]+(?::\d{1,5})?$/i.test(origin))return '<small role="alert">'+msg('api.connection_changed')+'</small>'
+ const copy=(text,key)=>'<div><code>'+esc(text)+'</code>'+deskButton('copy-endpoint',msg(key),'link')+'</div>'
+ const connector=pc&&/^[a-f0-9]{64}$/i.test(state.desktopHash)?
+  '<div><a href="/cogniva-codex.exe" download="cogniva-codex.exe">'+msg('ui.site_download')+'</a></div>'+
+  copy('.\\cogniva-codex.exe --reconnect '+origin,'ui.site_command'):''
+ return '<div class="memberRecovery"><strong>'+msg('ui.site_recover')+'</strong><p>'+msg(pc&&!connector?'ui.codex_connector_missing_check_installation':pc?'ui.site_codex':kind==='dot'?'ui.site_dot':'ui.site_grok')+'</p>'+copy(url,'ui.site_copy')+connector+'</div>'
+}
 function restrictedCard(k){
  const pc=k==='codex'
- return `<div class="memberHead httpsMember">${pc?cxMark:memberMark(k)}<div><h2>${pc?msg('ui.local_codex'):providers[k].name}</h2><small role="status">${msg('api.member_https')}</small></div></div>
- <div class="memberActions">${deskButton('https',msg('join.configureHttps'),'softBtn')}</div>`
+ return `<div class="memberHead httpsMember" aria-disabled="true">${pc?cxMark:memberMark(k)}<div><h2>${pc?msg('ui.local_codex'):providers[k].name}</h2></div></div>`
+}
+function restrictedNotice(){
+ return memberRestricted()?`<div class="memberLimit"><span>${msg('api.member_https')}</span>${deskButton('https',msg('join.configureHttps'),'softBtn')}</div>`:''
 }
 function connectPane(){return '<div class="localBox" id="cxBinding"></div>'}
 function enrollment(){
  const assistant=cfg().active?`<section class="localBox"><div class="memberHead">${portrait()}<div><h2>${esc(cfg().profile?.name||'Hermes')}</h2><small>Hermes · ${msg('join.managed')}</small></div>${livePill(msg('join.joined'),'good')}</div></section>`:''
- frame(`<p class="lead">${msg(memberRestricted()?'join.later':'ui.connect_members_now_or_add_them_later')}</p><div class="enrollGrid">${assistant}${connectPane()}${memberGrid(false)}</div>
- <div class="row actions">${cfg().active?deskButton('channels',msg('ui.back')):("<button class=\"link\" data-act=\"back\">"+msg('ui.back')+"</button>")}${deskButton('verify',msg('ui.check_settings_2')+icon('arrow',16),'primary')}</div>`,msg('ui.connect_members'),5)
+ frame(`<p class="lead">${msg('ui.connect_members_now_or_add_them_later')}</p><div class="enrollGrid">${assistant}${connectPane()}${memberGrid(false)}</div>${restrictedNotice()}
+ <div class="row actions">${cfg().active?deskButton('channels',msg('ui.back')):("<button class=\"link\" data-act=\"back\">"+msg('ui.back')+"</button>")}${deskButton('verify',msg('ui.next')+icon('arrow',16),'primary')}</div>`,msg('ui.connect_members'),5)
  $('#cxBinding').innerHTML=`<div class="memberHead">${cxMark}<div><h2>${msg('ui.local_codex')}</h2></div>${livePill(msg('ui.checking'),'pending')}</div>`
  loadMembers()
  return syncDesk(true)
@@ -35,7 +105,7 @@ const refreshMark='<svg width="16" height="16" viewBox="0 0 24 24" fill="none" s
 const refreshControl=()=>deskButton('refresh',refreshMark+msg('ui.check_again'),'softBtn')
 const livePill=(status,kind='')=>`<span class="connPill ${kind}" role="status">${status}</span>`
 function chatTabs(){
- const choices={hermes:[portrait(),cfg().profile?.name||msg('ui.personal')],workbench:[workPortrait(),cfg().workName||msg('ui.role_workbench')],codex:[cxMark,'Codex'],dot:[memberMark('dot'),'Dots'],grok:[memberMark('grok'),'Grok Bot']}
+ const choices={hermes:[portrait(),cfg().profile?.name||msg('ui.personal')],workbench:[workPortrait(),cfg().workName||msg('ui.role_workbench')],codex:[memberPicture('codex'),'Codex'],dot:[memberPicture('dot'),'Dots'],grok:[memberPicture('grok'),'Grok Bot']}
  if(memberRestricted()&&active()){delete choices.codex;delete choices.dot;delete choices.grok}
  if(!active()){delete choices.hermes;delete choices.workbench}
  const item=k=>choices[k][0]+'<span>'+esc(choices[k][1])+'</span>'
@@ -46,12 +116,12 @@ function teamPage(){
  return `<div class="roster">
  <div class="head"><h1>Agent</h1><div class="hubControls">${Portal.officeBtn()}${refreshControl()}</div></div>
  <div class="rosterCards">
- <section class="memberBox"><div class="memberHead">${portrait()}<div><h2>${esc(cfg().profile?.name||'Hermes')}</h2><small>Hermes · ${msg('ui.server_assistant')}</small></div><div id="hrHealth">${active()?livePill(msg('ui.checking'),'pending'):livePill(msg('ui.disabled'))}</div></div>
+ <section class="memberBox"><div class="memberHead">${active()?avatarButton('personal',portrait()):portrait()}<div><h2>${esc(cfg().profile?.name||'Hermes')}</h2><small>Hermes · ${msg('ui.server_assistant')}</small></div><div id="hrHealth">${active()?livePill(msg('ui.checking'),'pending'):livePill(msg('ui.disabled'))}</div></div>
  <div class="memberState"><small>${msg('ui.default_model')}</small><b>${esc(cfg().model?.id||msg('ui.not_configured_2'))}</b><small>${msg('ui.channels_2')}</small><b>${Object.keys(cfg().channels||{}).map(k=>esc(platforms[k]||k)).join('、')||msg('ui.not_connected')}</b></div>
  <div class="memberActions">${active()?act('edit',msg('ui.model_credentials'),'softBtn','model')+act('edit',msg('ui.manage_channels'),'softBtn','channels'):act('manage',icon('settings',16)+msg('ui.settings'),'softBtn')}${active()?deskButton('to-hermes',icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div></section>
  <section class="memberBox">${connectPane()}</section>${memberGrid(true)}
  </div>
- ${Portal.teamLog()}
+ ${restrictedNotice()}${Portal.teamLog()}
  </div>`
 }
 let healthAt=0
@@ -67,7 +137,7 @@ async function assistantHealth(){
 const readingHistory=Symbol('readingHistory')
 const cxLoading=label=>`<div class="cxLoading" role="status"><i class="runningMark" aria-hidden="true"></i>${esc(label)}</div>`
 function codexPage(){
- if(memberRestricted())return '<section class="memberBox">'+restrictedCard('codex')+'</section>'
+ if(memberRestricted())return '<section class="memberBox">'+restrictedCard('codex')+restrictedNotice()+'</section>'
  return `<div class="cxPage"><div class="cxWorkspace" id="cxBoard"><div class="cxRail">
  <div class="row"><h2>${msg('ui.chats')}</h2></div>${chatTabs()}
  <div id="cxBinding" hidden></div>
@@ -76,7 +146,7 @@ function codexPage(){
  <label class="cxSearch">${icon('search',17)}<input id="cxSearch" type="search" placeholder="${msg('ui.search_projects_or_chats')}" aria-label="${msg('ui.search_projects_or_chats')}"></label>
  <div id="cxThreads"></div></div></div>
  <div id="cxOpening">${cxLoading(msg('ui.loading_chat_list'))}</div>
- <div id="cxChat" hidden><div class="cxTop"><button class="cxSwitch" type="button" data-desk="switch" aria-label="${msg('ui.projects_and_chats')}">${icon('collapse')}</button>${cxMark}<div><h2 id="cxTitle"></h2><small id="cxSubtitle"></small></div>
+ <div id="cxChat" hidden><div class="cxTop"><button class="cxSwitch" type="button" data-desk="switch" aria-label="${msg('ui.projects_and_chats')}">${icon('collapse')}</button>${memberPicture('codex')}<div><h2 id="cxTitle"></h2><small id="cxSubtitle"></small></div>
  <button class="toggle" data-desk="reload" aria-label="${msg('ui.refresh_chat')}" title="${msg('ui.refresh_chat')}">${refreshMark}</button></div>
  <div id="cxStream" role="log" aria-live="polite"></div>
  <div class="cxFoot"><div class="cxInput">
@@ -95,7 +165,8 @@ function cxModal(title,body,cls=''){
  cloudOpenSeq++
  $('#cxDialog')?.remove()
  const el=document.createElement('dialog');el.id='cxDialog';el.className=cls
- el.innerHTML=`<div class="row"><h2>${title}</h2><button type="button" data-desk="close" class="toggle" aria-label="${msg('ui.off')}">×</button></div>${body}`
+ el.setAttribute('aria-labelledby','cxDialogTitle')
+ el.innerHTML=`<div class="row"><h2 id="cxDialogTitle">${title}</h2><button type="button" data-desk="close" class="toggle" aria-label="${msg('ui.close')}">×</button></div>${body}`
  root.append(el)
  el.onclose=()=>el.remove()
  el.onclick=e=>{if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.close()}}
@@ -111,8 +182,42 @@ function pcScope(d){
 function waitingDevice(p){
  return p?`<small class="joinNote">${esc(msg('join.waiting',{machine:p.machine,code:p.code}))}</small>`:''
 }
+let approvedPC=null
+const cxReceipts=new Map()
+const memberRequestId=()=>typeof requestId==='function'?requestId():crypto.randomUUID()
+function managePC(d){
+ const el=$('#cxManage')
+ if(!el)return
+ if(!d||el.dataset.code!==d.code){el.closest('dialog').close();return}
+ const selected=el.querySelector('select')?.value
+ const current=d.defaultModel??overviewData.defaultModel??''
+ const models=[...new Set([current,...d.models||[]].filter(Boolean))]
+ const missing=!d.online||d.catalogStale||!d.models?.length
+ const html=`<p>${esc(d.machine)} · ${esc(d.code)} · ${msg(d.reconnect?'ui.site_pending':d.online?'ui.connected':'ui.offline_2')}</p>
+  <small>${msg(d.online?'ui.unarchived_chats_sync_automatically':'ui.restart_the_connector_on_the_original_computer')}</small>
+  <small>${msg('guide.startup_remove')}</small>${waitingDevice(overviewData.request)}
+  <label>${msg('ui.default_model')}<select id="cxDefault"><option value="">${msg('ui.local_default')}</option>
+   ${models.map(m=>'<option value="'+esc(m)+'" '+(m===current?'selected':'')+'>'+esc(m)+'</option>').join('')}</select></label>
+  <small>${msg('join.cxDefault')}</small>
+  ${missing||current&&!d.models.includes(current)?'<small role="alert">'+msg('join.cxCatalog')+'</small>':''}
+  <div class="memberActions">${deskButton('default-model',msg('ui.save'),'primary',d.code)}
+   ${d.online||d.reconnect?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')}${deskButton('forget',msg('ui.disconnect_2'),'softBtn bad',d.code)}${refreshControl()}</div><p role="status" id="cxModelNote"></p>`
+ if(html===el.previous)return
+ el.innerHTML=el.previous=html
+ if(el.dataset.model===current&&models.concat('').includes(selected))$('#cxDefault').value=selected
+ el.dataset.model=current
+ const picker=$('#cxDefault'),save=el.querySelector('[data-desk=default-model]')
+ const validate=()=>save.disabled=!!picker.value&&(missing||!d.models?.includes(picker.value))
+ picker.onchange=validate;validate()
+}
 function renderBinding(s){
  const d=s.device,p=s.request,team=!!$('.roster')
+ managePC(d)
+ if(approvedPC&&d?.code===approvedPC.code&&d.online){
+  if(approvedPC.epoch===sessionEpoch&&approvedPC.ticket)memberFeedback('codex','completed',{ticket:approvedPC.ticket})
+  approvedPC=null
+ }
+ if(state.avatarIds)state.avatarIds.codex=d?.avatarId
  if((d?d.online:p)&&$('#cxGuide'))$('#cxDialog')?.close()
  if($('#cxBoard')){
   $('#cxOpening')?.remove()
@@ -122,23 +227,30 @@ function renderBinding(s){
   return
  }
  if(d||p)waitingForPC=false
- const stamp=d?(d.online?livePill(msg('ui.connected'),'good'):livePill(msg('ui.offline_2'),'bad')):p?livePill(msg('ui.pending'),'pending'):waitingForPC?livePill(msg('ui.waiting_for_computer_2'),'pending'):livePill(msg('ui.not_connected'))
- const control=d?(team?deskButton('manage',msg('ui.manage'),'softBtn'):d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')+deskButton('forget',msg('ui.disconnect_2'),'softBtn',d.code)):p?deskButton('approve',msg('ui.confirm_connection'),'primary',p.code):deskButton('guide',msg(team?'ui.instructions':waitingForPC?'join.resume':'ui.connect'),'softBtn accent')
+ const stamp=d?.reconnect?livePill(msg('ui.site_pending'),'pending'):d?(d.online?livePill(msg('ui.connected'),'good'):livePill(msg('ui.offline_2'),'bad')):p?livePill(msg('ui.pending'),'pending'):waitingForPC?livePill(msg('ui.waiting_for_computer_2'),'pending'):livePill(msg('ui.not_connected'))
+ const control=d?.reconnect?deskButton('forget',msg('ui.disconnect_2'),'softBtn bad',d.code):d?(team?deskButton('manage',msg('ui.manage'),'softBtn'):d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')+deskButton('forget',msg('ui.disconnect_2'),'softBtn',d.code)):p?deskButton('approve',msg('ui.confirm_connection'),'primary',p.code):deskButton('guide',msg(team?'ui.instructions':waitingForPC?'join.resume':'ui.connect'),'softBtn accent')
  const busy=cxCurrent()
  const info=team?`<div class="memberState"><small>${msg('ui.computer_2')}</small><b>${esc(d?.machine||p?.machine||msg('ui.disconnected'))}</b><small>${msg('ui.activity')}</small><b>${!d?msg('ui.pending_2'):!d.online?msg('ui.offline'):busy?msg('ui.in_progress'):d.threads.some(t=>t.status==='active')?msg('ui.working'):msg('ui.idle')}${d?' · '+d.projects.length+msg('ui.projects_2')+d.threads.length+msg('ui.chats_2'):''}</b></div>`:''
- const html=`<div class="memberHead">${cxMark}<div><h2>${msg('ui.local_codex')}</h2><small>${team?'Codex · Windows':esc(d?.machine||msg('ui.windows_computer'))}</small></div>${stamp}</div>
- ${info}${p&&!d?`<p>${esc(p.machine)} · ${msg('ui.id')} <b>${esc(p.code)}</b></p><p>${pcScope(p)}</p>`:d?`<small class="joinNote">${pcScope(d)}</small>${waitingDevice(p)}`:!state.desktopHash?`<small class="joinNote bad">${msg('ui.codex_connector_missing_check_installation')}</small>`:''}
- <div class="memberActions">${!team?deskButton('probe-pc',refreshMark+msg('ui.check_again'),'softBtn'):''}${control}${team&&d?deskButton('to-codex',icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
+ const html=`<div class="memberHead">${d?.avatarId?memberPicture('codex',d.avatarId,true):cxMark}<div><h2>${msg('ui.local_codex')}</h2><small>${team?'Codex · Windows':esc(d?.machine||msg('ui.windows_computer'))}</small></div>${stamp}</div>
+ ${info}${team&&d?'<small>'+msg('ui.default_model')+' · '+esc(d.defaultModel||s.defaultModel||msg('ui.local_default'))+'</small>':''}${p&&!d?`<p>${esc(p.machine)} · ${msg('ui.id')} <b>${esc(p.code)}</b></p><p>${pcScope(p)}</p>`:d?`<small class="joinNote">${pcScope(d)}</small>${waitingDevice(p)}`:!state.desktopHash?`<small class="joinNote bad">${msg('ui.codex_connector_missing_check_installation')}</small>`:''}
+ ${d?.reconnect?reconnectHelp('codex',d):''}
+ <div class="memberActions">${!team||d?.reconnect?deskButton('probe-pc',refreshMark+msg('ui.check_again'),'softBtn'):''}${control}${team&&d&&!d.reconnect?deskButton('to-codex',icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
  const box=$('#cxBinding')
  if(box.dataset.last!==html){
   box.innerHTML=html;box.dataset.last=html
-  if(p||waitingForPC)memberFeedback('codex','waiting')
-  else if(d?.online)memberFeedback('codex','completed')
  }
 }
 const collapsedSections=new Set()
 let openGroups=new Set(),groupInit=false,cxModels=new Map(),cxEfforts=new Map(),cxSpeeds=new Map(),cxDrafts=new Map()
 const cxKey=()=>selectedThread||'new:'+selectedRoot
+// Version by input event: a later, identical message is a separate draft.
+function settleDraft(key,draft){
+ if(cxDrafts.get(key)!==draft)return false
+ cxDrafts.delete(key)
+ const input=$('#cxPrompt')
+ if(input&&input.dataset.key===key)input.value=''
+ return true
+}
 const cxRead=new Map()
 function grouped(d){
  const groups=(d.groups||d.projects.map(path=>({path,name:shortPath(path)}))).map(g=>({...g,items:[]}))
@@ -230,8 +342,9 @@ function modelChoices(d,t){
   if(el.selectedIndex<0)el.selectedIndex=0
   return el.value
  }
- const rows=d.choices||[],fallback=t?.model||rows.find(x=>x.default)?.name
- const mode=desktop?(msg('ui.local_model')+(t.model?' · '+t.model:'')):selectedThread?(fallback||msg('ui.use_chat_model')):msg('ui.local_default')
+ const rows=d.choices||[],preferred=selectedThread?'':d.defaultModel||overviewData.defaultModel
+ const fallback=t?.model||preferred||rows.find(x=>x.default)?.name
+ const mode=desktop?(msg('ui.local_model')+(t.model?' · '+t.model:'')):selectedThread?(fallback||msg('ui.use_chat_model')):preferred?msg('ui.default_model')+' · '+preferred:msg('ui.local_default')
  const model=list('#cxModel',[['',mode],...(desktop?[]:(d.models||[]).filter(m=>!selectedThread||m!==fallback).map(m=>[m,m]))],desktop?'':cxModels.get(key),desktop||!d.models?.length)
  $('#cxModel').dataset.default=fallback||''
  $('#cxModel').title=desktop?msg('ui.desktop_controls_this_chat_messages_use_local'):msg('ui.select_codex_model')
@@ -285,8 +398,11 @@ function showConversation(){
  const input=$('#cxPrompt')
  if(input.dataset.key!==cxKey()){
   input.dataset.key=cxKey()
-  input.value=cxDrafts.get(cxKey())||''
+  input.value=cxDrafts.get(cxKey())?.text||''
  }
+ const receipt=cxReceipts.get(cxKey())
+ input.readOnly=!!receipt
+ if(receipt&&cxDrafts.get(cxKey())===receipt.draft)input.value=receipt.data.prompt
  const match=d.threads.find(t=>t.id===selectedThread)
  modelChoices(d,match)
  const custom=!selectedRoot
@@ -294,7 +410,7 @@ function showConversation(){
  $('#cxSubtitle').textContent=custom?msg('ui.another_folder'):selectedRoot
  const busy=cxCurrent(),here=busy&&(busy.id===pendingThread||selectedThread&&busy.thread===selectedThread)
  const btn=$('#cxSend')
- const canFollow=!!(here&&busy.can_steer&&busy.state==='working')
+ const canFollow=!!(!receipt&&here&&busy.can_steer&&busy.state==='working')
  const follow=$('[data-desk=follow]')
  if(canFollow&&follow.dataset.turn!==busy.id){follow.dataset.turn=busy.id;$('#cxFollow').value='queue'}
  follow.hidden=$('#cxFollow').hidden=!canFollow
@@ -303,12 +419,13 @@ function showConversation(){
  paintDials($('.cxOptions'))
  input.placeholder=canFollow?($('#cxFollow').value==='steer'?msg('ui.steer_this_turn'):msg('ui.queue_a_message')):match?.desktop||match?.status==='active'?msg('ui.queue_on_desktop'):msg('ui.message_codex')
 
- btn.classList.toggle('stop',!!here)
- btn.dataset.desk=here?'stop':'send'
- btn.title=here?msg('ui.stop'):msg('ui.send');btn.setAttribute('aria-label',btn.title)
- btn.innerHTML=here?'<i></i>':'↑'
+ const stoppable=here&&['assigning','queued','working'].includes(busy.state)
+ btn.classList.toggle('stop',!!stoppable)
+ btn.dataset.desk=stoppable?'stop':'send'
+ btn.title=stoppable?msg('ui.stop'):msg('ui.send');btn.setAttribute('aria-label',btn.title)
+ btn.innerHTML=stoppable?'<i></i>':'↑'
  const reading=cxHistoryState===readingHistory
- btn.disabled=pendingSend||!d.online||(here?busy.state==='stopping':!!busy||!input.value.trim()||reading)
+ btn.disabled=pendingSend||!d.online||(!stoppable&&(!!receipt||!!busy||!input.value.trim()||reading||!!cxHistoryState))
  $('[data-desk=reload]').disabled=reading
  $('#cxSubtitle').textContent=(!d.online?msg('ui.computer_offline'):busy&&!here?msg('ui.another_chat_is_active'):'')+(selectedRoot===':recent'||match&&!match.group?msg('ui.recent_no_project'):!selectedRoot?msg('ui.choose_a_project'):selectedRoot)
  $('#cxSubtitle').title=selectedRoot===':recent'?'':selectedRoot
@@ -318,7 +435,7 @@ function showConversation(){
   lastView=''
   return
  }
- const bubble=(q,a,cls='')=>(q?`<div class="cxMine"><p>${esc(q)}</p></div>`:'')+(a?`<div class="cxReply ${cls}">${cxMark}<p>${esc(a)}</p></div>`:'')
+ const bubble=(q,a,cls='')=>(q?`<div class="cxMine"><p>${esc(q)}</p></div>`:'')+(a?`<div class="cxReply ${cls}">${memberPicture('codex')}<p>${esc(a)}</p></div>`:'')
  let html=cxHistory.map(m=>{
   const req=heartbeat(m.question),res=heartbeat(m.answer)
   if(req?.instructions||res?.message){
@@ -331,19 +448,26 @@ function showConversation(){
   const additions=(job?.followups||[]).filter(x=>!m.question.includes(x.prompt)).map(x=>bubble((x.state==='accepted'?msg('ui.steered'):msg('ui.not_delivered'))+' · '+x.prompt,'')).join('')
   return bubble(m.question,'')+additions+bubble('',m.answer)
  }).join('')
- const tasks=overviewData.tasks.filter(t=>t.kind==='send'&&((selectedThread&&t.thread===selectedThread)||t.id===pendingThread))
+ const tasks=overviewData.tasks.filter(t=>t.kind==='send'&&(
+  selectedThread&&t.thread===selectedThread||t.id===pendingThread||
+  !selectedThread&&!t.thread&&t.root===selectedRoot&&t.unconfirmed||
+  receipt?.data.requestId&&receipt.data.requestId===t.requestId))
  for(const t of tasks.reverse()){
+  if(t.unconfirmed||t.state==='syncing')html+='<div class="cxReadError" role="status">'+msg('join.cxUnconfirmed')+(t.canReconcile?deskButton('reconcile',msg('join.receipt'),'softBtn',t.id):'')+'</div>'
   if((t.state==='done'&&!t.prompt&&!t.answer)||(t.turn&&cxHistory.some(m=>m.turn===t.turn&&m.answer)))continue
   const text=t.state==='failed'?msg('ui.incomplete_2')+t.answer:t.answer||labels[t.state]+'…'
   html+=bubble(t.prompt,'')
   for(const item of t.followups||[]){
    const label=item.state==='missed'?msg('ui.not_delivered'):item.kind==='queue'?msg('ui.queued'):item.state==='accepted'?msg('ui.steered'):msg('ui.steering')
    html+=bubble(label+' · '+item.prompt,'')
+   if(item.kind==='queue'&&item.state==='pending'&&item.id)html+=deskButton('cancel-followup',msg('join.cancelQueued'),'softBtn',item.id)
   }
   html+=bubble('',text,t.state==='failed'?'bad':ongoing(t)?'pending':'')
  }
- if(cxHistoryState)html+=`<div class="cxReadError" role="alert"><span>${esc(cxHistoryState)}</span>${deskButton('reload',refreshMark+msg('ui.refresh_chat'),'softBtn')}</div>`
- if(!html)html=`<div class="cxWelcome">${cxMark}<h2>${selectedThread?msg('ui.continue_with_codex'):msg('ui.what_should_codex_do')}</h2><small>${custom?msg('ui.enter_the_project_path'):selectedRoot===':recent'?msg('ui.recent'):esc(shortPath(selectedRoot))}</small></div>`
+ if(receipt)html+='<div class="cxReadError" role="status">'+msg('join.cxUnconfirmed')+deskButton('check-send',msg('join.receipt'),'softBtn')+deskButton('edit-send',msg('join.reviewed'),'link')+'</div>'
+ if(d.catalogStale)html+='<div class="cxReadError" role="status">'+msg('join.cxCatalog')+'</div>'
+ if(cxHistoryState)html+=`<div class="cxReadError" role="alert"><span>${cxHistoryState===waitingHistory?msg('join.cxWait'):esc(cxHistoryState)}</span>${deskButton('reload',refreshMark+msg('ui.refresh_chat'),'softBtn')}</div>`
+ if(!html)html=`<div class="cxWelcome">${memberPicture('codex')}<h2>${selectedThread?msg('ui.continue_with_codex'):msg('ui.what_should_codex_do')}</h2><small>${custom?msg('ui.enter_the_project_path'):selectedRoot===':recent'?msg('ui.recent'):esc(shortPath(selectedRoot))}</small></div>`
  if(html!==lastView||!stream.childElementCount){
   const atEnd=stream.scrollHeight-stream.clientHeight-stream.scrollTop<90
   stream.innerHTML=html;lastView=html
@@ -369,15 +493,21 @@ function memberContext(){
  if($('#cxDialog[open] #cxGuide'))return {type:'team',id:'codex'}
  return null
 }
-function memberFeedback(id,state){
- window.workFeedback?.({type:'team',id},state)
+function memberFeedback(id,state,options){
+ return window.workFeedback?.({type:'team',id},state,options)
+}
+function beginMember(id){
+ return memberFeedback(id,'waiting',{action:true,from:id.split(':')[0]})
 }
 function guidePhase(panel,k,s){
  const id=s.agent?k+':'+s.agent:k
  panel.dataset.member=id;panel.dataset.phase=s.phase
- if(s.phase==='ready')memberFeedback(id,'completed')
- else if(['error','recovery','rejected','expired'].includes(s.phase))memberFeedback(id,'failed')
- else if(!['new','disabled','local'].includes(s.phase))memberFeedback(id,'waiting')
+ panel.dataset.name=s.name||providers[k].name
+ panel.dataset.busy=String(!!s.busy)
+ if(!panel.ticket)return
+ if(s.phase==='ready')memberFeedback(id,'completed',{ticket:panel.ticket})
+ else if(['error','recovery','rejected','expired'].includes(s.phase))memberFeedback(id,'failed',{ticket:panel.ticket})
+ else if(!['new','disabled','local'].includes(s.phase))memberFeedback(id,'waiting',{ticket:panel.ticket})
 }
 async function memberTarget(id,valid=()=>true){
  if(!valid())return null
@@ -411,23 +541,29 @@ root.addEventListener('change',e=>{
  cloudOpenSeq++
  grokAgent=e.target.value
  if($('#dotBoard'))workspace()
- else detect('grok')
+ else{
+  const card=e.target.closest('[data-platform]')
+  card.inert=true
+  detect('grok').finally(()=>{card.inert=false})
+ }
 })
 function memberGrid(full){
  return Object.keys(providers).map(k=>`<section data-platform="${k}" class="${full?'memberBox':'localBox'}">${cloudCard(k,{phase:'checking'},full)}</section>`).join('')
 }
 function cloudPill(phase){
+ if(phase==='reconnect')return livePill(msg('ui.site_pending'),'pending')
  return livePill(memberPhase[phase]||msg('ui.pending'),phase==='ready'?'good':['error','expired','rejected','recovery'].includes(phase)?'bad':['local','new','disabled'].includes(phase)?'':'pending')
 }
 function cloudCard(k,s,full){
  if(memberRestricted())return restrictedCard(k)
  const p=providers[k],ready=s.phase==='ready'
- return `<div class="memberHead">${memberMark(k)}<div><h2>${p.name}</h2><small>${esc(s.name||p.host)+(s.shared?' · '+msg('guide.unified'):'')}</small></div>${cloudPill(s.phase)}</div>
- ${full?`<div class="memberState"><small>${msg('ui.environment')}</small><b>${p.host} ${msg('ui.cloud')}</b><small>${msg('ui.activity')}</small><b>${ready?s.busy?msg('ui.working'):msg('ui.idle'):msg('ui.pending_2')}</b></div>`:''}
+ return `<div class="memberHead">${ready&&s.agent?memberPicture(k,k+':'+s.agent,true):memberMark(k)}<div><h2>${p.name}</h2><small>${esc(s.name||p.host)+(s.shared?' · '+msg('guide.unified'):'')}</small></div>${cloudPill(s.phase)}</div>
+ ${full?`<div class="memberState"><small>${msg('ui.environment')}</small><b>${p.host} ${msg('ui.cloud')}</b><small>${msg('ui.activity')}</small><b>${ready?s.busy?msg('ui.working'):msg('ui.idle'):msg(s.phase==='reconnect'?'ui.site_pending':'ui.pending_2')}</b></div>`:''}
  ${botPicker(s)}
+ ${s.phase==='reconnect'?reconnectHelp(k,s):''}
  ${s.phase==='error'&&s.reason?'<small role="alert">'+esc(s.reason)+'</small>':''}
  ${!full&&s.phase==='subscribe'&&s.subscribed?'<small>'+msg('join.subscribed')+'</small>':''}
- <div class="memberActions">${k==='grok'&&s.agent&&ready?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready?msg('ui.connection_details'):msg(s.hasGuide||s.binding?'join.resume':full?'ui.instructions':'ui.connect'),ready&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
+ <div class="memberActions">${k==='grok'&&s.agent&&ready?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready||s.phase==='reconnect'?msg('ui.connection_details'):msg(s.hasGuide||s.binding?'join.resume':full?'ui.instructions':'ui.connect'),(ready||s.phase==='reconnect')&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
 }
 function detect(k){return detectCloud(k,()=>true)}
 async function detectCloud(k,valid,expected=''){
@@ -443,7 +579,13 @@ async function detectCloud(k,valid,expected=''){
  if(epoch!==sessionEpoch||page!==generation||node&&(!node.isConnected||serial!==node.readSeq)||!valid(data))return data
  if(k==='grok'&&((!expected&&bot!==grokAgent)||$('#cxDialog[open] #wakeRead')))return data
  if(k==='grok'&&data.agent)grokAgent=data.agent
+ if(data.agent&&state.avatarIds)state.avatarIds[k]=k+':'+data.agent
  if(node?.isConnected){
+  node.dataset.bot=data.agent||''
+  if(k==='grok'){
+   node.shared=data.sharedBot||data.bots?.find(b=>b.shared)?.id||(data.shared?data.agent:'')
+   node.bots=data.bots||[]
+  }
   const html=cloudCard(k,data,!!node.closest('.roster'))
   if(node.dataset.last!==html){node.innerHTML=html;node.dataset.last=html}
  }
@@ -456,13 +598,14 @@ async function loadMembers(){
 }
 function issueStates(){return {todo:msg('ui.pending_3'),backlog:msg('ui.planned'),in_progress:msg('ui.active'),in_review:msg('ui.in_review'),done:msg('ui.completed'),cancelled:msg('ui.cancelled'),blocked:msg('ui.blocked')}}
 const grokWrites=new Set()
-function grokSetup(s){
+function grokSetup(s,ticket){
  let editing=false
  const bot=s.agent,binding=s.binding
  if(!bot||!binding||!Number.isSafeInteger(s.revision)||s.revision<0)throw Error(msg('api.connection_changed'))
  cxModal(msg('ui.connect_2')+esc(s.name||providers.grok.name),'<div id="cloudGuide" data-bot="'+esc(bot)+'" data-binding="'+esc(binding)+'"></div>')
  const panel=$('#cloudGuide'),dialog=panel.closest('dialog')
  const active=()=>panel.isConnected&&dialog.open&&bot===grokAgent
+ panel.ticket=ticket
  const find=id=>panel.querySelector('#'+id)
  const text=(id,key)=>{if(active()&&find(id))find(id).textContent=key?msg(key):''}
  let current=s,timer,serial=0,busy=false,until=0
@@ -484,7 +627,7 @@ function grokSetup(s){
  function stop(){
   clearTimeout(timer)
   serial++
-  panel.dataset.phase='error';memberFeedback(panel.dataset.member,'failed')
+  panel.dataset.phase='error';if(panel.ticket)memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
   panel.querySelectorAll('input').forEach(i=>i.value='')
   panel.innerHTML='<p class="bad" role="alert">'+msg('api.connection_changed')+'</p>'+deskButton('cloud',msg('ui.check_again'),'softBtn','grok')
  }
@@ -501,7 +644,7 @@ function grokSetup(s){
  async function read(manual){
   if(!active()||busy)return
   const n=++serial
-  if(manual){lock(true);text('wakeStatus','ui.checking')}
+  if(manual){panel.ticket=beginMember('grok:'+bot);lock(true);text('wakeStatus','ui.checking')}
   try{
    const v=await cloudApi('state','grok',{bot})
    if(!active()||n!==serial)return
@@ -528,7 +671,7 @@ function grokSetup(s){
  async function submit(save){
   if(busy||!active()||grokWrites.has(bot))return
   const expected=current.revision,attempt=save?null:rejection(current)
-  if(!save&&current.phase!=='verify'&&!attempt)return
+  if(!save&&current.phase!=='verify'&&!current.canVerifyReconnect&&!attempt)return
   const input={bot,binding,revision:String(expected)}
   if(save){
    input.url=find('hookURL').value.trim()
@@ -540,6 +683,7 @@ function grokSetup(s){
     text('cloudError','gw.invalid');return
    }
   }
+  panel.ticket=beginMember('grok:'+bot)
   clearTimeout(timer);serial++;grokWrites.add(bot);lock(true)
   text('cloudError','');text('wakeStatus','ui.checking')
   let stage='read',saved=false
@@ -548,7 +692,7 @@ function grokSetup(s){
    if(!active())return
    if(!same(v)){stop();return}
    if(v.phase==='error')throw Error()
-   if(v.revision!==expected||v.phase!==current.phase||(!save&&rejection(v)!==attempt)){
+   if(v.revision!==expected||v.phase!==current.phase||(!save&&(rejection(v)!==attempt||v.canVerifyReconnect!==current.canVerifyReconnect))){
     editing=false;draw(v,'gw.changed');return
    }
    if(save){
@@ -560,7 +704,7 @@ function grokSetup(s){
     find('hookKey').value='';find('hookURL').value=''
     if(v.phase==='verify'){draw(v,'gw.saved');lock(true)}
    }
-   if(v.phase==='verify'||attempt){
+   if(v.phase==='verify'||v.canVerifyReconnect||attempt){
     stage='verify';text('wakeStatus',saved?'gw.saved':'gw.testing')
     const revision=save?expected+1:expected
     v=await cloudApi('verify','grok',{bot,binding,revision:String(revision),...(attempt?{grokAttempt:attempt}:{})})
@@ -573,7 +717,7 @@ function grokSetup(s){
   }catch{
    if(!active())return
    text('wakeStatus','')
-   memberFeedback(panel.dataset.member,'failed')
+   if(panel.ticket)memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
    text('cloudError',stage==='read'?'gw.readFail':stage==='save'?'gw.saveFail':saved?'gw.partial':'gw.verifyFail')
    // An uncertain write must be checked before retry. Keep input in this dialog only.
    if(stage!=='read'){
@@ -591,19 +735,33 @@ function grokSetup(s){
   const waiting=phase==='checking',canTest=['verify','rejected'].includes(phase)
   const wake=waiting&&['sending','delivered','acknowledged'].includes(v.grokWake)?v.grokWake:'waiting'
   const detail=waiting?'gw.'+wake:({verify:'ui.grok_verify_help',ready:'ui.connected_to_paperclip',rejected:'ui.grok_rejected_help',recovery:'api.grok_recovery'})[phase]
-  if(!form&&!detail){stop();return}
-  let body=form?'<p>'+msg(editing?'gw.replace':'gw.setup')+'</p>':'<p>'+msg(detail)+'</p>'
+  if(!form&&!detail&&phase!=='reconnect'){stop();return}
+  let body=form?'<p>'+msg(editing?'gw.replace':'gw.setup')+'</p>':phase==='reconnect'?reconnectHelp('grok',v):'<p>'+msg(detail)+'</p>'
   if(!form&&phase==='rejected'&&!rejection(v))body+='<small>'+msg('gw.noRetry')+'</small>'
   if(form||canTest)body+='<p>'+msg('gw.route')+'</p><details><summary>'+msg('join.routineHelp')+'</summary>'+button('wakeCopy','gw.copy')+'</details>'
   if(form)body+='<label>'+msg('ui.webhook_url')+'<input id="hookURL" type="url" spellcheck="false" autocomplete="off"></label><label>'+msg('ui.webhook_key')+'<input id="hookKey" '+secretAttrs+'></label><small>'+msg('gw.private')+'</small>'
   let actions=button('wakeRead','ui.check_again')
-  if(!form&&(canTest||phase==='ready'))actions+=button('wakeEdit','ui.grok_edit')
-  if(form||phase==='verify'||rejection(v))actions+=button('wakeSubmit',form?'ui.save_routine':phase==='rejected'?'gw.retry':'ui.test_wake_up',true)
+  if(!form&&(canTest||phase==='ready'||phase==='reconnect'))actions+=button('wakeEdit','ui.grok_edit')
+  if(form||phase==='verify'||v.canVerifyReconnect||rejection(v))actions+=button('wakeSubmit',form?'ui.save_routine':phase==='rejected'?'gw.retry':'ui.test_wake_up',true)
   if(phase==='ready'&&!form&&(view==='team'||$('#dotBoard')))actions+=deskButton('to-grok',msg('ui.open_chat'),'primary','grok')
-  if($('.roster'))actions+=deskButton('remove-cloud',msg('ui.disconnect_2'),'softBtn resetRole','grok')
+  if(phase==='recovery'&&v.recovery&&!v.busy)actions+=button('wakeRecover','join.recover')
+  if($('.roster')&&!v.busy)actions+=deskButton('remove-cloud',msg('ui.disconnect_2'),'softBtn resetRole','grok')
   panel.innerHTML=cloudPill(phase)+body+'<p role="status" id="wakeStatus"></p><div role="alert" class="bad" id="cloudError"></div><div class="memberActions">'+actions+'</div>'
   text('wakeStatus',note)
   find('wakeRead').onclick=()=>read(true)
+  if(find('wakeRecover'))find('wakeRecover').onclick=async()=>{
+   if(!await askConfirm(msg('join.recover')+' · '+(v.name||'Grok')+' · '+bot,msg('join.recoverWarning'))||!active()||busy||current!==v)return
+   panel.ticket=beginMember('grok:'+bot)
+   lock(true)
+   try{
+    await cloudApi('recover','grok',{bot,binding,revision:String(v.revision),recovery:v.recovery,confirm:'1'})
+    if(active()){lock(false);await read(true)}
+   }catch(e){
+    if(!active())return
+    lock(false);find('wakeRecover').hidden=true;find('cloudError').textContent=e.message
+    memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
+   }
+  }
   if(find('wakeEdit'))find('wakeEdit').onclick=()=>{serial++;clearTimeout(timer);editing=true;draw(current)}
   if(find('wakeSubmit'))find('wakeSubmit').onclick=()=>submit(form)
   if(find('wakeCopy'))find('wakeCopy').onclick=async()=>{
@@ -630,23 +788,41 @@ async function cloudModal(k,action='state',expected='',valid=()=>true){
 }
 async function openCloud(k,action,live,expected){
  const p=providers[k]
- const input=action==='invite'?{binding:'',route:$('#botRoute')?.value||'named',add:$('#botName')?.dataset.add||'',name:$('#botName')?.value.trim()||p.name}:{}
+ const input=action==='invite'?{binding:''}:{}
+ const botName=$('#cxDialog[open] #botName')
+ if(action==='invite'&&k==='grok'&&botName){
+  input.route=$('#botRoute').value
+  input.add=botName.dataset.add
+  input.name=botName.required?botName.value.trim():p.name
+  if(!input.name)throw Error(msg('guide.name'))
+ }
  const guide=$('#cxDialog[open] #cloudGuide')?.dataset
  if(action==='install-dot'||action==='event-test'){input.bot=guide.bot;input.binding=guide.binding}
- if(action==='invite'&&guide?.renew===k&&!$('#botName')){
+ if(action==='invite'&&guide?.renew===k&&!botName){
   const valid=id=>id&&!/^(null|undefined)$/i.test(id)&&!/\s/.test(id)
   if(!valid(guide.binding)||k==='grok'&&!valid(guide.bot))throw Error(msg('api.connection_changed'))
   input.binding=guide.binding
   if(k==='grok')input.bot=guide.bot
  }
- if(action==='invite'&&$('#botName')?.required&&!$('#botName').value.trim())throw Error(msg('guide.name'))
+ const currentPanel=$('#cxDialog[open] #cloudGuide')
+ if(action==='invite'&&k==='grok'&&input.route==='shared'){
+  const card=$('[data-platform=grok]'),old=card?.shared||''
+  input.previousShared=old
+  if(input.add){
+   const previous=card?.bots?.find(b=>b.id===old)
+   const target=previous?memberLabel(card.bots,previous):old||msg('ui.not_configured_2')
+   if(!await askConfirm(msg('guide.unified'),msg('join.switchRoute',{old:target,name:input.name}))||!live())return
+  }
+ }
+ let ticket=currentPanel?.ticket
+ if(action!=='state'&&action!=='add-bot'&&guide?.bot)currentPanel.ticket=ticket=beginMember(k+':'+guide.bot)
  let s=action==='add-bot'?{phase:'new'}:action==='state'?await detectCloud(k,live,expected):await cloudApi(action,k,input)
  if(!s||!live(s))return
- if(s.phase==='error'&&s.reason)throw Error(s.reason)
+ if(s.phase==='error'&&s.reason&&!s.cleanup)throw Error(s.reason)
  if(guide?.bot&&action==='state'&&(guide.bot!==s.agent||guide.binding&&guide.binding!==s.binding)){
   throw Error(msg('api.connection_changed'))
  }
- if(action==='state'&&$('#botName')&&['new','disabled'].includes(s.phase)){
+ if(action==='state'&&currentPanel?.querySelector('#botName')&&($('#botName').dataset.add==='1'||['new','disabled'].includes(s.phase))){
   $('#cloudError').textContent=''
   $('#guideStatus').textContent=msg('gw.unchanged')
   return
@@ -657,14 +833,20 @@ async function openCloud(k,action,live,expected){
   s=saved
  }
  if(!live(s))return
+ if(action==='invite'&&s.agent&&!ticket)ticket=beginMember(k+':'+s.agent)
  if(k==='grok'){
   if(s.agent)grokAgent=s.agent
-  if(['routine','verify','rejected','checking','recovery','ready'].includes(s.phase))return grokSetup(s)
+  if(['routine','verify','rejected','checking','recovery','ready','reconnect'].includes(s.phase))return grokSetup(s,ticket)
  }
  const refreshed=action==='state'&&!!guide
  const button=(op,label)=>deskButton(op,label,'primary',k)
  let body='',next=''
- if(s.phase==='local'){
+ if(s.cleanup||s.dotTools==='revoking'){
+  body='<p role="alert">'+msg('join.cleanup')+'</p>'
+ }else if(s.phase==='reconnect'){
+  body=reconnectHelp(k,s)
+  if(k==='dot'&&s.subscribed)next=button('event-test',msg('ui.test_wake_up'))
+ }else if(s.phase==='local'){
   body=`<p>${p.name} ${msg('ui.runs_in_the')} ${p.host} ${msg('ui.cloud_and_cannot_reach_localhost')}</p><small>${msg('ui.configure_a_paperclip_https_url_then_generate')}${k==='dot'?' Dot':' Bot'} ${msg('ui.target_chat')}</small>`
  }else if(s.code){
   const prompt=msg('guide.'+k,{url:s.endpoint})+(k==='grok'&&s.binding?'\n\n'+msg('gw.template',{binding:s.binding}):'')
@@ -680,6 +862,7 @@ async function openCloud(k,action,live,expected){
   if(k==='dot')body+='<small>'+msg('join.dotConsent')+'</small>'
   if(k==='grok'&&s.phase!=='pairing'){
    const adding=action==='add-bot'
+   body+='<small>'+msg('join.newRoute')+'</small>'
    body+=`<label>${msg('guide.routing_label')}<select id="botRoute"><option value="shared">${msg('guide.unified')}</option><option value="named" ${adding?'selected':''}>${msg('guide.named')}</option></select></label>
    <small>${msg('guide.routing')}</small><label id="botLabel" ${adding?'':'hidden'}>${msg('ui.bot_name')}<input autocomplete="off" id="botName" data-add="${adding?'1':''}" maxlength="100" ${adding?'required':''} placeholder="${msg('guide.name')}"></label>`
   }
@@ -694,25 +877,31 @@ async function openCloud(k,action,live,expected){
  }else{
   body=`<p>${esc(({ready:msg('ui.connected_to_paperclip'),checking:msg('ui.checking_wake_up_status'),subscribe:msg('ui.subscribe_to_paperclip_events_in_dot_then'),approval:msg('ui.approve_the_member_in_paperclip_first')})[s.phase]||msg('ui.check_paperclip_authorization_and_retry'))}</p>`
  }
- if(s.phase==='ready'){
-  if(action==='install-dot'&&!s.offerDotTools)body+='<p role="status">'+msg('join.installed')+'</p>'
-  if(k==='dot'&&s.offerDotTools){
+ if(s.phase==='approval'&&s.approvalId){
+  body='<p>'+msg('ui.pending_approval')+'</p>'
+  next=deskButton('open-approval',msg('hub.approval'),'primary',s.approvalId)
+ }
+ if(s.phase==='ready'&&!s.cleanup){
+  if(s.dotTools==='installed')body+='<p role="status">'+msg('join.installed')+'</p>'
+  if(s.dotTools==='sent')body+='<p role="status">'+msg('join.installPending')+'</p>'
+  if(k==='dot'&&s.offerDotTools&&!['sent','installed','revoking'].includes(s.dotTools)){
    body+='<p>'+esc(msg('ui.dot_tools_scope'))+'</p>'
    next=button('install-dot',msg('ui.dot_tools_install'))
   }
   if(view==='team'||$('#dotBoard'))next+=button('to-'+k,msg('ui.open_chat'))
  }
- cxModal(msg('ui.connect_2')+esc(s.name||p.name),`<div id="cloudGuide" data-renew="${s.phase==='pairing'&&typeof s.binding==='string'&&s.binding?k:''}" data-bot="${esc(s.agent)}" data-binding="${esc(s.binding)}">${cloudPill(s.phase)}<small role="status" id="guideStatus">${refreshed?msg('ui.checked'):''}</small>${body}<div role="alert" class="bad" id="cloudError"></div><div class="memberActions">${deskButton('cloud',refreshMark+msg('ui.check_again'),'softBtn',k)}${next}</div>${s.binding&&$('.roster')?deskButton('remove-cloud',msg('ui.disconnect_2'),'softBtn resetRole',k):''}</div>`)
+ cxModal(msg('ui.connect_2')+esc(s.name||p.name),`<div id="cloudGuide" data-renew="${s.phase==='pairing'&&typeof s.binding==='string'&&s.binding?k:''}" data-bot="${esc(s.agent||'')}" data-binding="${esc(s.binding||'')}">${cloudPill(s.phase)}<small role="status" id="guideStatus">${refreshed?msg('ui.checked'):''}</small>${body}<div role="alert" class="bad" id="cloudError"></div><div class="memberActions">${deskButton('cloud',refreshMark+msg('ui.check_again'),'softBtn',k)}${next}</div>${s.agent&&s.binding&&!s.busy&&($('.roster')||s.cleanup)?deskButton('remove-cloud',msg('ui.disconnect_2'),'softBtn resetRole',k):''}</div>`)
  if($('#botRoute'))$('#botRoute').onchange=e=>{
   const named=e.target.value==='named'||$('#botName').dataset.add==='1'
   $('#botLabel').hidden=!named;$('#botName').required=named
-  if(!named)$('#botName').value=''
  }
  if(action!=='state')detect(k)
  const panel=$('#cloudGuide')
+ panel.ticket=ticket
  guidePhase(panel,k,s)
  if(s.code||['expired','subscribe','checking','approval','pairing'].includes(s.phase)){
   let timer,reading=false
+  const until=Date.now()+120000
   panel.resumePoll=()=>{if(!reading){clearTimeout(timer);poll()}}
   const poll=async()=>{
    if(!panel.isConnected||!panel.closest('dialog')?.open)return
@@ -723,12 +912,12 @@ async function openCloud(k,action,live,expected){
    const feedback=panel.querySelector('#guideStatus')
    if(status.phase!=='error'&&s.agent&&(status.agent!==s.agent||s.binding&&status.binding!==s.binding)){
     panel.innerHTML='<p class="bad" role="alert">'+msg('api.connection_changed')+'</p>'
-    panel.dataset.phase='error';memberFeedback(panel.dataset.member,'failed')
+    panel.dataset.phase='error';if(panel.ticket)memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
     return
    }
    if(status.phase==='error'){
     feedback.textContent=status.reason||msg('ui.check_failed')
-    memberFeedback(panel.dataset.member,'failed')
+    if(panel.ticket)memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
    }
    else if(feedback.textContent!==msg('ui.checked')&&feedback.textContent){
     feedback.textContent=''
@@ -736,9 +925,11 @@ async function openCloud(k,action,live,expected){
    }
    if(status.phase!=='error'&&(status.phase!==s.phase||!!status.subscribed!==!!s.subscribed||
       s.phase==='pairing'&&(!!s.code!==!!status.hasGuide||s.binding!==status.binding))){
-    try{await cloudModal(k,'state',s.agent||'')}catch(ex){if(panel.isConnected)panel.querySelector('#cloudError').textContent=ex.message}return
+    try{await cloudModal(k,'state',s.agent||'');if(!panel.isConnected)return}
+    catch(ex){if(panel.isConnected)panel.querySelector('#cloudError').textContent=ex.message}
    }
-   timer=setTimeout(poll,4000)
+   if(Date.now()<until)timer=setTimeout(poll,4000)
+   else feedback.textContent=msg('gw.paused')
   }
   timer=setTimeout(poll,4000)
  }
@@ -759,11 +950,15 @@ async function syncDesk(pcOnly=false){
  try{
   const data=await desktopApi('status')
   if(seq!==latestDesk||!binding.isConnected)return
-  if(cxDevice!==data.device?.code){
+  if(!overviewData||cxDevice!==data.device?.code){
+   cxReceipts.clear()
+   if($('#cxPrompt'))delete $('#cxPrompt').dataset.key
    groupInit=false;collapsedSections.clear();openGroups.clear();cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();lastNativeSettings.clear()
    cxDevice=data.device?.code;selectedRoot=selectedThread=pendingThread=cxHistoryState='';cxHistory=[];historySeq++
   }
   overviewData=data;renderBinding(data);showConversation()
+  if($('#cxBoard')&&cxHistoryState===waitingHistory&&data.device?.online&&!cxCurrent()&&selectedThread)selectConversation(selectedThread)
+  return data
  }catch(e){
   if(seq!==latestDesk||!binding.isConnected)return
   const opening=$('#cxOpening')
@@ -779,9 +974,10 @@ async function syncDesk(pcOnly=false){
  }
 }
 // The desktop accepts one job at a time. Finish polling it before requesting the latest selection.
+const waitingHistory=Symbol('waitingHistory')
 let historyRead=Promise.resolve()
 async function readHistory(root,thread){
- const job=await desktopApi('history',{root,thread})
+ const job=await desktopApi('history',{root,thread,code:cxDevice})
  for(let i=0;i<70;i++){
   await new Promise(r=>setTimeout(r,800))
   const row=await desktopApi('history-result',{id:job.id})
@@ -795,8 +991,9 @@ async function selectConversation(tid='',request=true){
  const n=historySeq
  selectedThread=tid;pendingThread='';cxHistory=[];cxHistoryState=''
  $('#cxBoard').classList.remove('choose')
- $('#cxPrompt').value=cxDrafts.get(cxKey())||''
- if(!tid||!request||cxCurrent()||!overviewData.device?.online){showConversation();return}
+ $('#cxPrompt').value=cxDrafts.get(cxKey())?.text||''
+ if(!tid||!request){showConversation();return}
+ if(cxCurrent()||!overviewData.device?.online){cxHistoryState=waitingHistory;showConversation();return}
  cxHistoryState=readingHistory;showConversation()
  try{
   await historyRead
@@ -852,7 +1049,7 @@ async function copyGuide(button,text){
 }
 root.addEventListener('input',e=>{
  if(e.target.id==='cxSearch')projectChoices(overviewData.device)
- if(e.target.id==='cxPrompt'){cxDrafts.set(cxKey(),e.target.value);showConversation()}
+ if(e.target.id==='cxPrompt'){cxDrafts.set(cxKey(),{text:e.target.value});showConversation()}
 })
 root.addEventListener('keydown',e=>{
  if(e.target.id==='cxPrompt'&&e.key==='Enter'&&!e.shiftKey&&!e.isComposing){
@@ -878,6 +1075,15 @@ root.addEventListener('click',async e=>{
  if(!b||b.disabled)return
  const {desk:k,id}=b.dataset
  try{
+ if(k==='resume-site'){
+  return await showPanel('team:'+id)
+ }
+ if(k==='copy-endpoint'){
+  const field=b.parentElement.querySelector('code')
+  try{await navigator.clipboard.writeText(field.textContent);b.textContent=msg('ui.copied')}
+  catch{window.getSelection().selectAllChildren(field);b.textContent=msg('join.manualCopy')}
+  return
+ }
  if(k==='https')return await window.openSiteSettings()
  if(k==='retry-list'){
   $('#cxOpening').innerHTML=cxLoading(msg('ui.loading_chat_list'))
@@ -897,19 +1103,46 @@ root.addEventListener('click',async e=>{
  if(k==='probe'||k==='probe-pc'){
   b.disabled=true;b.innerHTML=refreshMark+msg('ui.checking')
   try{
-   const status=k==='probe'?await detect(id):await syncDesk(true)
+   const agent=b.closest('[data-platform]')?.dataset.bot
+   const target=(k==='probe'?id:'codex')+(agent?':'+agent:'')
+   const ticket=beginMember(target)
+   let status
+   try{status=k==='probe'?await detect(id):await syncDesk(true)}
+   catch(e){if(ticket)memberFeedback(target,'failed',{ticket});throw e}
+   if(ticket&&status){
+    const ready=k==='probe'?status.phase==='ready':status.device?.online
+    if(!agent||status.agent===agent)memberFeedback(target,ready?'completed':status.phase==='error'?'failed':'waiting',{ticket})
+   }
    if(!b.isConnected)return
    if(status?.phase==='error'){b.textContent=msg('ui.check_failed');return}
    b.innerHTML=icon('check',16)+msg('ui.checked')
   }finally{setTimeout(()=>{b.disabled=false;b.innerHTML=refreshMark+msg('ui.check_again')},1200)}
   return
  }
+ if(k==='open-approval'){
+  $('#cxDialog')?.close()
+  return await Portal.approval(id)
+ }
  if(k==='remove-cloud'){
   const panel=$('#cloudGuide'),data={bot:panel.dataset.bot,binding:panel.dataset.binding}
-  const dialog=$('#cxDialog');dialog.close()
-  if(!await askConfirm(msg('ui.unlink_cloud',{name:providers[id].name})))return cloudModal(id)
-  await cloudApi('disconnect',id,data)
-  return detect(id)
+  const dialog=panel.closest('dialog')
+  if(!data.bot||!data.binding||panel.dataset.busy==='true')return
+  const name=[providers[id].name,panel.dataset.name,data.bot].filter(Boolean).join(' · ')
+  if(!await askConfirm(msg('join.remove',{name}),msg('join.withdraw'),msg('ui.disconnect_2'))||!dialog.open||!b.isConnected)return
+  panel.inert=true
+  const ticket=beginMember(panel.dataset.member)
+  try{
+   await cloudApi('disconnect',id,data)
+   if(!dialog.open)return
+   memberFeedback(panel.dataset.member,'completed',{ticket})
+   dialog.close()
+   await detect(id)
+  }catch(ex){
+   if(!dialog.open)return
+   memberFeedback(panel.dataset.member,'failed',{ticket})
+   panel.querySelector('#cloudError').textContent=ex.message
+  }finally{panel.inert=false}
+  return
  }
  if(k==='copy-code'||k==='cloud-copy'){
   const field=$(k==='copy-code'?'#cloudGuide code':'#cloudGuide textarea')
@@ -920,11 +1153,14 @@ root.addEventListener('click',async e=>{
  if(['cloud','invite','event-test','install-dot','add-bot'].includes(k)){
   const label=b.innerHTML
   b.disabled=true;b.textContent=msg('ui.checking')
-  try{await cloudModal(id,k==='cloud'?'state':k)}
+  const card=b.closest('[data-platform]')
+  const expected=card?.dataset.bot||b.closest('#cloudGuide')?.dataset.bot||''
+  try{await cloudModal(id,k==='cloud'?'state':k,expected)}
   catch(ex){
    if(!b.isConnected)return
    const context=memberContext()
-   if(context)memberFeedback(context.id,'failed')
+   const ticket=$('#cloudGuide')?.ticket
+   if(context&&ticket)memberFeedback(context.id,'failed',{ticket})
    if($('#cloudError'))$('#cloudError').textContent=ex.message;else error(ex)
   }
   finally{b.disabled=false;b.innerHTML=label}
@@ -936,7 +1172,11 @@ root.addEventListener('click',async e=>{
  if(k==='verify'||k==='members'){
   return perform(b,async()=>{
    await go(k==='verify'?'verify':'check')
-   if(k==='members'&&id&&Object.hasOwn(providers,id))$('[data-platform="'+id+'"]')?.scrollIntoView({block:'nearest'})
+   if(k==='members'&&id==='codex')$('#cxBinding')?.scrollIntoView({block:'nearest'})
+   if(k==='members'&&id&&Object.hasOwn(providers,id.split(':')[0])){
+    const target=await memberTarget(id)
+    target?.scrollIntoView({block:'nearest'})
+   }
   })
  }
  if(k==='switch')return $('#cxBoard').classList.toggle('choose')
@@ -946,8 +1186,10 @@ root.addEventListener('click',async e=>{
   return
  }
  if(['to-hermes','to-workbench','to-codex','to-dot','to-grok'].includes(k)){
+  const target=b.closest('#cloudGuide,[data-platform]')?.dataset.bot
   if(floating)await closeFloat()
   await choiceQueue
+  if(k==='to-grok'&&target)grokAgent=target
   if(chatMode!==k.slice(3)){current='';thread=null;chatSeq++}
   chatMode=k.slice(3)
   view='chat';archive=false
@@ -978,26 +1220,43 @@ root.addEventListener('click',async e=>{
  }
  const d=overviewData?.device
  if(k==='manage'){
-  cxModal(msg('ui.local_codex'),`<p>${esc(d.machine)} · ${d.online?msg('ui.connected'):msg('ui.offline_2')}</p><small>${d.online?msg('ui.unarchived_chats_sync_automatically'):msg('ui.restart_the_connector_on_the_original_computer')}</small><small>${msg('guide.startup_remove')}</small>${waitingDevice(overviewData.request)}<div class="row">${d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')}${deskButton('forget',msg('ui.disconnect_2'),'softBtn bad',d.code)}${refreshControl()}</div>`)
+  cxModal(msg('ui.local_codex'),'<div id="cxManage" data-code="'+esc(d.code)+'"></div>')
+  managePC(d)
+  return
+ }
+ if(k==='default-model'){
+  const box=$('#cxManage'),model=$('#cxDefault').value
+  if(d.code!==id||model&&!d.models?.includes(model))throw Error(msg('join.cxCatalog'))
+  box.inert=true
+  try{
+   const saved=await desktopApi('default-model',{model,code:id})
+   if(!box.isConnected)return
+   if(saved.defaultModel!==model)throw Error(msg('api.connection_changed'))
+   try{await syncDesk(true)}
+   catch{if(box.isConnected)$('#cxModelNote').textContent=msg('join.modelCheck');return}
+   if(box.isConnected)$('#cxModelNote').textContent=msg('join.modelSaved')
+  }finally{box.inert=false}
   return
  }
  if(k==='follow'){
   const busy=cxCurrent(),input=$('#cxPrompt'),prompt=input.value.trim(),key=cxKey()
   if(!busy||!prompt||$('#cxFollow').hidden)return
+  const draft=cxDrafts.get(key),epoch=sessionEpoch
   b.disabled=true;b.dataset.sending='1'
   try{
-   await desktopApi('followup',{id:busy.id,mode:$('#cxFollow').value,prompt})
-   if(input.value.trim()===prompt&&key===cxKey()){cxDrafts.delete(key);input.value=''}
+   await desktopApi('followup',{id:busy.id,code:d.code,mode:$('#cxFollow').value,prompt})
+   if(epoch===sessionEpoch&&overviewData?.device?.code===d.code)settleDraft(key,draft)
    await syncDesk()
   }finally{b.dataset.sending='';showConversation()}
   return
  }
  if(k==='approve'){
   b.disabled=true
-  try{await desktopApi('approve',{code:id})}
+  const ticket=beginMember('codex')
+  try{await desktopApi('approve',{code:id});approvedPC={code:id,ticket,epoch:sessionEpoch}}
   catch(ex){
    if(!b.isConnected)return
-   memberFeedback('codex','failed')
+   if(ticket)memberFeedback('codex','failed',{ticket})
    let problem=b.parentElement.querySelector('[role=alert]')
    if(!problem){problem=document.createElement('small');problem.setAttribute('role','alert');b.before(problem)}
    problem.textContent=ex.message
@@ -1006,37 +1265,90 @@ root.addEventListener('click',async e=>{
   finally{b.disabled=false}
  }
  if(k==='forget'){
-  if(!await askConfirm(msg('ui.disconnect_codex_chats_and_project_files_will'),msg('join.disconnect',{code:id})))return
+  const shown=$('#finish')?(await desktopApi('status')).device:d
+  if(!b.isConnected||id!==shown?.code)throw Error(msg('join.changed'))
+  const dialog=b.closest('dialog')
+  if(!await askConfirm(msg('ui.disconnect_codex_chats_and_project_files_will'),shown.machine+' · '+msg('join.disconnect',{code:id})))return
   const current=await desktopApi('status')
   if(!b.isConnected||current.device?.code!==id||(!$('.roster')&&current.device.online))throw Error(msg('join.changed'))
-  await desktopApi('forget',{code:id});$('#cxDialog')?.close()
+  const busy=current.device.busy||current.tasks.some(t=>ongoing(t)||t.followups?.some(f=>f.state==='pending'))
+  if(busy&&current.device.online)throw Error(msg('api.pending'))
+  if(busy&&!await askConfirm(msg('join.abandon'),shown.machine+' · '+id,msg('ui.disconnect_2')))return
+  if(!b.isConnected||!$('#finish')&&overviewData?.device?.code!==id)return
+  b.disabled=true
+  try{
+   try{await desktopApi('forget',{code:id,...(busy?{abandon:'1'}:{})})}
+   catch(e){
+    // The status list excludes private team work, so only the server can confirm this conflict.
+    if(busy||current.device.online||e.code!=='api.wait_task'||!b.isConnected)throw e
+    if(!await askConfirm(msg('join.abandon'),shown.machine+' · '+id,msg('ui.disconnect_2'))||!b.isConnected)return
+    await desktopApi('forget',{code:id,abandon:'1'})
+   }
+   dialog?.close()
+  }
+  finally{b.disabled=false}
   if($('#finish'))return await check()
+ }
+ if(k==='reconcile'||k==='cancel-followup'){
+  b.disabled=true
+  try{await desktopApi(k,{id,code:d.code});await syncDesk(true)}finally{b.disabled=false}
+  return
  }
  if(k==='stop'){
   const t=cxCurrent()
-  if(!t)return
-  await desktopApi('stop',{id:t.id})
+  if(!t||!['assigning','queued','working'].includes(t.state))return
+  await desktopApi('stop',{id:t.id,code:d.code})
  }
- if(k==='send'){
-  const prompt=$('#cxPrompt').value.trim()
-  if(!prompt||pendingSend||cxCurrent())return
+ if(k==='edit-send'){
+  const key=cxKey(),saved=cxReceipts.get(key)
+  if(saved&&await askConfirm(msg('join.reviewWarning'))&&b.isConnected&&cxReceipts.get(key)===saved){
+   cxReceipts.delete(key);showConversation()
+  }
+  return
+ }
+ if(k==='send'||k==='check-send'){
+  const receipt=cxReceipts.get(cxKey())
+  const prompt=receipt?.data.prompt||$('#cxPrompt').value.trim()
+  if(!prompt||pendingSend||!d||!!receipt!==(k==='check-send')||!receipt&&(cxCurrent()||cxHistoryState||!d.online))return
   const project=selectedRoot
   if(!project){projectPicker();return}
   pendingSend=true;showConversation()
-  const dest=selectedThread,scope=selectedRoot
+  const dest=selectedThread,scope=selectedRoot,selection=historySeq
   try{
    const draftId=cxKey()
-   const task=await desktopApi('send',{prompt,thread:dest,root:project,...sendOptions()})
-   if(cxDrafts.get(draftId)?.trim()===prompt)cxDrafts.delete(draftId)
-   if($('#cxPrompt')&&dest===selectedThread&&scope===selectedRoot){
-    pendingThread=task.id
-    if($('#cxPrompt').value.trim()===prompt)$('#cxPrompt').value=''
+   const draft=receipt?receipt.draft:cxDrafts.get(draftId)
+   const data=receipt?{...receipt.data,checkOnly:'1'}:{prompt,thread:dest,root:project,code:d.code,requestId:memberRequestId(),...sendOptions()}
+   const epoch=sessionEpoch
+   let task
+   try{
+    task=await desktopApi('send',data)
+    if(!task?.id)throw Error(msg('join.cxUnconfirmed'))
    }
-  }finally{pendingSend=false}
+   catch(e){
+    if(epoch!==sessionEpoch||d.code!==overviewData?.device?.code)return
+    if(e.status<500&&e.code!=='api.paperclip_task')throw e
+    if(!receipt)cxReceipts.set(draftId,{data,draft})
+    await syncDesk(true)
+    return
+   }
+   if(epoch!==sessionEpoch||d.code!==overviewData?.device?.code)return
+   cxReceipts.delete(draftId)
+   const settled=settleDraft(draftId,draft)
+   if(settled&&selection===historySeq&&dest===selectedThread&&scope===selectedRoot)pendingThread=task.id
+  }finally{pendingSend=false;showConversation()}
  }
  await syncDesk()
 
- }catch(ex){if($('#cxDialog'))$('#cxDialog').close();error(ex);showConversation()}
+ }catch(ex){
+  const dialog=b.closest('dialog')
+  if(dialog?.open){
+   let alert=dialog.querySelector('[data-desk-error]')
+   if(!alert){alert=document.createElement('p');alert.dataset.deskError='';alert.setAttribute('role','alert');dialog.append(alert)}
+   alert.textContent=ex.message
+  }else if(b.isConnected)error(ex)
+  showConversation()
+ }
+
 })
 
 

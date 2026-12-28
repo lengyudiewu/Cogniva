@@ -11,14 +11,20 @@ function languageFor(preferences){
  }
  return 'zh-CN'
 }
+let preferredLanguage
+try{preferredLanguage=localStorage.getItem('cogniva.language')}catch{}
+function preferLanguage(value){
+ preferredLanguage=value
+ try{localStorage.setItem('cogniva.language',value)}catch{} // Keep the choice for this page.
+}
 // A fragment is local to the browser. Consume only our exact root-page handoff.
 const siteLanguagePrefix='#cogniva-lang='
 if(location.pathname==='/'&&!location.search&&location.hash.startsWith(siteLanguagePrefix)){
  const language=location.hash.slice(siteLanguagePrefix.length)
  history.replaceState(history.state,'','/')
- if(availableLanguages.includes(language))localStorage.setItem('cogniva.language',language)
+ if(availableLanguages.includes(language))preferLanguage(language)
 }
-let locale=languageFor([localStorage.getItem('cogniva.language'),...(navigator.languages||[navigator.language])])
+let locale=languageFor([preferredLanguage,...(navigator.languages||[navigator.language])])
 document.documentElement.lang=locale
 function msg(key,params={}){
  const template=languagePacks[locale].messages[key]??languagePacks.en.messages[key]??languagePacks['zh-CN'].messages[key]??key
@@ -33,20 +39,31 @@ function languagePicker(compact=false){
 }
 document.addEventListener('change',async e=>{
  if(e.target.id!=='language'||!availableLanguages.includes(e.target.value))return
- localStorage.setItem('cogniva.language',e.target.value)
+ preferLanguage(e.target.value)
  locale=e.target.value
  document.documentElement.lang=locale
  for(const refresh of translations)refresh()
  clockZone=null
  const setup=$('#siteSetup'),files=setup?.certFilesSelected,locked=$('#certLocked')?.hidden
- const values=[...root.querySelectorAll('input[id]:not([type=file]),select#zone,select#certMode')].map(f=>[f.id,f.value])
+ const protocol=$('#siteHttps')?.checked
+ const folded=$('#assistantOptions:not([open]) form')
+ const choices=folded&&new FormData(folded)
+ const values=[...root.querySelectorAll('input[id]:not([type=file]):not([type=checkbox]),select#zone,select#certMode')].map(f=>[f.id,f.value])
  const opened=$('#pwdForm')?.closest('details')?.open
  if($('#auth'))login()
  else if($('#initialPassword'))firstPassword()
  else if($('#siteSetup'))siteSetup()
  else if($('#pwdForm'))workspace()
  for(const [id,value] of values){const f=document.getElementById(id);if(f)f.value=value}
+ if(choices){
+  const next=$('#assistantOptions form')
+  if(next){
+   for(const [name,value] of choices)next.elements[name].value=value
+   next.onchange?.()
+  }
+ }
  if(setup&&$('#siteSetup')){
+  $('#siteHttps').checked=protocol
   $('#siteSetup').certFilesSelected=files
   $('#certLocked').hidden=locked
   renderCertFiles($('#siteSetup'))

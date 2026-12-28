@@ -12,7 +12,7 @@ window.Migration=(()=>{
 
  function page(){
   return `<div id="migration" class="calForm">
-   <div class="moveActions">${button('content','content')}${button('export','export')}${button('safe','safe')}${button('summary','records')}</div>
+   <div class="moveActions">${button('content','content')}${button('export','export')}${button('safe','safe')}${button('summary','info')}</div>
    <form data-form="migration" autocomplete="off" hidden></form>
    <div role="status" aria-live="polite"></div><p class="hAlert" role="alert" hidden></p>
   </div>`
@@ -20,11 +20,12 @@ window.Migration=(()=>{
 
  async function records(){
   const data=await call('summary')
-  const rows={members:r=>[r.name,r.provider],models:r=>[r.role,r.id],compiled:r=>[r.job,r.count]}
-  return `<h3>${t('records')}</h3><p>${t('reconnect')}</p>${Object.entries(rows).map(([key,values])=>
+  const label=(prefix,k)=>msg(prefix+k)===prefix+k?k:msg(prefix+k)
+  const rows={members:r=>[r.name,r.provider],models:r=>[roleLabel(r.role),r.id],compiled:r=>[label('lib.',r.job),r.count]}
+  return `<h3>${t('info')}</h3><p>${t('reconnect')}</p>${Object.entries(rows).map(([key,values])=>
    `<details open><summary>${t(key)} (${data[key].length})</summary>
     ${data[key].map(row=>`<p>${esc(values(row).join(' · '))}</p>`).join('')}</details>`).join('')}
-   <p>${t('skills')}</p>${actions(button('cancel','close'))}`
+   ${actions(button('cancel','close'))}`
  }
 
  function summary(report,done=false){
@@ -49,7 +50,7 @@ window.Migration=(()=>{
   const host=$('#migration'),form=host.querySelector('form')
   const notice=host.querySelector('[role=status]'),alert=host.querySelector('[role=alert]')
   const menu=host.firstElementChild
-  let item={},file=null,mode='',proof='',selected=[],busy=false
+  let item={},uploadSource=null,mode='',proof='',selected=[],busy=false
   const safe=()=>item.kind==='safe'
   const cancel=()=>button('cancel',item.id?'discard':'cancel')
   const field=k=>form.elements.namedItem(k)
@@ -75,40 +76,50 @@ window.Migration=(()=>{
    const names=item.scopes||[]
    const choices=names.map(k=>`<label class="calCheck"><input type="checkbox" name="scopes" value="${k}" ${selected.includes(k)?'checked':''}>${scope(k)}</label>`).join('')
    show('preview',`<h3>${t(item.kind)} · ${(item.size/1048576).toLocaleString(locale,{maximumFractionDigits:2})} MB</h3>
-    <p>${t('resume')}</p>
+    ${item.partial?`<p role="alert">${msg('api.migration_partial')}</p>`:`<p>${t('resume')}</p>`}
     ${safe()?phrase('passphrase','phrase'):`<fieldset><legend>${t('select')}</legend><div class="calChecks">${choices}</div></fieldset>`}
     <p>${t('policy')}</p>${actions(cancel()+submit('preview'))}`)
   }
-  function resume(data){
+  function resume(data,initial=false){
+   const changed=data.id&&(item.id?data.id!==item.id:!initial&&data.offset===data.size)
+   if(data.id!==uploadSource?.id||data.kind!==uploadSource?.kind||data.size!==uploadSource?.file.size)uploadSource=null
    item=data
    proof=''
-   if(!item.id){file=null;show('');return}
-   if(item.offset<item.size){
-    show('partial',`<p>${t(file?'partial':'restart')}</p>${actions(cancel()+(file?submit('continue'):''))}`)
+   if(!item.id){uploadSource=null;show('');return}
+   if(changed){
+    selected=[]
+    show('replaced',`<p>${t('replaced')}</p>${actions(submit('openUpload'))}`)
     return
    }
-   file=null
+   if(item.offset<item.size){
+    show('partial',`<p>${t(uploadSource?'partial':'restart')}</p>${actions(cancel()+(uploadSource?submit('continue'):''))}`)
+    return
+   }
+   uploadSource=null
    selected=(item.scopes||[]).filter(k=>k!=='settings')
    preview()
   }
   async function upload(){
+   const {id,kind,file}=uploadSource
    const bar=document.createElement('progress')
    bar.max=file.size;bar.value=item.offset;bar.setAttribute('aria-label',t('upload'))
    notice.replaceChildren(t('upload'),bar)
    while(item.offset<file.size&&host.isConnected){
     const block=file.slice(item.offset,item.offset+chunkSize)
     const response=await send('chunk',block,{'Content-Type':'application/octet-stream','X-Upload-Id':item.id,'X-Offset':String(item.offset)})
-    item=await response.json()
+    const next=await response.json()
+    if(next.id!==id||next.kind!==kind||next.size!==file.size||next.offset!==item.offset+block.size)throw Error(msg('api.migration_offset'))
+    item=next
     bar.value=item.offset
    }
    if(host.isConnected)resume(item)
   }
   async function download(){
    const passphrase=field('passphrase').value,password=field('password').value
-   if(passphrase.trim()!==passphrase||[...passphrase].length<8||[...passphrase].length>256)throw Error(t('phraseRule'))
+   validatePhrase(passphrase)
    if(passphrase!==field('repeat').value)throw Error(msg('ui.passwords_do_not_match'))
    if(passphrase===password)throw Error(t('distinct'))
-   form.reset()
+   field('password').value=''
    const res=await send('export',JSON.stringify({password,passphrase}),{'Content-Type':'application/json'})
    const blob=await res.blob()
    if(!host.isConnected)return
@@ -118,16 +129,36 @@ window.Migration=(()=>{
    link.click();setTimeout(()=>URL.revokeObjectURL(link.href),60000)
    show('');notice.textContent=t('downloaded')
   }
+  function validatePhrase(value){
+   if(value.trim()!==value||[...value].length<8||[...value].length>256)throw Error(t('phraseRule'))
+  }
+  function recheck(){
+   show('recheck',`<p>${t('again')}</p>${actions(submit('recheck'))}`)
+  }
+  async function reloadSettings(){
+   try{await latest();notice.querySelector('[data-move=reloadSettings]')?.remove()}
+   catch{
+    if(!notice.querySelector('[data-move=reloadSettings]'))notice.insertAdjacentHTML('beforeend',button('reloadSettings','refreshSettings'))
+    throw Error(t('settingsSaved'))
+   }
+  }
   async function process(){
    if(mode==='export')return download()
    if(mode==='content'||mode==='safe'){
-    file=field('upload').files[0]
-    item=await call('begin',{kind:mode,size:String(file.size)})
+    const file=field('upload').files[0]
+    uploadSource=null
+    const created=await call('begin',{kind:mode,size:String(file.size)})
+    // Only a successful begin can associate this File with a server upload.
+    if(!created.id||created.kind!==mode||created.size!==file.size||created.offset!==0)throw Error(msg('api.migration_stale'))
+    item=created
+    uploadSource={id:item.id,kind:item.kind,file}
     if(!host.isConnected)return
     return upload()
    }
+   if(mode==='recheck'||mode==='replaced')return resume(await call('status'))
    if(mode==='partial')return upload()
    if(mode==='preview'){
+    if(safe())validatePhrase(field('passphrase').value)
     selected=Array.from(form.querySelectorAll('[name=scopes]:checked'),el=>el.value)
     if(!safe()&&!selected.length)throw Error(msg('api.migration_scope'))
    }
@@ -146,61 +177,61 @@ window.Migration=(()=>{
    }
    const password=field('password').value
    field('password').value=''
-   try{
-    const report=await call('apply',{...args,proof,password})
-    if(!host.isConnected)return
-    item={}
-    show('');notice.innerHTML=summary(report,true)+(selected.includes('memory')&&!report.warnings.includes('api.migration_private_skills')?`<p>${t('skills')}</p>`:'')
-    if(selected.includes('settings'))await latest()
-   }catch(e){
-    if(item.id&&host.isConnected){
-     const status=await call('status').catch(()=>null)
-     if(!status||status.id!==item.id){
-      resume(status||{})
-      throw Error(t('uncertain'))
-     }
-     preview()
-    }
-    throw e
-   }
+   const report=await call('apply',{...args,proof,password})
+   if(!host.isConnected)return
+   item={}
+   show('');notice.innerHTML=summary(report,true)
+   if(selected.includes('settings'))await reloadSettings()
   }
-  async function task(fn){
+  async function task(fn,op){
    if(busy)return
-   busy=true;host.inert=true
-   alert.hidden=true;notice.textContent=t('working')
+   busy=true;form.inert=menu.inert=true
+   alert.hidden=true
+   if(op!=='reloadSettings')notice.textContent=t('working')
    try{await fn()}
    catch(e){
     if(!host.isConnected)return
-    if(file||mode==='partial'){
+    const stale=e.code==='api.migration_stale',applying=mode==='apply'&&op!=='cancel'
+    if(mode==='recheck'||mode==='replaced')recheck()
+    else if(stale||item.id&&op==='cancel'||['content','safe','partial','apply'].includes(mode)){
      const data=await call('status').catch(()=>null)
-     if(data){
-      if(data.id!==item.id)file=null
-      resume(data)
-     }
+     if(!host.isConnected)return
+     const original=item.id
+     if(!data)recheck()
+     else if(data.id||original)resume(data)
+     else notice.textContent=''
+     if(applying&&(!data||data.id!==original)&&!stale)e=Error(t('uncertain'))
+     else if(stale&&data&&!data.id)e=Error(t('expired'))
+     else if(mode==='replaced'||data?.partial&&e.code==='api.migration_partial')return
     }
-    alert.textContent=safe()&&e.message===msg('api.backup_corrupt')?t('safeError'):
+    alert.textContent=(safe()||mode==='safe')&&e.message===msg('api.backup_corrupt')?t('safeError'):
      e instanceof TypeError?msg('api.operation_failed'):e.message
     alert.hidden=false
    }finally{
     if(notice.textContent===t('working'))notice.textContent=''
-    host.inert=false;busy=false
-    if(mode==='apply')field('password').focus()
+    form.inert=menu.inert=false;busy=false
+    if(host.isConnected&&mode&&!form.contains(document.activeElement)){
+     const target=form.querySelector('input:not([hidden]), button[type=submit], button')
+     target?.focus({preventScroll:true})
+    }
    }
   }
   host.onclick=e=>{
    const op=e.target.closest('[data-move]')?.dataset.move
    if(!op)return
    task(async()=>{
+    if(op==='reloadSettings')return reloadSettings()
     if(op==='cancel'){
      if(item.id)await call('cancel',{id:item.id})
      resume({})
     }else if(op==='back')preview()
     else if(op==='summary')show('summary',await records())
     else choose(op)
-   })
+   },op)
   }
-  form.onsubmit=e=>{e.preventDefault();task(process)}
-  task(async()=>resume(await call('status')))
+  form.onsubmit=e=>{e.preventDefault();e.stopPropagation();task(process)}
+  mode='recheck'
+  task(async()=>resume(await call('status'),true))
  }
  return {page,mount}
 })()

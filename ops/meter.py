@@ -1,5 +1,6 @@
 """Read native usage receipts. No prompts, private endpoints or provider keys in this projection."""
 import calendar, datetime as dt, hashlib, json, math, sqlite3, threading, time
+from http.client import HTTPException
 from urllib.parse import urlencode
 from concurrent.futures import ThreadPoolExecutor
 from zoneinfo import ZoneInfo
@@ -11,7 +12,7 @@ SOURCES={"personal":"hermes","workbench":"workbench","team":"hermes"}
 LOCK=threading.Lock()
 CACHE={}
 # The embedded board runs with a small DB pool. Limit concurrent reporting
-# across tabs, and fetch just two days at a time to stop on a failed request.
+# across tabs. Stop after a full pair of failures, retaining good days.
 BOARD=ThreadPoolExecutor(max_workers=2,thread_name_prefix="paperclip-read")
 
 def natural(x):
@@ -29,18 +30,15 @@ def date_of(ts,zone):
 def mirror(home,zone):
     # Hermes persists monotone session counters. Take their deltas between samples,
     # including calls from channel conversations, cron, tools and title generation.
-    stamps=[]
-    for who in SOURCES:
-        file=(home if who=="personal" else home/"profiles"/who)/"state.db"
-        if file.exists():
-            stamps.append((who,file))
-    if not stamps:return
     saved=read("usage.json",{}) or {}
     # A changed bucket definition is rebuilt once from native cumulative counters.
     if saved.get("schema")!=2:saved={"schema":2}
-    updated=False
-    for who,file in stamps:
+    for who in SOURCES:
+        file=(home if who=="personal" else home/"profiles"/who)/"state.db"
         part=saved.setdefault(who,dict(since=0,seen={},totals={}))
+        if not file.is_file():
+            part["state"]="missing"
+            continue
         try:
             db=sqlite3.connect(file.as_uri()+"?mode=ro",uri=True,timeout=.8)
             try:
@@ -49,7 +47,11 @@ def mirror(home,zone):
                     actual_cost_usd,estimated_cost_usd,last_seen,api_call_count,billing_base_url,billing_mode
                     FROM session_model_usage WHERE last_seen>=?""",(max(part["since"]-120,time.time()-95*86400),)).fetchall()
             finally:db.close()
-        except sqlite3.Error:continue
+        except sqlite3.Error:
+            part["state"]="error"
+            continue
+        part.update(state="ok",lastSuccess=int(time.time()))
+        updated=False
         for session,model,provider,task,inp,out,reads,writes,actual,estimate,ts,calls,origin,mode in rows:
             if not ts:continue
             stamp=key([session,model,provider,origin,mode,task])[:32]
@@ -79,9 +81,9 @@ def mirror(home,zone):
             part["samples"]={k:v for k,v in part.get("samples",{}).items() if json.loads(k)[0]>=cutoff}
             oldest=date_of(cutoff,zone)
             part["totals"]={k:v for k,v in part["totals"].items() if json.loads(k)[0]>=oldest}
-    if updated or saved.get("zone")!=zone:
-        saved["zone"]=zone
-        write("usage.json",saved)
+    # A successful zero or an unreadable profile also changes the report.
+    saved["zone"]=zone
+    write("usage.json",saved)
 
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS measured_calls(
@@ -128,8 +130,12 @@ def record(db,role,model,usage,receipt=None,*,endpoint=""):
                 str(model or "")[:140],inp,out,cache,usd,basis))
     except sqlite3.Error:pass
 
+def columns(db,table):
+    return {row[1] for row in db.execute("PRAGMA table_info("+table+")")}
+
 def preference(db,name,fallback):
-    schema(db)
+    # Workbench queries can run before the first call or preference write.
+    if not columns(db,"portal"):return fallback
     row=db.execute("SELECT data FROM portal WHERE key=?",(name,)).fetchone()
     return json.loads(row[0]) if row else fallback
 
@@ -200,7 +206,7 @@ def paperclip(role,profile,day,zone):
         model=str(row.get("model") or "").strip()[:140]
         # Native aggregates include zero-filled counters even without a receipt.
         # Preserve priced zeroes alongside unpriced events in the same bucket.
-        values.append(dict(day=day,agent=actor,model="" if model.lower()=="unknown" else model,
+        values.append(dict(day=day,agent=actor,agentId=row.get("agentId"),model="" if model.lower()=="unknown" else model,
             input=inp,cached=cached,output=out,usageUnknown=bool(unknown and not (inp or out)),
             usd=cash(float(row.get("costCentsExact") or row.get("costCents") or 0))/100,
             calls=calls,source="Paperclip",billed=row.get("billingType")=="metered_api",
@@ -217,7 +223,11 @@ def allocate(rows,calendar_days,rates):
     # Rate application must never mutate Paperclip's cached native receipts.
     rows=[dict(row) for row in rows]
     for row in rows:
-        row["metered"]=row.pop("usd")*rates["exchange"]
+        # Included estimates describe the value of traffic, never an extra
+        # charge. A local plan is not evidence that other API calls are free.
+        amount=row.pop("usd")*rates["exchange"]
+        row["metered"]=0 if row.get("included") else amount
+        if row.get("included"):row["estimated"]=False
         row["share"]=0
     for day in calendar_days:
         d=dt.date.fromisoformat(day)
@@ -227,11 +237,6 @@ def allocate(rows,calendar_days,rates):
             total=round(plan["fee"]*100)
             amount=round(total*d.day/length)-round(total*(d.day-1)/length)
             relevant=[r for r in rows if r["day"]==day and r["agent"] in plan["members"]]
-            # Included traffic is covered by the plan, even when a provider
-            # supplied a nominal per-token estimate.
-            for r in relevant:
-                if r.get("included") or (r.get("source")!="Paperclip" and not r.get("billed")):
-                    r.update(metered=0,estimated=False,unpriced=False)
             tokens=sum(r["input"]+r["output"] for r in relevant)
             if not tokens:
                 rows.append(dict(day=day,agent="plan",model=plan["label"],input=0,output=0,cached=0,calls=0,
@@ -247,10 +252,18 @@ def allocate(rows,calendar_days,rates):
 
 def report(db,zone,count,ids,profile):
     dates=days(zone,count)
-    schema(db)
     rows=[]
     gaps=[]
-    saved=read("usage.json",{}) or {}
+    try:saved=read("usage.json",{}) or {}
+    except (OSError,ValueError):
+        saved={}
+        gaps.append("Hermes")
+    enabled=False
+    if columns(db,"studio"):
+        import studio
+        cfg=studio.config(db)
+        enabled=bool(cfg.get("active") and cfg.get("model"))
+    sources={}
     lo,hi=bounds(dates[0],zone)[0],bounds(dates[-1],zone)[1]
     legacy=False
     # UTC-12 to UTC+14 can move a receipt by two calendar dates.
@@ -259,6 +272,13 @@ def report(db,zone,count,ids,profile):
     last=(dt.date.fromisoformat(dates[-1])+margin).isoformat()
     for name,role in SOURCES.items():
         part=saved.get(name,{})
+        success=part.get("lastSuccess")
+        state=part.get("state","pending") if enabled else "disabled"
+        # Allow missed 15-second ticks during startup. A stopped collector
+        # cannot mark its own ledger unavailable.
+        if state=="ok" and (not success or not 0<=time.time()-success<=90):state="stale"
+        sources[name]=dict(state=state,lastSuccess=success)
+        if enabled and state!="ok" and "Hermes" not in gaps:gaps.append("Hermes")
         daily=part.get("totals",{}).copy()
         # Older snapshots can already mix zones. Their original dates are
         # the only evidence left, including days outside this window.
@@ -275,9 +295,11 @@ def report(db,zone,count,ids,profile):
                 if inp or out or calls or usd:
                     rows.append(dict(day=day,model=model,agent=role,input=inp,output=out,cached=cached,
                                      usd=usd,calls=calls,source="Hermes",billed=basis=="reported" or basis is True,
-                                     estimated=basis=="estimated",unpriced=basis=="unknown"))
-    calls=db.execute("""SELECT at,role,model,prompt,output,cached,dollars,basis FROM measured_calls
-                        WHERE at>=? AND at<?""",(lo,hi))
+                                     included=basis=="included",estimated=basis=="estimated",unpriced=basis=="unknown"))
+    fields=columns(db,"measured_calls")
+    basis_col="basis" if "basis" in fields else "NULL"
+    calls=db.execute(f"""SELECT at,role,model,prompt,output,cached,dollars,{basis_col} FROM measured_calls
+                        WHERE at>=? AND at<?""",(lo,hi)) if fields else []
     groups={}
     for ts,role,model,inp,out,cache,usd,basis in calls:
         if not basis:basis="reported" if usd else "unknown"
@@ -287,16 +309,22 @@ def report(db,zone,count,ids,profile):
                 estimated=basis=="estimated",unpriced=basis=="unknown"))
         for k,v in zip(("input","output","cached","usd","calls"),(inp,out,cache,usd,1)):entry[k]+=v
     rows+=list(groups.values())
+    missing_days=set(dates)
     if profile:
-        try:
-            def fetch_day(day):return paperclip(ids,profile,day,zone)
-            latest=dates[::-1]
-            for i in range(0,len(latest),2):
-                for batch in BOARD.map(fetch_day,latest[i:i+2]):rows+=batch
-        except (OSError,ValueError,TypeError):gaps.append("Paperclip")
-    else:gaps.append("Paperclip")
+        latest=dates[::-1]
+        for i in range(0,len(latest),2):
+            batch={day:BOARD.submit(paperclip,ids,profile,day,zone) for day in latest[i:i+2]}
+            for day,request in batch.items():
+                try:rows.extend(request.result())
+                except (OSError,HTTPException,ValueError,TypeError,KeyError,AttributeError):continue
+                missing_days.remove(day)
+            if all(day in missing_days for day in batch):break
+    if missing_days:gaps.append("Paperclip")
     rates=prices(db)
-    return dict(days=dates,rows=allocate(rows,dates,rates),rates=rates,missing=gaps,legacyDays=legacy)
+    allocated=allocate(rows,dates,rates)
+    for row in allocated:row.setdefault("agentId",None)
+    return dict(days=dates,rows=allocated,rates=rates,missing=gaps,legacyDays=legacy,
+                sources=sources,paperclipMissingDays=sorted(missing_days))
 
 if __name__=="__main__":
     # The one-shot exporter runs in the Hermes image. Use only bundled

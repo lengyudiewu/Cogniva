@@ -1,5 +1,6 @@
 """Isolated incremental package checks, with a local reload recorder."""
-import io
+import io,json,os
+from unittest.mock import patch
 import sys
 import tempfile
 import unittest
@@ -22,6 +23,34 @@ class Increment(unittest.TestCase):
             (base/"app.py").write_text("pass")
             (base/"ops/wheels/qrcode-test.whl").write_bytes(b"fixture")
         self.enterContext(redirect_stdout(io.StringIO()))
+
+    def test_unverified_port_prevents_reload(self):
+        (self.old/".access-ports").touch()
+        with self.assertRaisesRegex(ValueError,"端口"):increment.docker(self.old)
+
+    def test_saved_https_port_without_port_fields(self):
+        (self.old/".local").mkdir()
+        (self.old/".local/instance.json").write_text(json.dumps(
+            dict(project="preview",port="18231",origin="https://desk.example:8443")))
+        with patch.dict(os.environ,DOCKER_HOST="",DOCKER_CONTEXT=""), \
+             patch.object(increment.subprocess,"check_output",side_effect=["unix:///fixture",str(self.old)]):
+            increment.docker(self.old)
+            self.assertEqual(os.environ["COGNIVA_HTTPS_PORT"],"8443")
+
+    def test_install_view_and_locker_consumers(self):
+        for name,expected in [("ops/install_view.py",set()),("ops/locker.py",{"web","assistant","archive-import"}),
+                              ("ops/meter.py",{"web","assistant"})]:
+            with self.subTest(name=name):
+                (self.old/name).write_text("v=1")
+                (self.new/name).write_text("v=2")
+                out=self.out.with_name(Path(name).stem+".pyz")
+                increment.build(self.old,self.new,out)
+                calls=[]
+                for mode,version in (("apply",2),("rollback",1)):
+                    increment.apply(self.old,out,mode,connect=lambda root:calls.append)
+                    self.assertEqual(calls[-1],expected)
+                    self.assertEqual((self.old/name).read_text(),"v="+str(version))
+                (self.new/name).write_text("v=1")
 
     def test_migration_delta_and_rollback(self):
         changes=["ops/migration"+suffix+".py" for suffix in ("","_local","_safe","_ov")]

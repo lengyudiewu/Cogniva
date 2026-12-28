@@ -9,7 +9,13 @@ import studio
 from viking import AGENTS, PROFILES, path_ok
 
 EXCLUDE=re.compile(
-    r"仅(?:限|供|在|用于)?(?:这次|本次|此次|一次)|只(?:在|供|限|用于)?(?:这次|本次|此次|用一次)|"
+    r"(?:仅|只)(?:能|可|限)?(?:供|在|用于|用|作|做)?(?:这一次|这次|本次|一次|这轮|本轮|此次|当前(?:对话|会话|任务)|临时使用)|"
+    r"(?:用完|用过|看完|结束后)(?:请|就|即|后|马上|立刻)*(?:忘|删除|丢弃)|"
+    r"(?:不要|禁止|不能|不许|别|请勿|勿|不得|无需|不应)[^。！？\n]{0,18}?"
+    r"(?:记住|学习|保存|留存|记下|记录|记忆|归档|提炼|入库|写入知识库|加入知识库)|"
+    r"\b(?:do not|don['’]?t|never)\s+(?:add|put|write|commit|send|keep|include)\b"
+    r"[^.!?\n]{0,50}\b(?:memory|memories|notes|knowledge base)\b|"
+    r"\b(?:off the record|forget (?:this|it)|for this (?:turn|session|task) only)\b|"
     r"(?:不要|别|不许|禁止|不)(?:再)?(?:记住|记忆|学习|保存|留存|记录|归档)|"
     r"(?:this (?:time|once|session|task)|one[- ]time use) only|only (?:use )?(?:this time|once)|just this once|"
     r"(?:do not|don['’]?t|never) (?:remember|learn|store|save|retain|record)|"
@@ -28,6 +34,11 @@ def toggle(db,d):
     if on:
         options=knowledge.settings(db)
         studio.ensure(options["ready"] and options["model"],"api.knowledge_model")
+    # Do not restore a stale model or epoch after waiting on a remote grant.
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
+    current=studio.config(db)
+    if on:studio.ensure(ticket(cfg)==ticket(current),"api.connection_changed")
+    cfg=current
     # Retire the legacy profile writer when switching to filtered events.
     restart=cfg.get("active") and cfg.get("recall")
     previous=cfg.get("autoLearning")
@@ -51,7 +62,10 @@ def snapshot(db):
     return studio.config(db)
 
 def ticket(cfg):
-    return cfg.get("autoLearning"),cfg.get("knowledge")
+    route=cfg.get("knowledge")
+    if route and "cabinet" in route:
+        route={k:route.get(k) for k in ("cabinet","url","id")}
+    return cfg.get("autoLearning"),route
 
 def schema(db):
     db.execute("""CREATE TABLE IF NOT EXISTS learning_receipts(
@@ -81,10 +95,14 @@ def submit(db,stamp,role,kind,source,question,answer):
         result=dict(session=sid,status="unconfirmed")
     record(db,role,kind,source,result)
 
-def recall(cfg,role,question):
+def recall(cfg,role,question,db=None):
     if not cfg.get("autoLearning") or not cfg.get("knowledge") or role not in PROFILES or excluded(question):return ""
     import knowledge
+    stamp=ticket(cfg)
+    def current():
+        return db is None or ticket(studio.config(db))==stamp
     try:
+        if not current():return ""
         root=knowledge.shelves(role)["memory"]+"/experiences"
         c=knowledge.Client(role)
         hits=c("search/find",dict(query=question[:600],target_uri=[root],level=2,limit=3),timeout=2)
@@ -92,9 +110,10 @@ def recall(cfg,role,question):
         for hit in hits.get("memories",[])[:3]:
             uri=hit.get("uri")
             if hit.get("access")=="denied" or not path_ok(uri,[root]) or not uri.endswith(".md"):continue
+            if not current():return ""
             text=c("content/read",uri=uri,timeout=2)
             if not excluded(text):hints.append(text[:800])
-        return "\n".join(hints)
+        return "\n".join(hints) if current() else ""
     except Exception:
         return ""
 
@@ -112,7 +131,7 @@ def experience(db,d):
     role,uri=d.get("role"),d.get("uri")
     schema(db)
     studio.ensure(role in ("owner",*AGENTS,*PROFILES) and
-                  db.execute("SELECT 1 FROM learning_receipts WHERE role=?",(role,)).fetchone() and
+                  (role=="owner" or db.execute("SELECT 1 FROM learning_receipts WHERE role=?",(role,)).fetchone()) and
                   path_ok(uri,["viking://user/"+role+"/memories/experiences"]) and uri.endswith(".md"),
                   "api.object_denied")
     text=knowledge.Client(role).read(uri)
@@ -143,6 +162,7 @@ def recent(db):
     import knowledge
     schema(db)
     rows=[]
+    partial=False
     for sid,role,kind,source,task,state,at in db.execute(
             "SELECT * FROM learning_receipts ORDER BY at DESC LIMIT 6").fetchall():
         changes=None
@@ -152,10 +172,12 @@ def recent(db):
                 receipt=client("tasks/"+task,timeout=2)
                 status=receipt["status"]
                 state=status if status in ("completed","failed","running","pending","queued","accepted") else "unconfirmed"
-            except Exception:state="unconfirmed"
+            except Exception:
+                state="unconfirmed"
+                partial=True
             if state=="completed":
                 try:changes=changed_experiences(client,role,sid,receipt.get("result") or {})
-                except (OSError,KeyError,TypeError,ValueError,RuntimeError,AttributeError):pass
+                except (OSError,KeyError,TypeError,ValueError,RuntimeError,AttributeError):partial=True
         rows.append(dict(session=sid,role=role,kind=kind,source=source,state=state,
                          time=at//1000000,changes=changes))
     # Only display actual native experience titles. A completed commit may have no output.
@@ -169,5 +191,5 @@ def recent(db):
                 if item.get("access")=="denied" or not path_ok(uri,[root]) or not uri.endswith(".md"):continue
                 name=knowledge.title(uri)
                 if not excluded(name):memories.append(dict(role=role,title=name,uri=uri))
-        except Exception:continue
-    return dict(items=rows,memories=memories)
+        except Exception:partial=True
+    return dict(items=rows,memories=memories,partial=partial)

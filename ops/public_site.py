@@ -120,6 +120,9 @@ def initial_http():
     return origin()
 
 def exchange(name,action,**options):
+    committed=False
+    same_site_proof=False
+    digest=None
     try:
         with socket.socket(socket.AF_UNIX) as sock:
             sock.settimeout(2 if action=="info" else 90)
@@ -127,10 +130,14 @@ def exchange(name,action,**options):
             with sock.makefile("rwb") as stream:
                 stream.write(json.dumps(dict(options,domain=name,action=action)).encode()+b"\n")
                 stream.flush()
-                reply=json.loads(stream.readline(2000000))
+                def receive():
+                    reply=json.loads(stream.readline(2000000))
+                    if not isinstance(reply,dict):raise Problem("api.domain_tls")
+                    return reply
+                reply=receive()
                 if reply.get("verify"):
-                    # Caddy obtains the IP certificate asynchronously after a reload.
-                    waiting=action=="auto" and not valid(name)
+                    # Both explicit DNS sites and IP addresses acquire certificates asynchronously.
+                    waiting=action=="auto"
                     deadline=time.monotonic()+45
                     while True:
                         try:
@@ -139,17 +146,37 @@ def exchange(name,action,**options):
                         except ssl.SSLError:
                             if not waiting or time.monotonic()>=deadline:raise
                             time.sleep(1)
+                    # A lost publish request can still leave a same-host
+                    # certificate active when the worker recovers its journal.
+                    same_site_proof=action in ("auto","import") and secure() and (active() or BASE)==name
                     stream.write(digest.encode()+b"\n")
                     stream.flush()
-                    reply=json.loads(stream.readline(2000000))
+                    reply=receive()
                 if reply.get("publish"):
+                    if not digest or action not in ("auto","import"):raise Problem("api.domain_tls")
                     publish(name)
+                    committed=True
                     stream.write(b"committed\n")
                     stream.flush()
-                    reply=json.loads(stream.readline(2000000))
-                if "error" in reply:raise Problem(reply["error"])
+                    reply=receive()
+                if "error" in reply:
+                    same_site_proof=False
+                    raise Problem(reply["error"])
+                if committed and not {"manual","expires"}<=reply.keys():raise Problem("api.domain_tls")
                 return reply
-    except (OSError,ValueError):raise Problem("api.domain_tls") from None
+    except (OSError,ValueError,Problem) as exc:
+        if not committed and not same_site_proof:
+            if isinstance(exc,Problem):raise
+            raise Problem("api.domain_tls") from None
+    # The worker recovers its journal before answering info. Never replay
+    # an import or request another certificate after publishing the site.
+    try:
+        if secure() and (active() or BASE)==name and verify(name)==digest:
+            info=exchange(name,"info",digest=digest)
+            if info.get("manual") is (action=="import") and "expires" in info:return info
+    except (Problem,OSError,ValueError):
+        pass
+    return {"verificationPending":True}
 
 def download(form):
     if not LOCK.acquire(blocking=False):raise Problem("api.domain_busy")
@@ -201,7 +228,8 @@ def apply(raw,form=None):
             else:raise Problem("api.cert_format")
         if form is None:publish(name)
         response=status()
-        if result:response["certificate"]=result
+        if result and result.get("verificationPending"):response["verificationPending"]=True
+        elif result:response["certificate"]=result
         return response
     except OSError:raise Problem("api.domain_tls") from None
     finally:

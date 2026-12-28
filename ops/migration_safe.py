@@ -1,5 +1,6 @@
 """Password-protected transfer of current, owner-visible cabinet records only."""
 from base64 import urlsafe_b64decode, urlsafe_b64encode
+from contextlib import nullcontext
 from hashlib import sha256
 import json
 import os
@@ -53,7 +54,20 @@ def _report(added=0):
     return dict(added=added, skipped=0, conflicts=0, items=[], warnings=[])
 
 
+def _reconcile(db):
+    if (db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='cabinet_pending'").fetchone()
+            and db.execute("SELECT 1 FROM cabinet_pending LIMIT 1").fetchone()):
+        cabinet.reconcile(db, cabinet.Store())
+        ensure(not db.execute("SELECT 1 FROM cabinet_pending LIMIT 1").fetchone(), "api.backup_changed")
+
+
 def export(db, path, password):
+    with getattr(cabinet, "MUTATIONS", nullcontext()):
+        _reconcile(db)
+        return _export(db, path, password)
+
+
+def _export(db, path, password):
     salt = secrets.token_bytes(16)
     cipher = _cipher(password, salt)
     items = []
@@ -70,7 +84,7 @@ def export(db, path, password):
     data = json.dumps(dict(format=FORMAT, items=items), ensure_ascii=False, separators=(",", ":")).encode()
     # A fresh 16-byte KDF salt followed by a binary Fernet token (including its MAC).
     sealed = salt + urlsafe_b64decode(cipher.encrypt(data))
-    ensure(len(sealed) <= LIMIT, "api.invalid")
+    ensure(len(sealed) <= LIMIT, "api.migration_safe_size")
     with open(path, "xb", opener=lambda p, flags: os.open(p, flags, 0o600)) as out:
         out.write(sealed)
     return _report(len(items))
@@ -86,7 +100,8 @@ class _Draft:
 def _load(path, password):
     with path.open("rb") as src:
         sealed = src.read(LIMIT + 1)
-    ensure(16 < len(sealed) <= LIMIT, CORRUPT)
+    ensure(len(sealed) <= LIMIT, "api.migration_safe_size")
+    ensure(16 < len(sealed), CORRUPT)
     try:
         cipher = _cipher(password, sealed[:16])
         data = json.loads(cipher.decrypt(urlsafe_b64encode(sealed[16:])))
@@ -99,7 +114,7 @@ def _load(path, password):
             form = dict(item, values=json.dumps(item["values"]))
             drafts.append(cabinet.save(_Draft(), None, form, None))
         return sha256(sealed).hexdigest(), drafts
-    except (InvalidToken, ValueError, TypeError, KeyError, RecursionError):
+    except (Issue, InvalidToken, ValueError, TypeError, KeyError, RecursionError):
         raise Issue(CORRUPT) from None
 
 
@@ -130,8 +145,15 @@ def _create(db, store, key, draft):
     return True
 
 
-def run(db, path, password, *, apply=False):
+def run(db, path, password, *, apply=False, writing=lambda: None):
     package, drafts = _load(path, password)
+    with getattr(cabinet, "MUTATIONS", nullcontext()):
+        if apply:
+            _reconcile(db)
+        return _merge(db, package, drafts, apply, writing)
+
+
+def _merge(db, package, drafts, apply, writing):
     report = _report()
     if not drafts:
         return report
@@ -159,6 +181,7 @@ def run(db, path, password, *, apply=False):
             store = store or cabinet.Store()
             target = target or _target(db)
             key = uuid5(target, f"{package}:{position}").hex
+            writing()
             conflict = not _create(db, store, key, draft)
         if conflict:
             report["conflicts"] += 1

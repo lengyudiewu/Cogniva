@@ -12,7 +12,7 @@ window.Planner=(()=>{
  const scopes=['knowledge','memory','history','compiled','settings']
  const week=[1,2,3,4,5,6,7]
  const day=v=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',weekday:'short'}).format(new Date(Date.UTC(2026,0,4+Number(v))))
- const date=(v,long=false)=>v&&Number.isFinite(new Date(v).getTime())?new Intl.DateTimeFormat(locale,{timeZone:state.zone,year:long?'numeric':undefined,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v)):'—'
+ const date=(v,long=false)=>v&&Number.isFinite(new Date(v).getTime())?new Intl.DateTimeFormat(locale,{timeZone:S?.zone||state.zone,year:long?'numeric':undefined,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v)):'—'
  const occurred=r=>Number.isFinite(Date.parse(r.instant))?r.instant:r.created*1000
  const note=id=>id==='api.backup_vectors'?t('index'):id==='api.backup_omitted'?t('omitted'):t('review')
  const human=v=>v==null?'—':v<1024?v+' B':(v<1048576?(v/1024).toFixed(1)+' KB':(v/1048576).toFixed(1)+' MB')
@@ -22,7 +22,11 @@ window.Planner=(()=>{
  const running=r=>r.busy||r.requested||['assigned','working','queued'].includes(r.latest?.state)
  const stateOf=r=>running(r)?'busy':r.terminal?'terminal':r.state==='paused'?'paused':'scheduled'
  const category=r=>r.target.edition?'edition':r.target.kind
- const author=r=>S.people.find(p=>p.id===r.target.agent)?.name||t('off')
+ const person=id=>S.people.find(p=>p.id===id)?.name||t(S.membersFailed?'unknown':'off')
+ const author=r=>person(r.target.agent)
+ const channel=()=>typeof platforms!=='undefined'&&platforms[S.channel]||S.channel
+ const destination=r=>r.detached?t('changedChannel'):r.notify&&r.notify===S.notify?t('sendChannel',{channel:channel()}):t('quiet')
+ const recordKind=r=>r.kind==='backup'?'backup':r.edition||r.document?'edition':r.edition===null?'unknown':'agent'
  const jobName=r=>r.target.kind==='compile'?msg('lib.'+r.target.source):r.name
  function kindName(r){
   if(r.target.kind==='compile')return 'OpenViking · '+t('compile')
@@ -37,7 +41,7 @@ window.Planner=(()=>{
  function timing(job){
   const a=job?.schedule||{}
   if(a.kind==='once'){
-   const d=one(a.run_at,job.zone||state.zone)
+   const d=one(a.run_at,job.zone||S?.zone||state.zone)
    return {repeat:'once',time:d.hour+':'+d.minute,date:d.year+'-'+d.month+'-'+d.day}
   }
   const [,m,h,dom,dow]=/^(\d+) (\d+) (\*|\d+) \* (\*|[0-7](?:,[0-7])*)$/.exec(a.expr||'')||[]
@@ -55,7 +59,7 @@ window.Planner=(()=>{
   if(a.custom)return job.schedule?.minutes?t('interval',{n:job.schedule.minutes}):job.display||t('custom')
   if(a.repeat==='once')return date(job.schedule.run_at)
   const period=a.repeat==='weekly'?a.week.map(day).join(locale==='en'?', ':'、'):a.repeat==='monthly'?t('monthlyOn',{n:a.month}):t('daily')
-  return period+' '+a.time+(job.zone&&job.zone!==state.zone?' · '+job.zone:'')
+  return period+' '+a.time+(job.zone&&job.zone!==(S?.zone||state.zone)?' · '+job.zone:'')
  }
  function close(){
   clearTimeout(receiptTimer)
@@ -94,18 +98,18 @@ window.Planner=(()=>{
  function row(job){
   const id=job.id,k=stateOf(job),last=job.latest?.state||({ok:'done',error:'failed',failed:'failed'})[job.status]
   const native=job.target.kind==='compile'
-  const attr=k==='busy'||(!native&&!S.ready)?'disabled':''
-  const controls=job.terminal?'':sym(k==='paused'?'resume':'pause',t(k==='paused'?'resume':'pause'),k==='paused'?'play':'pause',id,attr)+(native?'':sym('edit',t('edit'),'compose',id,attr))
+  const attr=k==='busy'||job.unconfirmed||(!native&&!S.ready)?'disabled':''
+  const controls=job.terminal?'':(job.needsReview?'':sym(k==='paused'?'resume':'pause',t(k==='paused'?'resume':'pause'),k==='paused'?'play':'pause',id,attr))+(native?'':sym('edit',t('edit'),'compose',id,attr))
   return `<div class="calGrid calRow" role="listitem">
    <button type="button" class="calName" data-plan="about" data-v="${s(id)}">${sign(category(job))}<span><b>${s(jobName(job))}</b><small>${s(kindName(job))}</small></span></button>
    <div class="calWhen"><span>${s(frequency(job))}</span><small>${s(k==='paused'||job.terminal?'':t('next')+' · '+date(job.next))}</small></div>
-   <div>${status(k)}<small>${last?(job.terminal?date(job.last):t('previous')+' · '+text(last)):job.last?date(job.last):t('never')}</small></div>
+   <div>${status(job.needsReview?'unconfirmed':k)}${job.unconfirmed||job.pendingEdit?status('unconfirmed'):''}${job.target.detached?`<small>${s(t('changedChannel'))}</small>`:''}${native&&job.busy?`<small>${s(t(job.state))}</small>`:''}<small>${last?(job.terminal?date(job.last):t('previous')+' · '+text(last)):job.last?date(job.last):t('never')}</small></div>
    <div class="calControls">${controls}${cmd('about',t('details'),'',id,'',`aria-label="${s(t('about')+' · '+jobName(job))}"`)}</div></div>`
  }
  function rec(r){
   const title=recordName(r),isBackup=r.kind==='backup'
   return `<div class="calGrid calRow" role="listitem">
-   <button type="button" class="calName" data-plan="record" data-v="${s(r.id)}">${sign(isBackup?'backup':r.document?'edition':'agent')}<span><b>${s(title)}</b><small>${isBackup?human(r.bytes):t(r.document?'edition':'agent')}</small></span></button>
+   <button type="button" class="calName" data-plan="record" data-v="${s(r.id)}">${sign(isBackup?'backup':recordKind(r)==='edition'?'edition':'agent')}<span><b>${s(title)}</b><small>${isBackup?human(r.bytes):t(recordKind(r))}</small></span></button>
    <div class="calWhen">${s(date(occurred(r),true))}</div>
    <div>${status(r.state)}${r.delivery?`<small>${s(text(r.delivery))}</small>`:''}${r.detail?`<small class="calAttention" title="${s(msg(r.detail))}">${s(note(r.detail))}</small>`:''}</div>
    <div class="calControls">${r.bytes?cmd('get',t('get'),'download',r.id):''}${cmd('record',t('details'),'',r.id,'',`aria-label="${s(t('runDetails')+' · '+title)}"`)}</div></div>`
@@ -119,10 +123,11 @@ window.Planner=(()=>{
   note.hidden=true
   if(S.backup||!S.loaded)return
   $('#planner [data-plan=new]').disabled=!S.ready
-  if(!S.ready||S.contact||S.limited){
+  if(!S.ready||S.contact||S.limited||S.membersFailed){
    note.hidden=false
    note.innerHTML=!S.ready?`<p>${t(active()?'offline':'inactive')}</p>${cmd('settings',msg('ui.settings'),'settings')}`:S.contact?`<p>${t('wx',{n:S.contact})}</p>`:''
-   if(S.limited)note.insertAdjacentHTML('beforeend',`<p>${s(t('partialSchedule'))}</p>`)
+   if(S.limited)note.insertAdjacentHTML('beforeend',`<p>${s(t('sourceUnavailable',{source:(S.unavailable||[]).join(' · ')}))}</p>`)
+   if(S.membersFailed)note.insertAdjacentHTML('beforeend',`<p>${s(t('membersFailed'))}</p>${cmd('refresh',t('retry'),'refresh')}`)
   }
  }
  function render(){
@@ -136,7 +141,7 @@ window.Planner=(()=>{
    <div aria-hidden="true" class="calGrid calTitles">${fields.map(k=>`<span>${t(k)}</span>`).join('')}</div>
    ${rows.map(past?rec:row).join('')}</div>`
   const nav=Library.pager({page:num,size,data:{items:rows,total,more}},true)
-  const content=(rows.length?table:blank(t(past?(S.backup?'noBackup':'noPast'):filter!=='all'?'noFilter':'none'),'',past?'history':'schedule'))+nav
+  const content=(rows.length?table:blank(t(!past&&S.limited?'unknown':past?(S.backup?'noBackup':'noPast'):filter!=='all'?'noFilter':'none'),'',past?'history':'schedule'))+nav
   const el=$('#planner .calList')
   if(S.content!==content||!el?.children.length){
    S.content=content;el.innerHTML=content
@@ -154,18 +159,21 @@ window.Planner=(()=>{
   const host=$('#planner .calList')
   clearTimeout(refreshTimer)
   if(!quiet){host.innerHTML=progress();ctx.content=''}
-  const b=$('#planner [data-plan=refresh]')
+  const b=$('#planner .calTools [data-plan=refresh]')
   b.disabled=true
   try{
    if(S.tab==='past'){
     const result=await call('receipts',{size:S.size,page:S.num,kind:S.backup?'backup':S.kindFilter})
     if(!current())return
+    S.zone=result.zone||S.zone||state.zone
     S.items=result.items;S.more=result.more;S.total=result.total;S.num=result.page
    }else{
-    const [data,people]=await Promise.all([call('list',{page:S.num,size:S.size,filter:S.filter}),call('targets').catch(()=>({members:[]}))])
+    const [data,people]=await Promise.all([call('list',{page:S.num,size:S.size,filter:S.filter}),call('targets').catch(()=>null)])
     if(!current())return
     S.jobs=data.jobs;S.num=data.page;S.more=data.more;S.total=data.total
-    S.ready=data.ready;S.limited=!!data.limited;S.channel=data.channel;S.contact=data.contact;S.people=people.members;S.loaded=true
+    S.ready=data.ready;S.limited=!!data.limited;S.unavailable=data.unavailable;S.channel=data.channel;S.notify=data.notify
+    S.zone=data.zone||state.zone;S.contact=data.contact;S.membersFailed=!people;S.loaded=true
+    if(people){S.people=distinguish(people.members);S.unavailableMembers=people.unavailable}
    }
    $('#planner .calError').hidden=true;render()
   }catch(e){
@@ -174,7 +182,7 @@ window.Planner=(()=>{
   }finally{
    if(current()){
     b.disabled=false
-    const rapid=S.tab==='past'?S.items.some(r=>['assigned','working','queued'].includes(r.state)||['waiting','sending'].includes(r.delivery)):S.jobs.some(running)
+    const rapid=S.tab==='past'?S.items.some(r=>['assigned','working','queued'].includes(r.state)||['waiting','sending','contact'].includes(r.delivery)):S.jobs.some(running)
     const later=()=>{if(S!==ctx)return;if(!document.hidden&&!modal&&!$('dialog[open]')&&!host.contains(document.activeElement))refresh(true);else refreshTimer=setTimeout(later,5000)}
     refreshTimer=setTimeout(later,rapid?4200:45000)
    }
@@ -197,14 +205,15 @@ window.Planner=(()=>{
  function recordBody(r){
   const get=r.bytes?cmd('get',t('get'),'download',r.id,'isBlue'):''
   return `<div class="calBlurb" aria-live="polite"><h3>${s(recordName(r))}</h3>${status(r.state)}</div>
-   <dl>${field('when',date(occurred(r),true))}${field('type',t(r.document?'edition':r.kind))}
-   ${r.kind==='agent'?field('dest',r.delivery?text(r.delivery):t('quiet')):''}
+   <dl>${field('when',date(occurred(r),true))}${field('type',t(recordKind(r)))}
+   ${r.kind==='agent'?field('dest',r.delivery?text(r.delivery):t(['assigned','queued','working','in_review','blocked'].includes(r.state)?'pending':r.state==='done'?'quiet':'noDelivery')):''}
    ${r.modelIssue?field('reportModel',(S.people.find(p=>p.id===r.modelAgent)?.name||r.modelAgent)+' · '+r.selectedModel):''}
    ${inventory(r.inventory)}${r.bytes?field('file',human(r.bytes))+field('hash',r.checksum):''}</dl>
    ${info(r.detail)}${foot((r.contributor&&r.modelIssue!==r.issue?cmd('task',t('contribution'),'forward',r.modelIssue):'')+links(r)+get)}`
  }
  function record(r){
   if(!r)return
+  S.linked=r
   const el=popup(t('runDetails'),recordBody(r))
   el.dataset.receipt=r.id
   const object={type:'schedule',id:'receipt:'+r.id}
@@ -214,10 +223,10 @@ window.Planner=(()=>{
    link.onclick=()=>{close();askAbout(object,recordName(r),valid=>locate(object.id,valid)).catch(error)}
    el.querySelector('.hDialogTop h2').after(link)
   }
-  const pending=()=>['queued','working','assigned','in_review','blocked'].includes(r.state)||['waiting','sending'].includes(r.delivery)
+  const pending=()=>['queued','working','assigned','in_review','blocked'].includes(r.state)||['waiting','sending','contact'].includes(r.delivery)
   const report=()=>{
    const phase=failed(r.state)||failed(r.delivery)?'failed':pending()?'waiting':
-    r.state==='cancelled'?'cancelled':!r.delivery&&['done','completed'].includes(r.state)?'completed':'opened'
+    r.state==='cancelled'?'cancelled':(!r.delivery||r.delivery==='sent')&&['done','completed'].includes(r.state)?'completed':'opened'
    if(phase!=='opened')workFeedback(object,phase)
   }
   const schedule=()=>{if(el===modal&&pending())receiptTimer=setTimeout(update,r.kind==='backup'?1400:['blocked','in_review'].includes(r.state)?18000:4400)}
@@ -226,7 +235,12 @@ window.Planner=(()=>{
    if(document.hidden)return schedule()
    try{
     const data=await call('receipts',{receipt:r.id})
-    if(el!==modal||data.items[0]?.id!==r.id)return
+    if(el!==modal)return
+    if(data.items[0]?.id!==r.id){
+     el.querySelector('.hDialogBody').innerHTML=blank(t('missingReceipt'),cmd('nativeReceipt',t('retry'),'refresh',r.id))
+     return
+    }
+    el.querySelector('.hAlert').hidden=true
     const next=data.items[0]
     if(JSON.stringify(r)!==JSON.stringify(next)){
      const button=el.contains(document.activeElement)&&document.activeElement.dataset.plan
@@ -236,7 +250,12 @@ window.Planner=(()=>{
      render()
     }
     schedule()
-   }catch(error){if(el===modal)warn(error)}
+   }catch(error){
+    if(el!==modal)return
+    warn(error)
+    if(!el.querySelector('[data-plan=nativeReceipt]'))el.querySelector('.hAlert').insertAdjacentHTML('beforeend',cmd('nativeReceipt',t('retry'),'refresh',r.id))
+    schedule()
+   }
   }
   report();schedule()
   return el
@@ -245,21 +264,30 @@ window.Planner=(()=>{
   const disabled=!S.ready||running(j)?'disabled':''
   const route=j.target
   const pause=j.state==='paused'?'resume':'pause'
-  popup(t('about'),`<div class="calBlurb"><h3>${s(j.name)}</h3>${status(stateOf(j))}</div>
+  const el=popup(t('about'),`<div class="calBlurb"><h3>${s(j.name)}</h3>${status(j.needsReview?'unconfirmed':stateOf(j))}</div>
     <dl>${field('type',kindName(j))}${field('time',frequency(j))}
     ${j.terminal||j.state==='paused'?'':field('next',date(j.next,true))}${field('last',j.last?date(j.last,true):t('never'))}
-    ${route.partners?.length?field('member',route.partners.map(id=>S.people.find(p=>p.id===id)?.name||t('off')).join(' · ')):''}
-    ${Object.entries(route.models||{}).map(([id,model])=>field('reportModel',(S.people.find(p=>p.id===id)?.name||t('off'))+' · '+model)).join('')}
+    ${route.kind==='agent'?field('dest',destination(route)):''}
+    ${route.partners?.length?field('member',route.partners.map(id=>person(id)).join(' · ')):''}
+    ${Object.entries(route.models||{}).map(([id,model])=>field('reportModel',(person(id))+' · '+model)).join('')}
     ${route.scopes?field('backupTitle',route.scopes.map(k=>t(k)).join(' · ')):''}
     ${j.prompt?field('content',j.prompt):''}
     ${j.latest?field('outcome',text(j.latest.state)):''}</dl>
     <div class="calActions">${cmd('log',t('nativeLog'),'history',j.id)}${links(j.latest)}</div>
-    ${foot(sym('remove',t('remove'),'trash',j.id,disabled)+(!j.terminal?cmd('edit',t('edit'),'compose',j.id,'',disabled)+cmd(pause,t(pause),pause==='pause'?'pause':'play',j.id,'',disabled)+(pause==='pause'?cmd('trigger',t('trigger'),'play',j.id,'isBlue',disabled):''):''))}`)
+    ${j.needsReview?info('cal.reviewLegacy'):j.unconfirmed||j.pendingEdit?info('api.plan_unconfirmed'):''}
+    ${foot(sym('remove',t('remove'),'trash',j.id,disabled)+(!j.terminal&&!j.unconfirmed?cmd('edit',t('edit'),'compose',j.id,'',disabled)+(j.needsReview?'':cmd(pause,t(pause),pause==='pause'?'pause':'play',j.id,'',disabled)+(pause==='pause'&&!j.pendingEdit?cmd('trigger',t('trigger'),'play',j.id,'isBlue',disabled):'')):''))}`)
+  el.plan=j
  }
  async function logs(j,cursor=''){
   if(!cursor)popup(t('nativeLog'),`<h3>${s(j.name)}</h3><div class="calNative">${progress()}</div>`)
   const el=modal.querySelector('.calNative')
-  const result=await call('history',{id:j.id,cursor})
+  let result
+  try{result=await call('history',{id:j.id,cursor})}
+  catch(e){
+   if(el.isConnected&&!cursor)el.innerHTML=blank(e.message,cmd('log',t('retry'),'refresh',j.id))
+   else if(el.isConnected)warn(e)
+   return
+  }
   if(!el.isConnected)return
   if(!cursor)el.replaceChildren()
   el.querySelector('[data-plan=log]')?.remove()
@@ -273,7 +301,9 @@ window.Planner=(()=>{
  }
  function verify(op,j){
   const hint=op==='remove'?'removeHint':j.schedule.kind==='once'?'triggerOnce':'triggerHint'
-  popup(t(op),`<h3>${s(j.name)}</h3><p>${t(hint)}</p>${foot(cmd('close',t('cancel'))+cmd('commit',t(op),'',j.id,op==='remove'?'calDanger':'isBlue',`data-op="${op}"`))}`,'hSmall')
+  const el=popup(t(op),`<h3>${s(j.name)}</h3><p>${t(hint)}</p>${op==='trigger'&&j.target.kind==='agent'?`<p>${s(destination(j.target))}</p>`:''}${foot(cmd('close',t('cancel'))+cmd('commit',t(op),'',j.id,op==='remove'?'calDanger':'isBlue',`data-op="${op}"`))}`,'hSmall')
+  el.plan=j
+  if(op==='trigger')el.request=requestId()
  }
  function checkbox(field,value,name,on=false){
   return `<label class="calCheck"><input type="checkbox" name="${field}" value="${s(value)}" ${on?'checked':''}>${s(name)}</label>`
@@ -290,49 +320,67 @@ window.Planner=(()=>{
    <div data-repeat="monthly">${label('month',pick('month',t('month'),Array.from({length:31},(_,i)=>[i+1,t('monthlyOn',{n:i+1})]),a.month||1))}<small id="monthTip">${t('skip')}</small></div>
    ${a.custom?`<p class="calNote">${s(frequency(j))} · ${t('customTime')}</p>`:''}`
  }
+ function distinguish(members){
+  return members.map(m=>members.some(n=>n.id!==m.id&&n.name===m.name)?{...m,name:[m.name,m.role,m.id.slice(-6)].filter(Boolean).join(' · ')}:m)
+ }
  function editor(j,kind,manual=false){
-  const native=kind==='native',target=j?.target||{},people=S.people,token=crypto.randomUUID()
+  const native=kind==='native',target=j?.target||{}
+  let token=requestId(),submitted='',people=S.people
   const template=target.edition?'edition':kind
-  const partners=(target.partners||[]).filter(id=>!people.some(p=>p.id===id)).map(id=>({name:t('off'),id}))
-  const available=people.map(m=>[m.id,m.name])
-  if(target.agent&&!people.some(p=>p.id===target.agent))available.unshift([target.agent,t('off')])
-  const title=t(manual?'startBackup':j?'edit':'new')
-  const el=popup(title,`<form class="calForm" autocomplete="off">
-   ${native?`<h3>${s(j.name)}</h3><small>${t('nativeTime')}</small>`:manual?'':`
-    ${!j?`<div class="calTypes">${['agent','edition','backup'].map(k=>`<label><input type="radio" name="kind" value="${k}" ${template===k?'checked':''}><span>${icon(k==='agent'?'team':k==='edition'?'doc':'archive',17)}${t(k==='edition'?'research':k)}</span></label>`).join('')}</div>`:''}
-    ${label('name',`<input type="text" name="name" maxlength="80" value="${s(j?.name||(kind==='backup'?t('scheduledBackup'):''))}" required>`)}
-    <section data-type="agent">
-     <div data-research class="calEdition" hidden><small>${t('publishTip')}</small></div>
-     ${available.length?label('owner',pick('agent',t('owner'),available,target.agent)):`<p class="calNote">${t('noMember')}</p>`}
-     ${label('content',`<textarea name="prompt" rows="3" placeholder="${s(t('hint'))}" maxlength="13500" required>${s(j?.prompt)}</textarea>`)}
+  function memberFields(target){
+   if(S.membersFailed)return `<p class="calNote">${s(t('membersFailed'))}</p>${cmd('members',t('retry'),'refresh','','','data-members')}`
+   const partners=(target.partners||[]).filter(id=>!people.some(p=>p.id===id)).map(id=>({name:t('off'),id}))
+   const available=people.map(m=>[m.id,m.name])
+   const unavailable=target.agent&&!people.some(p=>p.id===target.agent)
+   if(unavailable)available.unshift([target.agent,t('off')])
+   return `${available.length?label('owner',pick('agent',t('owner'),available,target.agent)):`<p class="calNote">${S.unavailableMembers?msg('api.plan_member'):t('noMember')}</p>`}
+     ${unavailable||partners.length||!people.length?cmd('members',t('retry'),'refresh','','','data-members'):''}
      ${available.length>1||partners.length?`<fieldset><legend>${t('member')}</legend><div class="calChecks">${[...people,...partners].map(r=>checkbox('partners',r.id,r.name,target.partners?.includes(r.id))).join('')}</div></fieldset>`:''}
      ${people.filter(m=>m.models?.length).map(m=>{
       const title=m.name+' · '+t('reportModel')
       return `<label hidden data-model-for="${s(m.id)}">${s(title)}${pick('reportModel',title,[['',t('memberDefault')],...m.models.map(v=>[v,v])],target.models?.[m.id])}</label>`
      }).join('')}
-     ${Object.entries(target.models||{}).filter(([id,v])=>!people.find(m=>m.id===id)?.models?.includes(v)).map(([id,v])=>
-       `<label data-stale-for="${s(id)}"><input type="checkbox" required> ${s(v)} · ${s(t('modelRemoved'))}</label>`).join('')}
+     ${Object.entries(target.models||{}).filter(([id,v])=>v&&people.some(m=>m.id===id&&!m.models?.includes(v))).map(([id,v])=>
+       `<label data-stale-for="${s(id)}"><input type="checkbox" required> ${s(v)} · ${s(t('modelRemoved'))}</label>`).join('')}`
+  }
+  const title=t(manual?'startBackup':j?'edit':'new')
+  const el=popup(title,`<form class="calForm" autocomplete="off">
+   ${j?.needsReview?info('cal.reviewLegacy'):''}
+   ${native?`<h3>${s(j.name)}</h3><small>${t('nativeTime')}</small>`:manual?'':`
+    ${!j?`<div class="calTypes">${['agent','edition','backup'].map(k=>`<label><input type="radio" name="kind" value="${k}" ${template===k?'checked':''}><span>${icon(k==='agent'?'team':k==='edition'?'doc':'archive',17)}${t(k==='edition'?'research':k)}</span></label>`).join('')}</div>`:''}
+    ${label('name',`<input type="text" name="name" maxlength="80" value="${s(j?.name||(kind==='backup'?t('scheduledBackup'):''))}" required>`)}
+    <section data-type="agent">
+     <div data-research class="calEdition" hidden><small>${t('publishTip')}</small></div>
+     <div data-people>${memberFields(target)}</div>
+     ${label('content',`<textarea name="prompt" rows="3" placeholder="${s(t('hint'))}" maxlength="13500" required>${s(j?.prompt)}</textarea>`)}
     </section>`}
     ${native?'':`<section data-type="backup">${scopeFields(target.scopes)}</section>`}
     ${manual?'':timeFields(j)}
-    ${!native&&!manual?`<div data-type="agent">${!S.channel?`<small>${t('noChannel')}</small>`:''}</div>`:''}
+    ${native&&j.zone&&j.zone!==S.zone?`<small>${s(t('fixedZone',{zone:j.zone}))}</small>`:''}
+    ${!native&&!manual?`<div data-type="agent">${target.detached?`<small>${s(t('changedChannel'))}</small>`:''}
+     ${S.notify?label('dest',pick('notify',t('dest'),[['',t('quiet')],[S.notify,t('sendChannel',{channel:channel()})]],target.notify)):`<small>${t('noChannel')}</small>`}
+     <small data-delivery hidden></small></div>`:''}
     ${foot(cmd('close',t('cancel'))+`<button type="submit" class="aBtn isBlue">${t(manual?'startBackup':j?'save':'make')}</button>`)}
    </form>`)
   const form=el.querySelector('form')
   const research=()=> (form.elements.namedItem('kind')?.value||template)==='edition'
   const type=()=>research()?'agent':form.elements.namedItem('kind')?.value||kind
   const selected=k=>form.elements.namedItem(k)?.value||''
-  let autoName=!j,priorRepeat=null
+  const zone=S.zone||state.zone
+  let autoName=!j
   form.oninput=e=>{if(e.target.name==='name')autoName=false}
   function sync(){
    if(el.querySelector('.hAlert'))el.querySelector('.hAlert').hidden=true
    const backup=type()==='backup'
-   const intro=form.querySelector('[data-research]'),repeat=form.elements.namedItem('repeat')
-   if(intro)intro.hidden=!research()
-   if(repeat){
-    if(research()&&priorRepeat===null){priorRepeat=repeat.value;repeat.value='daily'}
-    else if(!research()&&priorRepeat!==null){repeat.value=priorRepeat;priorRepeat=null}
-    repeat.closest('label').hidden=research()
+   const intro=form.querySelector('[data-research]')
+   if(intro){
+    intro.hidden=!research()
+    intro.querySelector('small').textContent=t(selected('repeat')==='daily'?'publishTip':'publishPeriodic')
+   }
+   const delivery=form.querySelector('[data-delivery]')
+   if(delivery){
+    delivery.hidden=!selected('notify')
+    delivery.textContent=t(research()?'digestDelivery':'fullDelivery')
    }
    if(autoName&&form.elements.namedItem('name'))form.elements.namedItem('name').value=backup?t('scheduledBackup'):research()?t('edition'):''
    for(const a of form.querySelectorAll('[data-type]'))a.hidden=a.dataset.type!==type()
@@ -341,16 +389,32 @@ window.Planner=(()=>{
    const attending=new Set([selected('agent'),...Array.from(form.querySelectorAll('[name=partners]:checked'),p=>p.value)])
    for(const row of form.querySelectorAll('[data-model-for],[data-stale-for]')){
     row.hidden=!research()||!attending.has(row.dataset.modelFor||row.dataset.staleFor)
-    if(row.hidden&&row.dataset.modelFor)row.querySelector('select').value=''
    }
    for(const e of form.querySelectorAll('input,textarea,select'))e.disabled=!!e.closest('[hidden]')
    const tip=form.querySelector('#monthTip')
    if(tip)tip.hidden=Number(selected('month'))<29
-   form.querySelector('[type=submit]').disabled=!native&&!backup&&!available.length
+   const invalid=p=>!people.some(m=>m.id===p)
+   const unavailable=invalid(selected('agent'))||Array.from(form.querySelectorAll('[name=partners]:checked:not(:disabled)')).some(c=>invalid(c.value))
+   form.querySelector('[type=submit]').disabled=!native&&!backup&&(S.membersFailed||unavailable)
   }
   const all=form.querySelector('[data-all]')
   if(all)all.onclick=()=>{for(const field of form.querySelectorAll('[name=scopes]'))field.checked=true}
   form.onchange=sync;sync()
+  el.onclick=async e=>{
+   const b=e.target.closest('[data-members]')
+   if(!b)return clicked(e)
+   b.disabled=true
+   try{
+    const result=await call('targets')
+    if(el!==modal)return
+    const old=selected('agent')?{agent:selected('agent'),partners:Array.from(form.querySelectorAll('[name=partners]:checked'),p=>p.value),
+     models:{...target.models,...Object.fromEntries(Array.from(form.querySelectorAll('[data-model-for]'),p=>[p.dataset.modelFor,p.querySelector('select').value]))}}:target
+    people=S.people=distinguish(result.members);S.membersFailed=false;S.unavailableMembers=result.unavailable
+    form.querySelector('[data-people]').innerHTML=memberFields(old)
+    sync();render()
+   }catch(e){if(el===modal)warn(e)}
+   finally{b.disabled=false}
+  }
   form.onsubmit=async e=>{
    e.preventDefault()
    if(el.dataset.submitted)return
@@ -358,25 +422,39 @@ window.Planner=(()=>{
    const args=Object.fromEntries(fields)
    delete args.reportModel
    if(research()){
-    Object.assign(args,{edition:'1',repeat:'daily'})
+    args.edition='1'
     const choices=Array.from(form.querySelectorAll('[data-model-for] select:enabled'))
      .filter(e=>e.value).map(e=>[e.closest('label').dataset.modelFor,e.value])
     if(choices.length)args.models=JSON.stringify(Object.fromEntries(choices))
    }
    for(const k of ['week','scopes','partners'])args[k]=fields.getAll(k).join(',')
    const b=form.querySelector('button[type=submit]')
+   const payload=manual?{scopes:args.scopes}:{...args,id:j?.id||'',op:j?'edit':'create',lang:locale,kind:type(),zone,revision:j?.revision||''}
+   const intent=JSON.stringify(payload)
    el.dataset.submitted='true';b.disabled=true
+   form.inert=true
    try{
-    if(manual)await call('backup',{request:token,scopes:args.scopes})
-    else await call('update',{...args,request:token,id:j?.id||'',op:j?'edit':'create',lang:locale,kind:type()})
+    if(submitted&&submitted!==intent){
+     const previous=await call('resolve',{request:token})
+     if(el!==modal)return
+     if(previous.saved)throw Error(msg('api.plan_changed'))
+     token=requestId()
+    }
+    submitted=intent
+    await call(manual?'backup':'update',{...payload,request:token})
     if(modal!==el)return
     close()
     S.num=1;S.filter='all';if(!manual)S.tab='plans'
     const filter=$('#planner select[name=filter]')
     if(filter)filter.value='all'
     await refresh()
-   }catch(err){if(el===modal)warn(err)}
-   finally{delete el.dataset.submitted;b.disabled=false}
+   }catch(err){
+    if(el!==modal)return
+    warn(err)
+    if(['api.plan_member','api.models_changed'].includes(err.code)&&!form.querySelector('[data-members]'))
+     form.querySelector('[data-people]')?.insertAdjacentHTML('beforeend',cmd('members',t('retry'),'refresh','','','data-members'))
+   }
+   finally{delete el.dataset.submitted;form.inert=false;b.disabled=false}
   }
   form.querySelector('input[name=name]')?.focus()
  }
@@ -475,7 +553,12 @@ window.Planner=(()=>{
    <dl>${field('type',kindName(j))}${field('time',frequency(j))}${j.next?field('next',date(j.next,true)):''}</dl>
    <h4>${s(t('latestRuns'))}</h4><div class="calNative">${progress()}</div>
    ${foot(cmd(pause,t(pause),pause==='pause'?'pause':'play',j.id)+cmd('openCompile',msg('lib.compile'),'sliders',j.id)+cmd('openOutput',t('results'),'doc',j.id,'isBlue'))}`)
-  const data=(await api('knowledge/jobs',{})).jobs[source]
+  let data
+  try{data=(await api('knowledge/jobs',{})).jobs[source]}
+  catch(e){
+   if(el===modal)el.querySelector('.calNative').innerHTML=blank(e.message,cmd('about',t('retry'),'refresh',j.id))
+   return
+  }
   if(el!==modal)return
   el.querySelector('.calNative').innerHTML=(data?.runs||[]).slice(0,8).map(r=>{
    const count=Object.values(r.counts||{}).reduce((a,b)=>a+Number(b),0)
@@ -486,8 +569,9 @@ window.Planner=(()=>{
  async function action(b){
   const {plan:op,v}=b.dataset
   const ctx=S
-  const r=ctx.items.find(a=>a.id===v)||(ctx.linked?.id===v?ctx.linked:null)
-  const j=ctx.jobs.find(a=>a.id===v)
+  const r=modal?.dataset.receipt===v&&ctx.linked?.id===v?ctx.linked:ctx.items.find(a=>a.id===v)
+  const dialog=b.closest('dialog')
+  const j=dialog?.plan?.id===v?dialog.plan:ctx.jobs.find(a=>a.id===v)
   if(j?.target?.kind==='compile')return nativeAction(op,j)
   switch(op){
    case 'close':return close()
@@ -499,7 +583,15 @@ window.Planner=(()=>{
     await go('schedule')
     if(S?.ready&&view==='schedule')editor(null,'backup')
     return
-   case 'edit':return editor(j,j.target.kind)
+   case 'edit':{
+    const el=modal
+    const info=await call('context')
+    if(ctx!==S||el!==modal)return
+    if(j.target.notify&&info.notify!==j.target.notify)throw Error(msg('api.plan_channel'))
+    S.zone=info.zone;S.channel=info.channel;S.notify=info.notify
+    render()
+    return editor(j,j.target.kind)
+   }
    case 'about':return about(j)
    case 'record':return record(r)
    case 'log':return logs(j,b.dataset.before)
@@ -532,7 +624,7 @@ window.Planner=(()=>{
    case 'get':return download(r)
    case 'trigger':case 'remove':return verify(op,j)
    case 'commit':case 'pause':case 'resume':
-    await call('update',{op:b.dataset.op||op,id:v})
+    await call('update',{op:b.dataset.op||op,id:v,revision:j?.revision||'',request:dialog?.request||''})
     if(S!==ctx)return
     if(b.closest('dialog')===modal)close()
     return refresh(true)
@@ -569,7 +661,7 @@ window.Planner=(()=>{
   await refresh()
  }
  function openReport(){
-  if(view==='schedule'&&S?.ready&&S.people.length&&!modal?.open)editor(null,'edition')
+  if(view==='schedule'&&S?.ready&&!modal?.open)editor(null,'edition')
  }
  async function locate(id,valid){
   const ctx=S

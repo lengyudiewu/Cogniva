@@ -20,7 +20,21 @@ window.Portal=(()=>{
  let dash=null,bill=null,layout=defaults(),draft=null,seq=0,timer=0,billTimer=0,roomResize=null,focus='',viewTab='all',dragSource='',pendingSwap=false
  let modal=null,seen=[],cursors='',hasEarlier=false,profileTab='observations',speaker='',profileMissing=false
  let searchMap=[],typingTimer,taskPage=1,taskSize=10,taskDay='',filter='',owner='',rateDays=7,group='model',searchSeq=0,officeFrom='home'
- let motion=false,billError=null
+ let motion=false,billError=null,healthSeq=0,billSeq=0,saving=false
+ const dirty=()=>!!draft&&(modal?.querySelector('form')?.panelChanged?.()||draft.cards.join()!==layout.cards.join()||draft.cards.some(k=>
+  (draft.sizes[k]||'auto')!==(layout.sizes[k]||'auto')||(draft.counts[k]||4)!==(layout.counts[k]||4)))
+ function customize(){
+  if(!dash||!$('.hDash')||saving||$('.hDash .trend [data-hub=refresh]'))return null
+  draft??=structuredClone(layout)
+  renderHome()
+  return $('.hHead [data-hub=save]')
+ }
+ function retry(body,e,action){
+  if(!body.isConnected)return
+  body.innerHTML=fail(e,'retry')
+  body.querySelector('[data-hub=retry]').onclick=event=>{event.stopPropagation();body.innerHTML=busy();action()}
+  return body
+ }
  Object.assign(paths,{
   room:'M3 21h18M5 21V4l10-2v19m0-13h4v13M8 8h.2M12 8h.2M8 12h.2M12 12h.2M8 16h.2M12 16h.2',
   play:'M6 3v18l15-9Z',pause:'M8 4v16m8-16v16',
@@ -34,7 +48,7 @@ window.Portal=(()=>{
   if(modal){modal.close();modal.remove();modal=null}
  }
  function leave(){
-  close();seq++;clearTimeout(timer);clearTimeout(billTimer);clearTimeout(typingTimer)
+  close();seq++;healthSeq++;billSeq++;saving=pendingSwap=false;clearTimeout(timer);clearTimeout(billTimer);clearTimeout(typingTimer)
   PixelOffice.stop();roomResize?.disconnect();roomResize=null
   draft=null;dash=null;bill=null;billError=null;layout=defaults();seen=[];searchMap=[];cursors='';focus='';dragSource=''
  }
@@ -62,7 +76,7 @@ window.Portal=(()=>{
  function members(){
   if(!dash)return null
   return dash.people.map(m=>({...m,assistant:m.role==='hermes',avatar:m.role==='hermes'?cfg().profile?.avatar:'',
-   task:m.description,platform:({codex:'本地',dot:'Dots',grok:'Grok Bot',hermes:'Hermes'})[m.role]}))
+   task:m.phase==='reconnect'?msg('ui.site_pending'):m.description,platform:({codex:'本地',dot:'Dots',grok:'Grok Bot',hermes:'Hermes'})[m.role]}))
  }
  function dashboard(){
   return `<div class="head hHead"><h1>${msg('ui.overview')}</h1><div class="hubControls">${officeBtn()}${act('edit',t('custom'),'grid4','','','disabled')}</div></div>
@@ -89,30 +103,49 @@ window.Portal=(()=>{
    estimated:rows.some(r=>r.estimated),unpriced:rows.some(r=>r.unpriced),
    priced:rows.some(r=>r.agent!=='plan'&&(r.priced||!r.unpriced)),
    usageUnknown:rows.some(r=>r.usageUnknown),usageKnown:rows.some(r=>r.agent!=='plan'&&!r.usageUnknown)}
-  for(const r of rows)for(const k of ['input','output','share','metered','cached'])value[k]+=r[k]||0
+  for(const r of rows)for(const k of ['input','output','share','metered','cached']){
+   if(k!=='metered'||!r.included)value[k]+=r[k]||0
+  }
   value.total=value.input+value.output;value.fee=value.share+value.metered
   return value
  }
  function aggregate(rows,kind){
   const map=new Map()
-  for(const r of rows){const key=kind==='model'&&r.agent!=='plan'&&/^unknown$/i.test(r.model)?'':r[kind]||'';if(!map.has(key))map.set(key,[]);map.get(key).push(r)}
+  for(const r of rows){
+   const key=kind==='agent'&&r.agentId?r.agentId:kind==='model'&&r.agent!=='plan'&&/^unknown$/i.test(r.model)?'':r[kind]||''
+   if(!map.has(key))map.set(key,[])
+   map.get(key).push(r)
+  }
   return Array.from(map,([key,parts])=>({key,...counts(parts)})).sort((a,b)=>kind==='day'?b.key.localeCompare(a.key):b.total-a.total||b.fee-a.fee)
  }
- function usage(){
+ function sourceNotes(data){
+  return Object.entries(data.sources||{}).map(([role,item])=>{
+   const key=['ok','pending','disabled','error','stale'].includes(item.state)?item.state:'missing'
+   return {gap:!['ok','disabled'].includes(key),text:[status(role),t(key+'Source'),date(item.lastSuccess*1000,true)].filter(Boolean).join(' · ')}
+  })
+ }
+ async function usageSummary(){
+  return usage(await call('usage',{days:7}),true)
+ }
+ function usage(data=bill,embed=false){
+  const bill=data
   if(!bill)return billError?fail(billError):busy()
   const totals=counts(bill.rows),models=aggregate(bill.rows.filter(r=>r.agent!=='plan'),'model')
   const named=models.filter(g=>g.key)
   const total=totals.total
-  const partial=bill.missing.length>0||bill.legacyDays
+  const gaps=sourceNotes(bill).filter(item=>item.gap)
+  const partial=bill.missing.length>0||bill.legacyDays||gaps.length
   const blank=!total&&!totals.usageKnown&&(partial||totals.usageUnknown)
   const label=partial?'partial7':totals.unpriced&&(totals.fee||totals.priced)?'known7':'cost7'
-  const note=[totals.unpriced?t('meterGap'):'',totals.usageUnknown?t('tokenGap'):'',bill.missing.length?t('partial')+' · '+bill.missing.join(' · '):'',bill.legacyDays?t('legacyDays'):''].filter(Boolean).join(' · ')
-  return `<button class="hBillButton" data-hub="usage" aria-label="${s([t('breakdown'),note].filter(Boolean).join(' · '))}" title="${s(note)}">
+  const note=[...gaps.map(item=>item.text),totals.unpriced?t('meterGap'):'',totals.usageUnknown?t('tokenGap'):'',bill.missing.length?t('partial')+' · '+bill.missing.join(' · '):'',bill.legacyDays?t('legacyDays'):''].filter(Boolean).join(' · ')
+  const contents=`
     <span><small>${t(label)}</small><strong>${partial&&!totals.priced&&!totals.fee?'—':cost(totals)}</strong></span>
     <span><small>${t('tokens')}</small><strong title="${blank?t('noUsage'):count(total)}">${blank?'—':short(total)}</strong></span>
     <span class="hTopModel"><small>${t(named.length<models.length?'namedModels':'models')}${models.length?' · '+named.length:''}</small>
     ${models.length?`<b title="${s(named[0]?.key||t('unclear'))}">${s(named[0]?.key||t('noModel'))}</b>
-      <span class="hBars">${models.filter(g=>g.total).map(({key,total:n})=>`<i data-width="${100*n/total}" title="${s(key||t('unclear'))} · ${(100*n/total).toFixed(1)}%"></i>`).join('')}</span>`:`<b>${t(blank?'pendingData':'noData')}</b>`}</span>${icon('next',15)}</button>`
+      <span class="hBars">${models.filter(g=>g.total).map(({key,total:n})=>`<i data-width="${100*n/total}" title="${s(key||t('unclear'))} · ${(100*n/total).toFixed(1)}%"></i>`).join('')}</span>`:`<b>${t(blank?'pendingData':'noData')}</b>`}</span>`
+  if(embed)return '<div class="hBillButton hEmbed">'+contents+'</div>'+(note?'<small class="hNotice">'+s(note)+'</small>':'')
+  return '<button class="hBillButton" data-hub="usage" aria-label="'+s([t('breakdown'),note].filter(Boolean).join(' · '))+'" title="'+s(note)+'">'+contents+icon('next',15)+'</button>'
  }
  const personLabel=k=>dash?.people.find(p=>p.id===k)?.name||''
  const pill=statusKey=>`<span class="hPill ${s(statusKey)}">${status(statusKey)}</span>`
@@ -127,6 +160,22 @@ window.Portal=(()=>{
     <select id="cxScope" aria-label="${msg('ui.filter_activity')}">${['all','self','team','scheduled'].map((k,i)=>`<option value="${k}">${[msg('ui.all_activity'),t('solo'),t('handoff'),t('scheduled')][i]}</option>`).join('')}</select>
     ${pick('byState',t('status'),statusOptions(),'all')}<div class="hActor"></div>
    </div></div><div id="cxLogBody" aria-live="polite">${busy()}</div></section>`
+ }
+ window.memberBookmark=()=>{
+  const pg=$('#cxLogBody')?.paging
+  if(view!=='team'||!pg)return
+  const page=pg.page,size=pg.size,stack=pg.stack.slice()
+  const values=['#cxScope','[data-hsel=byState]','[data-hsel=who]'].map(q=>[q,$(q)?.value])
+  return async valid=>{
+   const host=$('#cxLogBody')
+   if(!valid()||!host?.paging)return
+   for(const [q,value] of values){
+    const el=$(q)
+    if(el&&Array.from(el.options).some(o=>o.value===value))el.value=value
+   }
+   Object.assign(host.paging,{page,size,stack:stack.slice(),previous:''})
+   await activity()
+  }
  }
  async function activity(reset=false){
   const host=$('#cxLogBody')
@@ -167,14 +216,37 @@ window.Portal=(()=>{
    <span><b>${s(task.title)}</b>${small?'':`<small>${s([task.number,peopleText(task),task.scheduled?t('scheduled'):'',date(task.at,true)].filter(Boolean).join(' · '))}</small>`}</span>
    ${small?`<small>${date(task.at)}</small>`:pill(task.status)}</button>`
  }
+ const review=r=>act('approval',t('approval')+' · '+r.type,'doc',r.id,'hReview')
+ function pendingGap(missing,partial){
+  const gaps=(missing||[]).map(k=>t(k==='approvals'?'approval':'tasks'))
+  const label=gaps.length?t('dataGap')+' · '+gaps.join(' · '):partial?t('pendingLimit'):''
+  return label?'<small class="hNotice" role="status">'+s(label)+'</small>':''
+ }
  function inbox(k){
   const attention=k==='attention',metrics=dash.metrics
   const rows=metrics[k]||[],reviews=attention?metrics.approvals||[]:[]
-  const amount=rows.length+reviews.length
-  const top=`<div class="row"><h2>${t(k)}${attention&&amount?' <small>'+amount+'</small>':''}</h2>${!attention?'<div class="aTools">'+act('briefing',msg('lib.briefing'),'doc')+sym('tasks',t('more'),'forward','done')+'</div>':''}</div>`
-  if(!metrics.trend)return top+empty(t('pendingData'))
-  if(!amount)return top+empty(msg(attention?'ui.youre_all_caught_up':'ui.results_will_appear_here_as_tasks_finish'),attention?'check':'library')
-  return top+`<div class="hLines">${[...rows.map(r=>line(r,true)),...reviews.map(r=>act('approval',t('approval')+' · '+r.type,'doc',r.id,'hReview'))].slice(0,limit(k)).join('')}</div>`
+  const amount=attention?(metrics.pendingCount??rows.length+reviews.length):rows.length
+  const gap=attention?pendingGap(metrics.pendingMissing??(!metrics.approvals&&dash.missing.includes('Paperclip')?['approvals']:[]),metrics.pendingPartial):''
+  const top=`<div class="row"><h2>${t(k)}${attention&&amount?' <small>'+(gap?'≥ ':'')+count(amount)+'</small>':''}</h2>${attention?sym('pending',t('more'),'forward'):'<div class="aTools">'+act('briefing',msg('lib.briefing'),'doc')+sym('tasks',t('more'),'forward','done')+'</div>'}</div>`+gap
+  if(!attention&&!metrics.trend)return top+empty(t('pendingData'))
+  if(!amount)return gap?top:top+empty(msg(attention?'ui.youre_all_caught_up':'ui.results_will_appear_here_as_tasks_finish'),attention?'check':'library')
+  return top+`<div class="hLines">${[...reviews.map(review),...rows.map(r=>line(r,true))].slice(0,limit(k)).join('')}</div>`
+ }
+ async function pending(page=1,size=10,stack=[0],body=dialog(t('attention'),busy(),'hMedium')){
+  body.back=()=>pending(page,size,stack)
+  try{
+   const data=await call('pending',{page,size,cursor:stack.at(-1)})
+   if(!body.isConnected)return
+   const gap=pendingGap(data.missing,data.partial)
+   const rows=data.items.map(r=>r.kind==='approval'?review(r):line(r)).join('')
+   body.innerHTML=gap+'<div class="hLines">'+(rows||(gap?'':empty(msg('ui.youre_all_caught_up'),'check')))+'</div>'+
+    Library.pager({page,size,data},true)+'<div class="hubControls">'+(stack.length>1?act('newer',t('newer'),'prev'):'')+
+    (!data.more&&data.cursor?act('older',t('older'),'next'):'')+'</div>'
+   Library.bindPages(body,(p,n)=>pending(p,n,stack))
+   body.querySelector('[data-hub=newer]')?.addEventListener('click',()=>pending(1,size,stack.slice(0,-1)))
+   body.querySelector('[data-hub=older]')?.addEventListener('click',()=>pending(1,size,[...stack,data.cursor]))
+   return body
+  }catch(e){return retry(body,e,()=>pending(page,size,stack,body))}
  }
  function place(){
   document.querySelectorAll('.hChart [data-xpos]').forEach(b=>{
@@ -192,7 +264,8 @@ window.Portal=(()=>{
   const viewCard=k=>{
    let contents
    if(k==='health')contents=healthCard()
-   else if(k==='team')contents=teamCard()
+   else if(k==='team')contents=!dash.people.length&&dash.missing.includes('Paperclip')?
+    '<section class="team"><h2>'+t('team')+'</h2>'+empty(t('pendingData'),'team',act('refresh',t('retry'),'refresh'))+'</section>':teamCard()
    else if(k==='trend')contents='<section class="trend">'+chart(dash.metrics)+'</section>'
    else if(k==='usage')contents='<section class="usage hCost">'+usage()+'</section>'
    else contents='<section class="summary">'+inbox(k)+'</section>'
@@ -203,12 +276,13 @@ window.Portal=(()=>{
   const h=dash.people.find(p=>p.role==='hermes')
   connectionState={online:!!h&&h.status!=='offline',failed:h?.status==='offline'}
   drawMembers()
+  if(draft)host.querySelectorAll('[data-card]>:not(.hEditBar,.hResizer)').forEach(el=>el.inert=true)
   $('.hHead .hubControls').innerHTML=(dash.partial||dash.missing.length?`<small>${t('partial')}</small>`:'')+(draft?
     act('reset',t('reset'),'refresh')+act('cancel',t('cancel'))+act('save',t('save'),'verify','','isBlue'):
     officeBtn()+act('edit',t('custom'),'grid4'))
   host.oncontextmenu=e=>{
    const c=e.target.closest('[data-card]')
-   if(!c||!dash)return
+   if(!c||!dash||saving||$('.hDash .trend [data-hub=refresh]'))return
    e.preventDefault()
    if(!draft){draft=structuredClone(layout);renderHome()}
    editPanel(c.dataset.card)
@@ -260,26 +334,42 @@ window.Portal=(()=>{
    ${['team','results','attention'].includes(k)?`<label>${t('count')}<input name="count" type="number" min="1" max="20" value="${limit(k)}" required></label>`:''}
    <div class="hubControls">${act('earlier',t('up'),'prev',k,'',pos===0?'disabled':'')}${act('later',t('down'),'next',k,'',pos===5?'disabled':'')}<button class="aBtn isBlue" type="submit">${t('save')}</button></div>
    </form>`,'hSmall')
-  body.querySelector('form').onsubmit=e=>{
-   e.preventDefault()
-   const width=e.target.querySelector('select').value
+  const form=body.querySelector('form')
+  form.panelChanged=()=>form.querySelector('select').value!==(draft.sizes[k]||'auto')||
+   !!form.elements.count&&+form.elements.count.value!==limit(k)
+  form.applyPanel=()=>{
+   if(!form.reportValidity())return false
+   const width=form.querySelector('select').value
    if(width==='auto')delete draft.sizes[k];else draft.sizes[k]=width
-   if(e.target.elements.count)draft.counts[k]=+e.target.elements.count.value
-   close();renderHome()
+   if(form.elements.count)draft.counts[k]=+form.elements.count.value
+   return true
+  }
+  form.onsubmit=e=>{
+   e.preventDefault();e.stopPropagation()
+   if(form.applyPanel()){close();renderHome()}
   }
  }
  function bills(rows,opts){
   const total=counts(rows)
   const table=aggregate(rows,group)
-  const partial=opts.missing.length>0||opts.legacyDays
+  const sources=sourceNotes(opts)
+  const partial=opts.missing.length>0||opts.legacyDays||sources.some(item=>item.gap)
   const amount=total.unpriced&&!total.priced&&!total.fee?t('noPrice'):partial&&!total.priced&&!total.fee?'—':cost(total)
   const tokens=(g,k)=>g.usageUnknown&&!g.usageKnown?'—':count(g[k])
-  const heading=g=>group==='day'?dayLabel(g.key):group==='agent'?status(g.key):g.key||t('unclear')
+  function heading(g){
+   if(group==='day')return dayLabel(g.key)
+   if(group!=='agent')return g.key||t('unclear')
+   const names=opts.names||{},name=names[g.key]
+   if(!name)return status(g.key)
+   return Object.values(names).filter(v=>v===name).length>1?name+' · '+g.key.slice(0,8):name
+  }
   return `<div class="hubControls hSplit">
    <div class="hTabs">${['model','agent','day'].map(k=>act('group',t(k),'',k,'',`aria-pressed="${k===group}"`)).join('')}</div>
    ${pick('days',t('usage'),[1,7,30].map(v=>[v,v===1?t('today'):t('days',{n:v})]),rateDays)}${act('plans',t('rates'),'settings')}</div>
    <div class="hTotals">${[['tokens',partial&&!total.usageKnown?'—':tokens(total,'total')],['incoming',partial&&!total.priced&&!total.metered?'—':cost(total,'metered')],['share',money(total.share)],[partial||total.unpriced&&(total.fee||total.priced)?'knownCost':'total',amount]].map(([k,label])=>`<div><small>${t(k)}</small><b>${label}</b></div>`).join('')}</div>
    ${opts.missing.length?`<p class="hNotice">${t('partial')} · ${s(opts.missing.join(' · '))}</p>`:''}
+    ${sources.length?'<p class="hNotice">'+sources.map(item=>s(item.text)).join('<br>')+'</p>':''}
+    ${rows.some(r=>r.included)?'<p class="hNotice">'+t('included')+'</p>':''}
    ${total.unpriced?`<p class="hNotice">${t('meterGap')}</p>`:''}
    ${total.usageUnknown?`<p class="hNotice">${t('tokenGap')}</p>`:''}
    ${opts.legacyDays?`<p class="hNotice">${t('legacyDays')}</p>`: ''}
@@ -289,12 +379,18 @@ window.Portal=(()=>{
    </tbody></table></div>`}${total.estimated?'<p class="hNotice">'+t('estimatedCost')+'</p>':''}`
  }
  let expanded=null
- async function breakdown(reset=true){
+ async function breakdown(reset=true,saved=false){
   if(reset){rateDays=7;group='model'}
   const body=dialog(t('breakdown'),busy(),'hWide')
-  if(rateDays===7&&bill)expanded=bill
-  else expanded=await call('usage',{days:rateDays})
-  if(body.isConnected)body.innerHTML=bills(expanded.rows,expanded)
+  try{
+   const result=await call('usage',{days:rateDays})
+   if(!body.isConnected)return
+   body.innerHTML=bills(result.rows,result)
+   expanded=result
+   return body
+  }catch(e){
+   return retry(body,saved?Error(t('ratesSaved')+' '+e.message):e,()=>breakdown(false,saved))
+  }
  }
  function plan(p={}){
   return `<fieldset class="hPlan"><div class="hFields">
@@ -317,15 +413,15 @@ window.Portal=(()=>{
     label:f.elements.label.value.trim(),fee:+f.elements.fee.value,start:f.elements.start.value,end:f.elements.end.value,
     members:[...f.querySelectorAll('[name=member]:checked')].map(r=>r.value)
    }))}
-   e.submitter.disabled=true
+   e.stopPropagation()
+   if(form.inert)return
+   form.inert=true
    try{
     await call('prices',{value:JSON.stringify(prices)})
-    if(!body.isConnected)return
-    bill=await call('usage',{days:7})
-    if($('.hCost')){$('.hCost').innerHTML=usage();place()}
-    if(body.isConnected)await breakdown(false)
-   }catch(err){warn(err)}
-   finally{if(e.submitter)e.submitter.disabled=false}
+    if($('.hCost'))updateBill()
+    if(body.isConnected)await breakdown(false,true)
+   }catch(err){if(body.isConnected)warn(err)}
+   finally{form.inert=false}
   }
  }
  async function listTasks(reset=false,offset=0){
@@ -334,7 +430,9 @@ window.Portal=(()=>{
     ${taskDay?act('tasks',t('showJobs'),'history'):pick('filter',t('status'),['all','todo','in_progress','in_review','done','blocked','backlog','cancelled'].map(v=>[v,t(v)]),filter||'all')}
     ${dash?.people.length?pick('agent',t('memberPerspective'),[['',t('showAll')],...dash.people.map(m=>[m.id,m.name])],owner):''}</div>
     <div id="hList">${busy()}</div>`,'hMedium')
-  const data=await call('tasks',{page:taskPage,size:taskSize,agent:owner,status:filter,day:taskDay})
+  let data
+  try{data=await call('tasks',{page:taskPage,size:taskSize,agent:owner,status:filter,day:taskDay})}
+  catch(e){retry(receipt.querySelector('#hList'),e,()=>listTasks(false,offset));return}
   if(!receipt.isConnected)return
   const list=receipt.querySelector('#hList')
   list.innerHTML=`${data.partial?`<small>${t('partial')}</small>`:''}<div class="hLines">${data.items.map(r=>line(r)).join('')||empty(t('noTasks'))}</div>
@@ -342,28 +440,48 @@ window.Portal=(()=>{
   Library.bindPages(list,(p,n)=>{taskPage=p;taskSize=n;listTasks().catch(warn)})
   receipt.scrollTop=offset
  }
- async function approval(id){
-  const body=dialog(t('approval'),busy(),'hMedium')
-  const row=await call('approval',{id})
-  if(!body.isConnected)return
-  body.innerHTML=`<article class="hText"><div class="hSplit"><small>${s([personLabel(row.agent),date(row.time,true)].filter(Boolean).join(' · '))}</small>${pill(row.status)}</div>
-   <h2>${s(row.kind)}</h2><div class="hLines">${row.items.map(r=>line(r)).join('')}</div>
-   <p class="hNotice">${t('approvalIn')}</p></article>`
+ async function approval(id,back,body=dialog(t('approval'),busy(),'hMedium',back?'pending-back':'')){
+  body.back=back
+  try{
+   const row=await call('approval',{id})
+   if(!body.isConnected)return
+   if(row.id&&row.id!==id)throw Error(msg('ui.target_missing'))
+   const canDecide=row.status==='pending'&&row.updatedAt&&row.id===id&&(row.summary||row.items.length)&&!row.itemsMissing
+   const summary=[row.kind,row.summary,personLabel(row.agent),date(row.time,true),id].filter(Boolean).join(' · ')
+   body.innerHTML=`<article class="hText"><div class="hSplit"><small>${s(summary)}</small>${pill(row.status)}</div>
+    <h2>${s(row.kind)}</h2>${row.itemsMissing?'<p class="hNotice">'+t('partial')+' · '+t('tasks')+'</p>':''}
+    <div class="hLines">${row.items.map(r=>line(r)).join('')}</div>
+    ${canDecide?'<div class="hubControls">'+act('reject',t('rejectItem'))+act('approve',t('approveItem'),'verify','','isBlue')+'</div>':row.status==='pending'?'<p class="hNotice">'+t('approvalIn')+'</p>':''}</article>`
+   body.decide=async decision=>{
+    const label=t(decision+'Item')
+    if(!await askConfirm(label+' · '+row.kind,summary,label)||!body.isConnected)return
+    body.inert=true
+    try{
+     const result=await api('members/approval',{id,decision,updatedAt:row.updatedAt,confirm:'1'})
+     if(result.id!==id||result.status!==(decision==='approve'?'approved':'rejected'))throw Error(t('decisionUnknown'))
+     if(body.isConnected)body.innerHTML='<p role="status">'+s(status(result.status))+'</p>'
+     if(view==='home')refresh()
+    }catch(e){retry(body,Error(t('decisionUnknown')+' '+e.message),()=>approval(id,back,body))}
+    finally{body.inert=false}
+   }
+   return body
+  }catch(e){return retry(body,e,()=>approval(id,back,body))}
  }
- async function detail(id,b,people=[],trail){
+ async function detail(id,b,people=[],trail,reuse){
   const via=b?.closest('.hDialogBody')?.trail
-  const chain=trail||{offset:via?.offset??b?.closest('.hDialogBody')?.scrollTop,list:!!b?.closest('#hList')||!!via?.list,ids:(via?.ids||[]).slice(-16)}
-  const parent=chain.ids.length?'task-back':chain.list?'tasks-back':''
-  const body=dialog(t('record'),busy(),'hMedium',parent)
+  const chain=trail||{back:via?.back||b?.closest('.hDialogBody')?.back,offset:via?.offset??b?.closest('.hDialogBody')?.scrollTop,list:!!b?.closest('#hList')||!!via?.list,ids:(via?.ids||[]).slice(-16)}
+  const parent=chain.ids.length?'task-back':chain.list?'tasks-back':chain.back?'pending-back':''
+  const body=reuse||dialog(t('record'),busy(),'hMedium',parent)
   body.trail={...chain,ids:[...chain.ids,id]}
+  body.back=chain.back
   let task
   try{
    task=await call('task',{id})
    if(!body.isConnected)return
    if(task.id!==id)throw Error(msg('ui.target_missing'))
   }catch(e){
-   if(body.isConnected)body.textContent=msg('ui.target_missing')
-   throw e
+   if(!body.isConnected)return
+   return retry(body,e,()=>detail(id,b,people,chain,body))
   }
   body.dataset.task=id
   if(active()){
@@ -428,7 +546,7 @@ window.Portal=(()=>{
   const stations=[{name:t('boss'),id:'boss'},...people]
   const workers=stations.map((p,index)=>({id:index?ids.indexOf(p.id):-1,busy:p.status==='busy',away:['offline','paused','unknown'].includes(p.status)}))
   const buttons=stations.map((p,i)=>{
-   const line=i?status(p.status):t('portrait')
+   const line=i?p.phase==='reconnect'?msg('ui.site_pending'):status(p.status):t('portrait')
    const title=p.name+' · '+line
    return `<button class="hSeat ${i?'':'hBoss'} ${s(p.status)}" data-hub="${i?'focus':'profile'}" data-value="${s(p.id)}" aria-label="${s(title)}" title="${s(title)}"
       aria-pressed="${focus===p.id}" draggable="${!!i}">
@@ -464,15 +582,25 @@ window.Portal=(()=>{
   const m=dash.people.find(p=>p.id===focus)
   const list=dash.activity.filter(r=>!m||(viewTab==='cooperation'?r.src&&r.agent&&r.src!==r.agent&&(r.src===m.id||r.agent===m.id):r.agent===m.id))
   const head=m?`<div class="hSplit"><h2>${s(m.name)}</h2><div class="hubControls">${act('byAuthor',t(m.role==='grok'?'grokWork':'byAuthor'),'book',m.role)}${sym('clear',t('showAll'),'close')}</div></div>
-    <div class="hSplit hMemberStatus">${pill(m.status)}${m.last?`<small>${t('lastSeen')} ${date(m.last,true)}</small>`:''}${dash.people.length>1?act('swap',t('switch'),'swap'):''}</div>
+    <div class="hSplit hMemberStatus">${m.phase==='reconnect'?livePill(msg('ui.site_pending'),'pending'):pill(m.status)}${m.last?`<small>${t('lastSeen')} ${date(m.last,true)}</small>`:''}${dash.people.length>1?act('swap',t('switch'),'swap'):''}</div>
     <div class="hTabs">${['mine','cooperation'].map(k=>act('activityTab',t(k),'',k,'',`aria-pressed="${viewTab===k}"`)).join('')}</div>`:
     `<div class="hSplit"><h2>${t('activity')}</h2>${sym('tasks',t('tasks'),'forward')}</div>`
-  box.innerHTML=head+`<div class="hFeed hLines">${list.map(r=>line(r)).join('')||empty(t(dash.missing.length?'pendingData':dash.people.length?'noTasks':'emptyTasks'),'team')}</div>`
+  const info=dash.activityLimited?'<div class="hSplit"><small>'+t('latestSample',{n:dash.activity.length})+'</small>'+act('full-activity',t('more'),'forward',m?.id||'')+'</div>':''
+  const html=head+info+`<div class="hFeed hLines">${list.map(r=>line(r)).join('')||empty(t(dash.missing.length?'pendingData':dash.people.length?'noTasks':'emptyTasks'),'team')}</div>`
+  if(box.previous!==html){
+   const pos=box.querySelector('.hFeed')?.scrollTop||0
+   const before=box.contains(document.activeElement)&&document.activeElement.dataset
+   box.innerHTML=box.previous=html
+   if(box.feedKey===focus+viewTab)box.querySelector('.hFeed').scrollTop=pos
+   box.feedKey=focus+viewTab
+   if(before)Array.from(box.querySelectorAll('button')).find(b=>b.dataset.hub===before.hub&&b.dataset.value===before.value)?.focus({preventScroll:true})
+  }
   document.querySelectorAll('.hSeat').forEach(b=>b.setAttribute('aria-pressed',String(focus===b.dataset.value)))
  }
  function roomHead(){
-  $('#hRoomHead').innerHTML=`<h2>${t('seats',{n:dash.people.length})}</h2>
+  const head=$('#hRoomHead'),html=`<h2>${t('seats',{n:dash.people.length})}</h2>
    <div class="hubControls">${act('motion',t(motion?'play':'stop'),motion?'play':'pause')}${sym('refresh',t('refresh'),'refresh')}</div>`
+  if(head.previous!==html)head.innerHTML=head.previous=html
  }
  function officeDraw(updateCanvas){
   roomHead();feed()
@@ -486,21 +614,39 @@ window.Portal=(()=>{
    roomResize.observe($('#hScene'))
   }
  }
+ function layoutError(region,e){
+  if(!region.isConnected)return
+  const heading=region.parentElement.querySelector('.hHead')
+  if(!heading)return
+  heading.querySelector('.hLayoutError')?.remove()
+  if(!e)return
+  const message=document.createElement('small')
+  message.className='hLayoutError';message.setAttribute('role','alert')
+  message.textContent=e.message;heading.append(message)
+ }
  async function seating(order,paused){
+  if(pendingSwap||!dash)return
+  const region=$('.hOffice')
+  layoutError(region)
+  pendingSwap=region.inert=true
   const current=seq
-  const saved=await call('layout',{scope:'seats',value:JSON.stringify({seats:order,paused})})
-  if(current!==seq||!dash)return
-  layout=dash.layout=saved
-  const rank=new Map(saved.seats.map((id,i)=>[id,i]))
-  dash.people.sort((a,b)=>(rank.get(a.id)??1e6)-(rank.get(b.id)??1e6))
-  motion=saved.paused;officeDraw(true)
+  try{
+   const saved=await call('layout',{scope:'seats',value:JSON.stringify({seats:order,paused})})
+   if(current!==seq||!dash)return
+   layout=dash.layout=saved
+   const rank=new Map(saved.seats.map((id,i)=>[id,i]))
+   dash.people.sort((a,b)=>(rank.get(a.id)??1e6)-(rank.get(b.id)??1e6))
+   motion=saved.paused;officeDraw(true)
+  }catch(e){
+   if(region.isConnected){pendingSwap=false;await refresh();layoutError(region,e)}
+  }finally{if(region.isConnected)pendingSwap=region.inert=false}
  }
  async function swap(a,b){
   if(!dash||pendingSwap||a===b)return
   const ids=dash.people.map(m=>m.id),i=ids.indexOf(a),j=ids.indexOf(b)
   if(Math.min(i,j)<0)return
-  pendingSwap=true;[ids[i],ids[j]]=[ids[j],ids[i]]
-  try{await seating(ids,motion)}finally{pendingSwap=false}
+  ;[ids[i],ids[j]]=[ids[j],ids[i]]
+  return seating(ids,motion)
  }
  function chooseDesk(){
   dialog(t('switch'),`<div class="hSwaps">${dash.people.filter(p=>p.id!==focus).map(p=>act('swapWith',t('seatTo',{name:p.name}),'swap',p.id)).join('')}</div>`,'hSmall')
@@ -510,9 +656,16 @@ window.Portal=(()=>{
   dialog(t('portrait'),busy(),'hProfile')
   return earlier()
  }
- async function earlier(){
+ async function earlier(saved=false){
   const body=modal.querySelector('.hDialogBody')
-  const res=await call('perspectives',{cursors})
+  let res
+  try{res=await call('perspectives',{cursors})}
+  catch(e){
+   if(!body.isConnected)return
+   if(seen.length)warn(e)
+   else retry(body,saved?Error(t('correctionSaved')+' '+e.message):e,()=>earlier(saved))
+   return
+  }
   if(!body.isConnected)return
   const known=new Set(seen.map(x=>x.uri))
   seen.push(...res.items.filter(x=>!known.has(x.uri)))
@@ -557,12 +710,21 @@ window.Portal=(()=>{
     <div class="hubControls">${act('resume',t('cancel'))}<button class="aBtn isBlue" type="submit">${t('save')}</button></div>
     </form>`,'hMedium','resume')
   body.querySelector('form').onsubmit=async e=>{
-   e.preventDefault()
-   e.submitter.disabled=true
+   e.preventDefault();e.stopPropagation()
+   const origin=body.closest('dialog'),form=e.target
+   const current=()=>origin===modal&&origin.open&&body.isConnected
+   if(form.inert)return
+   form.inert=true;origin.querySelector('.hAlert').hidden=true
    try{
-    await call('correct',{topic:original.topic,text:e.target.querySelector('textarea').value,evidence:original.uri})
-    if(body.isConnected){profileTab='timeline';seen=[];cursors='';dialog(t('portrait'),busy(),'hProfile');await earlier()}
-   }catch(err){warn(err)}finally{if(e.submitter)e.submitter.disabled=false}
+    await call('correct',{topic:original.topic,text:form.querySelector('textarea').value,evidence:original.uri})
+   }catch(err){
+    if(current())warn(err)
+    return
+   }finally{form.inert=false}
+   if(!current())return
+   profileTab='timeline';seen=[];cursors='';profileMissing=false
+   dialog(t('portrait'),busy(),'hProfile')
+   await earlier(true)
   }
  }
 
@@ -596,6 +758,7 @@ window.Portal=(()=>{
   holder.setAttribute('aria-pressed',String(stars))
   modal.querySelector('.hSearchInput input').placeholder=t(stars?'findSaved':'searchTip')
   searchMap=[]
+  box.innerHTML=busy()
   if(!stars)await ensureModelRoles()
   if(id!==searchSeq||!box.isConnected)return
   const quick=workEntries().filter(it=>it.name.toLowerCase().includes(q.toLowerCase()))
@@ -619,13 +782,14 @@ window.Portal=(()=>{
   box.innerHTML=((stars?'':group('go',quick,'quick','forward'))+group('people',info.people,'personFound','team')+group('chats',info.chats,'conversation','chat')+
    group('sessions',info.sessions,'codex','book')+group('tasks',info.tasks,'tasks','doc')+
    group('library',info.knowledge,'knowledge','book')+group('lock',info.credentials,'credentials','lock')||
-   empty(t('nothing'),'search'))+(info.missing?.length?`<small>${t('partial')} · ${s(info.missing.join(' · '))}</small>`:'')
+   empty(t(info.missing?.length?'pendingData':'nothing'),'search'))+(info.missing?.length?`<small>${t('partial')} · ${s(info.missing.join(' · '))}</small>`:'')
  }
  async function navigate(dest){
   if(dest!=='chat')return showPanel(dest)
   view=dest;await workspace()
  }
  async function openFound(index){
+  if(!searchMap[index])return
   const {type,r}=searchMap[index]
   close()
   if(type==='go')return showPanel(r.target)
@@ -635,13 +799,20 @@ window.Portal=(()=>{
    if(await navigate(type))return Library.locate(r)
    return
   }
+  if(type==='chats'&&!active())return warn(Error(t('enableChat')))
+  if(type==='sessions'&&memberRestricted())return warn(Error(msg('api.member_https')))
+  if((dirty()||unsavedPage())&&!await canLeave())return
   if(floating)await closeFloat();else await choiceQueue
   if(type==='chats'){
    current=mainId=r.id;thread=null;chatMode=r.persona==='workbench'?'workbench':'hermes';archive=false
    return navigate('chat')
   }
   chatMode='codex';await navigate('chat')
-  if($('#cxBoard')){selectedRoot=r.root;await selectConversation(r.id)}
+  if($('#cxBoard')){
+   const found=overviewData?.device?.threads.find(item=>item.id===r.id&&item.root===r.root&&!item.archived)
+   if(!found)return warn(Error(msg('ui.target_missing')))
+   selectedRoot=found.root;await selectConversation(found.id)
+  }
  }
  async function change(b){
   const v=b.value
@@ -664,6 +835,14 @@ window.Portal=(()=>{
    case 'plans':return plans()
    case 'newPlan':$('#hPlans').insertAdjacentHTML('beforeend',plan());$('#hPlans fieldset:last-child input')?.focus();return
    case 'removePlan':b.closest('fieldset').remove();return
+   case 'full-activity':{
+    if(await navigate('team')){
+     const selector=$('[data-hsel=who]')
+     if(v&&selector){selector.value=v;await activity(true)}
+     $('.recentWork')?.scrollIntoView({block:'start'})
+    }
+    return
+   }
    case 'refresh-activity':return activity()
    case 'older-batch':case 'recent-batch':{
     const pg=$('#cxLogBody').paging
@@ -681,19 +860,28 @@ window.Portal=(()=>{
    case 'tasks':filter=v;taskDay=b.dataset.day||'';owner='';return listTasks(true)
    case 'tasks-back':return listTasks(false,modal.querySelector('.hDialogBody').trail?.offset)
    case 'task-back':{
-    const {ids,list,offset}=modal.querySelector('.hDialogBody').trail
-    return detail(ids.at(-2),null,[],{list,offset,ids:ids.slice(0,-2)})
+    const {ids,list,offset,back}=modal.querySelector('.hDialogBody').trail
+    return detail(ids.at(-2),null,[],{list,offset,back,ids:ids.slice(0,-2)})
    }
-   case 'approval':return approval(v)
-   case 'edit':if(dash){draft=structuredClone(layout);renderHome()}return
+   case 'pending':return pending()
+   case 'pending-back':return b.closest('dialog').querySelector('.hDialogBody').back()
+   case 'approval':return approval(v,b.closest('.hDialogBody')?.back)
+   case 'approve':case 'reject':return b.closest('.hDialogBody').decide(k)
+   case 'edit':return customize()
    case 'panel':return editPanel(v)
-   case 'earlier':case 'later':shift(v,draft.cards[draft.cards.indexOf(v)+(k==='earlier'?-1:1)]);return editPanel(v)
-   case 'cancel':draft=null;return renderHome()
-   case 'reset':draft=defaults();return renderHome()
+   case 'earlier':case 'later':if(!b.form.applyPanel())return;shift(v,draft.cards[draft.cards.indexOf(v)+(k==='earlier'?-1:1)]);return editPanel(v)
+   case 'cancel':layoutError($('.hDash'));draft=null;return renderHome()
+   case 'reset':draft={...defaults(),seats:layout.seats,paused:layout.paused};return renderHome()
    case 'save':{
-    const valid=seq
-    const saved=await call('layout',{value:JSON.stringify(draft)})
-    if(valid===seq&&dash){draft=null;layout=dash.layout=saved;renderHome()}
+    const host=$('.hDash'),actions=$('.hHead .hubControls'),snapshot=draft
+    if(!snapshot||saving)return
+    layoutError(host)
+    host.inert=actions.inert=saving=true
+    try{
+     const saved=await call('layout',{value:JSON.stringify(snapshot)})
+     if(host.isConnected&&snapshot===draft){draft=null;layout=dash.layout=saved;renderHome()}
+    }catch(e){layoutError(host,e)}
+    finally{if(host.isConnected)host.inert=actions.inert=saving=false}
     return
    }
    case 'focus':focus=focus===v?'':v;viewTab='mine';return feed()
@@ -732,38 +920,72 @@ window.Portal=(()=>{
    e.preventDefault();search().catch(warn)
   }
  })
- async function refresh(){
-  const epoch=++seq
-  clearTimeout(timer)
-  const currentView=view
-  const alive=()=>epoch===seq&&currentView===view
-  if(currentView==='home'){
-   api('checks').then(r=>{if(alive()&&$('#health'))$('#health').innerHTML=healthItems(r)}).catch(e=>{if(alive())warn(e)})
-   call('usage',{days:7}).then(r=>{
-    if(!alive())return
-    bill=r;billError=null
-    if($('.hCost')&&!draft){$('.hCost').innerHTML=usage();place()}
-   }).catch(e=>{if(alive()&&$('.hCost')){billError=e;if(!draft)$('.hCost').innerHTML=fail(e)}})
+ async function health(){
+  const token=++healthSeq
+  const current=()=>token===healthSeq&&$('#health')
+  try{
+   const r=await api('checks')
+   if(!current())return null
+   $('#health').innerHTML=healthItems(r)
+   return $('.dashboard .health')
+  }catch(e){
+   if(current()){
+    const host=$('#health')
+    host.innerHTML=healthItems()
+    for(const item of host.querySelectorAll('.state')){
+     item.title=item.textContent+' · '+t('unknown')
+     item.setAttribute('aria-label',item.title)
+    }
+    host.insertAdjacentHTML('beforeend','<small role="alert">'+s(e.message)+'</small>')
+   }
+   throw e
   }
-  if(!['office','home'].includes(currentView))return
+ }
+ async function updateBill(){
+  const token=++billSeq
+  try{
+   const result=await call('usage',{days:7})
+   if(token!==billSeq)return
+   bill=result;billError=null
+  }catch(e){
+   if(token!==billSeq)return
+   bill=null;billError=e
+  }
+  if($('.hCost')&&!draft){$('.hCost').innerHTML=usage();place()}
+ }
+ async function refresh(){
+  if(pendingSwap||draft||!['office','home'].includes(view))return
+  const epoch=++seq,currentView=view
+  clearTimeout(timer)
+  const alive=()=>epoch===seq&&currentView===view
+  const loading=view==='home'?Promise.allSettled([health(),updateBill()]):null
   try{
    const data=await call('home')
    if(!alive()||draft||pendingSwap||dragSource)return
-   if(!dash)motion=motion||data.layout.paused
-   const updated=JSON.stringify(dash?.people)!==JSON.stringify(data.people)
-   const repaint=!dash||!!$('.hDash .trend [data-hub=refresh]')||updated||JSON.stringify(dash.metrics)!==JSON.stringify(data.metrics)||JSON.stringify(layout)!==JSON.stringify(data.layout)
+   const paused=data.layout.paused
+   const updated=!dash||dash.layout.paused!==paused||JSON.stringify(dash.people)!==JSON.stringify(data.people)
+   if(!dash||dash.layout.paused!==paused)motion=paused||(!dash&&motion)
+   const repaint=!dash||!!$('.hDash .trend [data-hub=refresh]')||updated||
+    ['days','missing','partial','metrics','layout'].some(k=>JSON.stringify(dash[k])!==JSON.stringify(data[k]))
    dash=data;layout=data.layout
    if(currentView==='office'){
     if(focus&&!data.people.some(p=>p.id===focus))focus=''
     officeDraw(updated)
    }else if(repaint)renderHome()
   }catch(e){
-   if(alive()){
+   if(alive()&&!draft&&!pendingSwap){
     const show=fail(e)
-    if(currentView==='office')$('#hActivity').innerHTML=show
-    else $('.hDash .trend').innerHTML=show
+    if(currentView==='office'){
+     const box=$('#hActivity')
+     box.previous='';box.innerHTML=show
+     if(!dash)$('#hScene').replaceChildren()
+    }else{
+     for(const card of document.querySelectorAll('.hDash .trend,.hDash .summary,.hDash .team'))card.innerHTML=show
+     $('.hHead [data-hub=edit]').disabled=true
+    }
    }
   }finally{
+   await loading
    if(alive())timer=setTimeout(()=>{if(!document.hidden&&!draft&&!pendingSwap)refresh().catch(warn);else later()},16000)
   }
  }
@@ -789,5 +1011,5 @@ window.Portal=(()=>{
   await listTasks(true)
   return $('#hList')
  }
- return {enteringOffice,tasks,member,detail,activity,teamLog,dashboard,office,searchButton,officeBtn,profileBtn,limit,members,mount,refresh,leave}
+ return {usageSummary,usage:breakdown,customize,dirty,pending,approval,health,enteringOffice,tasks,member,detail,activity,teamLog,dashboard,office,searchButton,officeBtn,profileBtn,limit,members,mount,refresh,leave}
 })()
