@@ -6,9 +6,9 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 
 ## 从零安装 · Install
 
-建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间，允许公网访问 TCP 80 和 443。首次安装联网下载镜像、工具和索引模型，需要直达本机的公网 IPv4。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。登录后可选配域名。安装前可查看 [install.sh](install.sh)。
+建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。需要能路由到本机的公网 IPv4 和可下载镜像、工具及索引模型的网络。默认使用 TCP 80 和 443，端口已占用时按提示输入可用端口，并在防火墙中放行。安装前可查看 [install.sh](install.sh)。
 
-Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
+Use Ubuntu 24.04 x86-64 with 30 GB free. The installer detects the public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Enter alternative ports if prompted and allow the chosen ports through your firewall. Review the script before running it as root.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh | sudo bash
@@ -18,14 +18,16 @@ curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh
 
 ### 进入工作台 · First sign-in
 
-1. 安装程序自动为公网 IP 申请 HTTPS 证书。请等到终端显示访问地址、账号与临时密码。打开 HTTPS 地址，登录后设置新密码。
-2. 确认时区。可以继续用 IP，也可以输入域名，先将域名的 A 记录指向这台服务器。在网页中选择自动申请或导入已有证书，保存后打开新地址。
-3. 导入时可一次选中完整证书链和私钥，支持 PEM、CRT、CER、DER、KEY 和 PFX/P12。单独的公开证书不能代替私钥。原文件带密码时按提示输入。以后在服务器设置中导出域名证书，默认的合并 PEM 可直接用于重装。含私钥的文件请妥善保管。自行导入的证书到期前请及时更新。
+1. 首次安装自动为公网 IP 申请 HTTPS 证书。首次签发失败时可以通过 HTTP 继续。按终端显示的完整地址访问，用临时密码登录并设置新密码。已有 HTTPS 站点不会因重跑安装或续期失败自动降级。
+2. 确认时区。可以继续用 IP，也可以输入域名，先将域名的 A 记录指向这台服务器。两种地址均可选择是否开启 HTTPS。切换访问地址后需重新登录。
+3. 开启 HTTPS 可选自动申请或导入。导入时一次选中完整证书链和对应私钥，支持 PEM、CRT、CER、DER、KEY 和 PFX/P12。原文件带密码时按提示输入。服务器设置可导出当前 IP 或域名证书。合并 PEM 含私钥，可直接用于同一地址重装，请妥善保管。手动证书需自行更换，到期前也可改用自动申请，验证成功后由 Caddy 管理新证书。
 4. 选择助手或暂不启用，按需设置模型、通道和成员。自动学习在知识库内单独开启。开启后，新对话和任务成果可交给提炼模型处理，可能产生模型费用。暂停不会删除已有经验，重新开启不会自动补扫历史。外部设备的历史同步需另外启用。
 
-如遇证书签发限流，请保留安装，按提示的时间重试同一命令。preview.10 若仍停在旧证书选择提示，可先退出旧安装器，再运行上方命令。
+**HTTP 不加密密码、证书私钥、模型密钥或对话内容。** 仅在可信网络中使用，建议先启用 HTTPS 再传输敏感信息。依赖 HTTPS 的远程成员接入会暂时停用。限流解除后可从服务器设置再次启用 HTTPS。
 
-The installer requests an HTTPS certificate for the public IP. Sign in at the printed HTTPS address and change the temporary password. You can keep the IP or add a domain and choose automatic issuance or import in the browser. For manual import, select the certificate chain and matching private key together, or a PKCS#12 file. Keep exported keys private and replace manually imported certificates before expiry. If rate limited, keep the installation and rerun the same command after the indicated time.
+自动申请和续期时，公网 TCP 80 要能到达知衍的 HTTP 入口。若 HTTP 改用 18080，可将公网 80 转发至本机 18080，或在原站点将 `/.well-known/acme-challenge/` 原路径转发至该入口并保留 Host。域名也可通过公网 TCP 443 直通知衍 HTTPS 端口进行 TLS-ALPN 验证。IP 自动验证使用 80。验证入口请保留供续期使用。日常访问可使用其他端口。无法提供验证入口时，可导入由其他方式取得的有效证书。
+
+Open the printed address and change the temporary password. Only initial IP issuance failure allows automatic HTTP fallback. HTTP exposes passwords, keys and messages in transit. Use a trusted network and enable HTTPS before sending sensitive information or connecting remote members. IP addresses and domains both support HTTPS. Use automatic issuance or import the matching chain and private key. Protect exported private keys. Replace manual certificates before expiry or switch to a new automatically managed certificate. Keep public TCP 80 forwarded to the HTTP port for validation and renewal. Domains can also use TCP 443 with TLS passthrough. Use the port in the printed URL when browsing.
 
 Choose an assistant or skip it. Models, channels and members can be managed later. Automatic learning is optional in Knowledge. New conversations and task results may be processed by the configured extraction provider and incur usage charges. Desktop history sync remains a separate choice.
 
@@ -76,7 +78,7 @@ New Weixin, Feishu and Telegram connections use your private chat on each platfo
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 支持从 preview.2 至 preview.7 R9、preview.10 和 preview.10-r2 更新。重跑安装命令会检查已安装文件，更新代码并重启相关服务。旧版本文件副本位于 `.local/preview.N-original`。 / Running the installer updates supported versions in place and restarts affected services.
+- 支持从 preview.2 至 preview.7 R9、preview.10、preview.10-r2、preview.11 和 preview.12 更新。重跑安装命令会检查已安装文件，更新代码并重启相关服务。旧版本文件副本位于 `.local/preview.N-original`。 / Running the installer updates supported versions in place and restarts affected services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`

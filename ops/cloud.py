@@ -22,12 +22,20 @@ SESSION=Path("/state/pairing-session")
 LABELS={"grok":"Grok Bot","dot":"Dots"}
 class Problem(Exception):pass
 
-def allowed():
-    u=urlsplit(ORIGIN)
+def public_origin():
+    return public_site.origin() if public_site.ENABLED else ORIGIN
+
+def https_origin(origin):
+    u=urlsplit(origin)
     return bool(u.scheme=="https" and u.hostname and not (u.username or u.password or u.path or u.query or u.fragment))
 
+def allowed():
+    return https_origin(public_origin())
+
 def operator_session(jar,company):
-    if not allowed():return
+    # Private bootstrap and the Hermes lifecycle use the stable installation
+    # identity even when the owner temporarily selects HTTP.
+    if not https_origin(ORIGIN):return
     cookie="; ".join(c.name+"="+c.value for c in jar if not c.is_expired())
     if not cookie:raise Problem("api.paperclip_login")
     tmp=SESSION.with_suffix(".new")
@@ -36,8 +44,8 @@ def operator_session(jar,company):
     os.chown(tmp,10001,10001)
     tmp.replace(SESSION)
 
-def management():
-    if not allowed():raise Problem("api.paperclip_url")
+def management(*,internal=False):
+    if not internal and not allowed():raise Problem("api.paperclip_url")
     if not SESSION.exists():raise Problem("api.paperclip_init")
     auth=json.loads(SESSION.read_text())
     if auth["origin"]!=ORIGIN:raise Problem("api.paperclip_reset")
@@ -307,19 +315,22 @@ def handle(db,op,data):
     return _handle(db,op,data)
 
 def _handle(db,op,data):
+    if op=="activity":return {"rows":activity(db)}
+    if not allowed():
+        if op=="pending":return {"items":[]}
+        if op=="state":return {"phase":"local"}
+        raise Problem("api.paperclip_url")
     if op=="pending":
-        public="https://"+public_site.active() if public_site.active() else ORIGIN
+        public=public_origin()
         rows=[]
         for slot,agent,name in db.execute("SELECT kind,agent,name FROM external_members"):
             until,binding,item=_pending.get(agent,(0,None,{}))
             if until>time.time() and item.get("endpoint")==public+"/mcp/runner":
                 rows.append(dict(kind=slot.split(":")[0],agent=agent,name=name,binding=binding))
         return {"items":rows}
-    if op=="activity":return {"rows":activity(db)}
     key=data.get("provider")
     if key not in LABELS:raise Problem("api.member_type")
     if op in ("list","read","send"):return direct_tasks(db,op,data)
-    if not allowed() and op=="state":return {"phase":"local"}
     previous=member(db,key,data.get("bot"))
     if key=="dot" and data.get("bot") and (not previous or data["bot"]!=previous[0]):
         raise Problem("api.connection_changed")
@@ -401,8 +412,7 @@ def _handle(db,op,data):
     info=call(path)
     b=info.get("binding") or {}
     if not info.get("enabled"):return {"phase":"disabled"}
-    domain=public_site.active()
-    public="https://"+domain if domain else ORIGIN
+    public=public_origin()
     if info.get("resourceUrl")!=public+"/mcp/runner":raise Problem("api.paperclip_host")
     if op=="invite" and "binding" not in info:raise Problem("api.connection_changed")
     if op=="invite" and (old is not None or info["binding"] is not None):
@@ -561,6 +571,7 @@ def run_reply(call,issue,latest_request=None):
 
 def direct_tasks(db,op,data,assistant=False):
     """Personal chat can follow the owner's and Hermes' work, never a peer's private delegation."""
+    if not allowed():raise Problem("api.paperclip_url")
     key=data["provider"]
     row=member(db,key,data.get("bot"))
     offline="api.grok_offline" if key=="grok" else "api.dot_offline"
@@ -625,6 +636,9 @@ def for_assistant(db,action,args):
     name,_,op=action.partition("_")
     key={"dots":"dot","grok":"grok"}.get(name)
     if not key or op not in ("list","send","read"):raise Problem("api.invalid")
+    if not allowed():
+        if op=="list":return {"phase":"local"}
+        raise Problem("api.paperclip_url")
     data={**args,"provider":key}
     if key=="grok" and not data.get("bot"):
         members=bots(db)
@@ -641,7 +655,6 @@ def for_assistant(db,action,args):
         return {**info,**direct_tasks(db,"list",data,True)}
     if op=="read":return direct_tasks(db,"read",data,True)
     import studio
-    if not allowed():raise Problem("api.paperclip_url")
     import delivery
     target=delivery.address(db)
     sent=direct_tasks(db,"send",data,True)
@@ -693,11 +706,13 @@ def verify_assistant(db,checked):
     import studio
     cfg=studio.config(db)
     rev=cfg.get("rev")
-    if not rev or rev==checked or not cfg.get("active") or not cfg.get("model") or not allowed():
+    # The private operator session is checked by management. Public member
+    # reachability does not determine whether Hermes can verify locally.
+    if not rev or rev==checked or not cfg.get("active") or not cfg.get("model"):
         return checked
     agent=read("team.json",{}).get("hermes")
     if not agent or not SESSION.exists() or not studio.report(cfg)["online"]:return checked
-    _,call=management()
+    _,call=management(internal=True)
     path="agents/"+agent
     current=call(path)
     if (current.get("adapterType")=="hermes_gateway" and current.get("lifecycleState")=="verifying"

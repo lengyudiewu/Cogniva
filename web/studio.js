@@ -136,7 +136,22 @@ function tick(fn,delay=1700){
  ticker=setTimeout(()=>{if(seq===generation)fn().catch(error)},delay)
 }
 async function refresh(){return Portal.refresh()}
+let dismissedHttpSite=''
+function httpSite(){
+ const site=state?.site
+ return site&&!siteSecure(site)?site.origin||site.domain||site.address||'http':''
+}
+function mountAccessNotice(){
+ const site=httpSite()
+ if(!site){dismissedHttpSite='';return}
+ if(site===dismissedHttpSite)return
+ $('#desk main').insertAdjacentHTML('afterbegin',`<div class="httpNotice" role="note">
+  <span>${msg('ui.http_notice')}</span>
+  ${act('configureHttp',msg('ui.http_configure'),'link')}
+  <button type="button" data-x="dismissHttp" aria-label="${msg('ui.close')}">×</button></div>`)
+}
 async function mounted(){
+ mountAccessNotice()
  clearTimeout(ticker)
  ensureModelRoles()
  if(view!=='chat'&&active()&&!$('#float'))root.insertAdjacentHTML('beforeend',`<div id="float">${workLauncher()}</div>`)
@@ -749,7 +764,8 @@ function assistantPage(){
  const bubble=$('.bubble')
  const reference=topicSelection.get($('.composer'))
  const object=reference?.object||currentObject(),{previous,feedback}=guides.get(current)||{}
- const info=JSON.stringify({actions,view:key,name,lang:locale,object,previous,feedback,overlay:bubble?position(bubble):null,sections})
+ const descriptions=httpSite()?{server:msg('ui.http_guidance')}:undefined
+ const info=JSON.stringify({actions,descriptions,view:key,name,lang:locale,object,previous,feedback,overlay:bubble?position(bubble):null,sections})
  return {name,info,object,reference}
 }
 
@@ -803,7 +819,7 @@ async function closeFloat(){
  if($('#start'))$('#float')?.remove()
  else if($('#float'))$('#float').innerHTML=workLauncher()
 }
-function resetChat(){rolesRequest=null;meta={};backSteps=[];guides.clear();located=null;modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
+function resetChat(){dismissedHttpSite='';rolesRequest=null;meta={};backSteps=[];guides.clear();located=null;modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
 function chatPage(){
  if(!chatMode||!active()&&['hermes','workbench'].includes(chatMode))chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
@@ -902,8 +918,13 @@ async function jump(fresh=false,promote=false){
  if(text&&$('.composer textarea'))$('.composer textarea').value=text
  $('.composer textarea')?.focus()
 }
+function lockedMember(key,id){
+ if(key!=='team'||!id||!httpSite())return false
+ const platform=id.split(':',1)[0]
+ return platform==='codex'||Object.hasOwn(providers,platform)
+}
 function pageActions(){
- return Object.fromEntries(workEntries().map(({target,name})=>[target,name]))
+ return Object.fromEntries(workEntries().filter(({target})=>!lockedMember(...target.split(':'))).map(({target,name})=>[target,name]))
 }
 // Session-local references only. No form values, transcripts or provider responses.
 const guides=new Map(),topicSelection=new WeakMap()
@@ -982,6 +1003,7 @@ function destination(value){
  const key=colon<0?value:value.slice(0,colon)
  let id=colon<0?'':value.slice(colon+1)
  if(id.includes('%')&&!id.includes('://'))try{id=decodeURIComponent(id)}catch{return {}}
+ if(lockedMember(key,id))return {key,id,item:null}
  const features=workFeatures()
  const item=Object.hasOwn(features,key)?features[key]:null
  // Object pages also resolve dynamic identifiers through their own locator.
@@ -1293,6 +1315,8 @@ async function manage(){
 }
 async function runX(b){
  const k=b.dataset.x,id=b.dataset.v
+ if(k==='configureHttp')return await window.openSiteSettings()
+ if(k==='dismissHttp'){dismissedHttpSite=httpSite();b.closest('.httpNotice')?.remove();return}
  if(k==='refresh')return refresh()
  if(k==='manage')return manage()
  if(k==='edit'){

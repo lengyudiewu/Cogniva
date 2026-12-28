@@ -2,8 +2,8 @@
 # Public bootstrap. Only the terminal receives the initial login details.
 set -Eeuo pipefail
 export LC_ALL=C.UTF-8
-version=v0.3.0-preview.12
-checksum=6a37d70dca0cb1a1f8d7b524895be9438086cd80dc76f070caf8aa89b3a434d5
+version=v0.3.0-preview.13
+checksum=2228a1cad851b9167619be818e6339a597e6d4dd7e4c8ccddef343edf555262b
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= spin= label= hint= failed=1
@@ -108,6 +108,79 @@ print(ip)'
 domain_ok() {
     [[ ${#1} -le 253 && $1 =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$ ]]
 }
+valid_port() {
+    [[ $1 =~ ^[1-9][0-9]{0,4}$ ]] && (( $1 <= 65535 ))
+}
+port_free() {
+    python3 -IB -c '
+import errno,socket,sys
+addresses=[(socket.AF_INET,"127.0.0.1")] if sys.argv[2]=="local" else [(socket.AF_INET,"0.0.0.0"),(socket.AF_INET6,"::")]
+for family,addr in addresses:
+    try:
+        with socket.socket(family) as sock:
+            sock.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1)
+            if family==socket.AF_INET6:
+                sock.setsockopt(socket.IPPROTO_IPV6,socket.IPV6_V6ONLY,1)
+            sock.bind((addr,int(sys.argv[1])))
+    except OSError as exc:
+        if exc.errno==errno.EADDRINUSE:sys.exit(1)
+        if family==socket.AF_INET6 and exc.errno in (errno.EAFNOSUPPORT,errno.EADDRNOTAVAIL):continue
+        sys.exit(2)
+' "$1" "$2"
+}
+choose_port() {
+    local protocol=$1 candidate=$2 other=$3 reserved=$4 rc
+    while :; do
+        if valid_port "$candidate" && [[ $protocol != local || $candidate -ge 1024 ]] && [[ $candidate != "$other" && $candidate != "$reserved" ]]; then
+            if port_free "$candidate" "$protocol"; then printf '%s\n' "$candidate"; return; else rc=$?; fi
+            [[ $rc == 1 ]] || return 1
+        fi
+        printf '  %s 端口 %s 已占用或不可用，请输入其他端口 / Choose another %s port: ' "$protocol" "$candidate" "$protocol" >/dev/tty
+        IFS= read -r candidate </dev/tty || return 1
+    done
+}
+access_ports() {
+    local http=80 https=443 internal=18231 extra= saved=
+    if [[ ! $prior ]]; then
+        http=$(choose_port HTTP 80 443 18231) || die '无法选择 HTTP 端口 / Cannot select HTTP port.'
+        https=$(choose_port HTTPS 443 "$http" 18231) || die '无法选择 HTTPS 端口 / Cannot select HTTPS port.'
+        internal=$(choose_port local 18231 "$http" "$https") || die '无法选择内部端口 / Cannot select local port.'
+    elif [[ -e $dir/.access-ports || -L $dir/.access-ports ]]; then
+        [[ -f $dir/.access-ports && ! -L $dir/.access-ports ]] || die '端口配置异常 / Invalid port configuration.'
+        read -r http https internal extra <"$dir/.access-ports" || die '端口配置不完整 / Incomplete port configuration.'
+    elif [[ -f $dir/.local/instance.json ]]; then
+        saved=$(python3 -IB -c '
+import json,sys
+from urllib.parse import urlsplit
+with open(sys.argv[1]) as f: state=json.load(f)
+print(state.get("httpPort",80), state.get("httpsPort",urlsplit(state.get("origin","")).port or 443), state.get("port",18231))
+' "$dir/.local/instance.json") || die '无法读取端口配置 / Cannot read port configuration.'
+        read -r http https internal extra <<<"$saved"
+    fi
+    valid_port "$http" && valid_port "$https" && valid_port "$internal" &&
+        [[ -z $extra && $http != "$https" && $internal != "$http" && $internal != "$https" && $internal -ge 1024 ]] ||
+        die '端口配置异常 / Invalid port configuration.'
+    export COGNIVA_HTTP_PORT="$http" COGNIVA_HTTPS_PORT="$https" COGNIVA_PORT="$internal"
+}
+site_command() {
+    docker compose -p cogniva -f compose.yaml exec -T web python -IB /app/ops/public_site.py "$1" </dev/null
+}
+probe_address() {
+    local authority
+    case "$current_url" in
+        https://*) public_port=$COGNIVA_HTTPS_PORT; default_port=443 ;;
+        http://*) public_port=$COGNIVA_HTTP_PORT; default_port=80 ;;
+        *) return 1 ;;
+    esac
+    authority=${current_url#*://}
+    public_host=${authority%%:*}
+    [[ $public_host == "$domain" ]] || domain_ok "$public_host" || return 1
+    if [[ $public_port == "$default_port" ]]; then
+        [[ $authority == "$public_host" || $authority == "$public_host:$public_port" ]]
+    else
+        [[ $authority == "$public_host:$public_port" ]]
+    fi
+}
 certificate_limit() {
     docker compose -p cogniva -f compose.yaml -f edge.yaml logs --no-log-prefix --tail 80 ingress 2>/dev/null |
         python3 -IB -c '
@@ -115,20 +188,24 @@ import sys,json,re,datetime as dt
 for line in reversed(sys.stdin.readlines()):
     try: entry=json.loads(line)
     except ValueError: continue
-    if entry.get("logger")!="tls.obtain": continue
-    if entry.get("identifier")!=sys.argv[1] and not entry.get("error","").startswith("["+sys.argv[1]+"]"): continue
-    error=entry.get("error","")
+    if not isinstance(entry,dict) or entry.get("logger")!="tls.obtain": continue
+    error=str(entry.get("error") or "")
+    if entry.get("identifier")!=sys.argv[1] and not error.startswith("["+sys.argv[1]+"]"): continue
     if not error:
         if "obtained" in entry.get("msg",""): break
         continue
-    if "rateLimited" not in error: break
+    if "rateLimited" not in error and not re.search(r"\b429\b",error):
+        print("ACME 签发失败 / Certificate issuance failed")
+        break
     match=re.search(r"retry after (\d{4}-\d\d-\d\d \d\d:\d\d:\d\d) UTC",error)
     if match:
         when=dt.datetime.fromisoformat(match[1]+"+00:00")
         if when>dt.datetime.now(dt.timezone.utc):
-            print(match[1]+" UTC / 北京时间 "+(when+dt.timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S"))
+            print("ACME 429 · Retry after "+match[1]+" UTC / 北京时间 "+(when+dt.timedelta(hours=8)).strftime("%Y-%m-%d %H:%M:%S"))
+        break
+    print("ACME 429 · 签发限流，请稍后重试 / Rate limited, retry later")
     break
-' "$domain"
+' "${public_host:-$domain}"
 }
 main() {
     local domain= prior= archive ip service i pending=
@@ -147,9 +224,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖 / Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配 / Check the installed version.'
-    elif command -v ss >/dev/null && [[ -n $(ss -H -ltn '( sport = :80 or sport = :443 )') ]]; then
-        die '端口 80 或 443 已占用 / Free TCP ports 80 and 443.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.12 || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配 / Check the installed version.'
     fi
     umask 077
     log=$(mktemp /var/log/cogniva-install.XXXXXXXX)
@@ -166,7 +241,7 @@ main() {
         [[ -f $dir/.https-pending && ! -L $dir/.https-pending ]] || die 'HTTPS 接续标记异常。'
         pending=$(cat "$dir/.https-pending")
         case "$pending" in
-            ip|choose|auto|import) ;;
+            first-ip|ip|choose|auto|import) ;;
             *" "*) domain_ok "${pending% *}" && [[ ${pending#* } =~ ^(auto|import)$ ]] || die 'HTTPS 接续标记异常。' ;;
             *) die '无法识别 HTTPS 接续标记。' ;;
         esac
@@ -221,6 +296,7 @@ main() {
         die '无效的公网地址 / Invalid address.'
     fi
     done_step
+    access_ports
     begin '下载并校验知衍 / Package ' '请检查 GitHub 连接与磁盘空间 / Check GitHub access and disk space.'
     if [[ $package_ready == 0 ]]; then
         if [[ -z $prior ]]; then
@@ -229,7 +305,7 @@ main() {
             [[ -z $volumes ]] || die '检测到已有数据卷，请先恢复原目录 / Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r12.tar.gz" -o "$archive"
+        quiet curl --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r13.tar.gz" -o "$archive"
         checkpoint 65
         printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过 / Checksum mismatch.'
         mkdir -m 700 "$work/app"
@@ -241,7 +317,8 @@ main() {
             hint='请检查旧版文件或备份目录 / Check the previous files or backup directory.'
             quiet python3 -I -B "$work/app/ops/upgrade.py" "$dir"
         else
-            printf 'ip\n' >"$work/app/.https-pending"
+            printf '%s %s %s\n' "$COGNIVA_HTTP_PORT" "$COGNIVA_HTTPS_PORT" "$COGNIVA_PORT" >"$work/app/.access-ports"
+            printf 'first-ip\n' >"$work/app/.https-pending"
             mv -T "$work/app" "$dir"
         fi
     fi
@@ -251,7 +328,8 @@ main() {
         printf '%s %s\n%s\n' "$version" "$domain" "$checksum" >"$work/release"
         mv -T "$work/release" .release
     fi
-    export SITE_DOMAIN="$domain" COGNIVA_SITE=1 COGNIVA_ORIGIN="https://$domain" COGNIVA_PORT=18231
+    export SITE_DOMAIN="$domain" COGNIVA_SITE=1 COGNIVA_ORIGIN="https://$domain"
+    if [[ $COGNIVA_HTTPS_PORT != 443 ]]; then export COGNIVA_ORIGIN="$COGNIVA_ORIGIN:$COGNIVA_HTTPS_PORT"; fi
     export COGNIVA_PAPERCLIP_ORIGIN="$COGNIVA_ORIGIN" COGNIVA_PROGRESS="$work/progress"
     begin '部署基础服务 / Services  ' '检查网络、磁盘和服务日志 / Check the log, disk space and registry access.'
     if ! quiet python3 -I -B install.py; then
@@ -268,15 +346,22 @@ main() {
     fi
     done_step
     local -a edge=(docker compose -p cogniva -f compose.yaml -f edge.yaml)
-    begin '配置安全访问 / HTTPS     ' '检查公网 IP、DNS 及 80/443 入站规则 / Check public IP, DNS and TCP 80/443.'
-    checkpoint 10 '启动 HTTPS 入口'
+    begin '检查访问入口 / Access    ' "请检查公网 IP、DNS 和端口 $COGNIVA_HTTP_PORT/$COGNIVA_HTTPS_PORT / Check IP, DNS and mapped ports."
+    if [[ -f .access-ports ]]; then mv -T .access-ports "$work/ports-saved"; fi
+    checkpoint 10 '启动访问入口'
     quiet "${edge[@]}" up -d --no-deps ingress certificates ||
         die '入口启动失败，请检查容器状态和端口占用。'
-    local code rc stage path marker target attempt
-    local -a probe=(curl -q --noproxy '*' -sS --max-time 6 --connect-to "$domain:443:127.0.0.1:443" -o "$work/probe" -w '%{http_code}')
+    local code timing result rc stage path marker target attempt current_url public_host public_port default_port
+    local eligible=0 tls_since=-1 fallback=
+    current_url=$(site_command origin) || die '无法读取当前访问地址 / Cannot read site URL.'
+    probe_address || die '访问地址与端口配置不一致 / Check the site URL and ports.'
+    if [[ $current_url == "$COGNIVA_ORIGIN" && $SITE_TYPE == ip && -f .https-pending && $(cat .https-pending) == first-ip ]]; then
+        eligible=1
+    fi
+    local -a probe=(curl -q --noproxy '*' -sS --max-time 6 -o "$work/probe" -w '%{http_code} %{time_appconnect}')
     local retry deadline=$((SECONDS+300))
     stage=1
-    checkpoint 25 "等待证书并检查后端"
+    checkpoint 25 "检查访问地址和后端"
     for ((i=1; ;i++)); do
         attempt="第 $i 次 · 剩余等待 $((deadline-SECONDS>0?deadline-SECONDS:0)) 秒"
         if ((stage==1)); then
@@ -285,22 +370,45 @@ main() {
             path=/; marker='Cogniva'; target='首页检查'
         fi
         rc=0
-        code=$("${probe[@]}" "$COGNIVA_ORIGIN$path" 2>>"$log") || rc=$?
+        result=$("${probe[@]}" --connect-to "$public_host:$public_port:127.0.0.1:$public_port" "$current_url$path" 2>>"$log") || rc=$?
+        read -r code timing <<<"$result"
+        # A completed TLS handshake, even with a stalled backend, ends fallback eligibility.
+        if ((eligible)) && [[ $code =~ ^[1-5][0-9][0-9]$ || $timing =~ [1-9] ]]; then
+            mv -T .https-pending "$work/tls-negotiated"
+            eligible=0
+        fi
         if ((rc)); then
             case $rc in
-                7) hint='本机 443 未接通，请检查入口容器。' ;;
+                7) hint="本机 $public_port 未接通，请检查入口容器。" ;;
                 35|60) hint="等待证书或 TLS 校验 (curl $rc)，请检查入口日志。" ;;
                 28) hint="$target 超时 (curl 28)，请检查入口和后端状态。" ;;
                 *) hint="$target 连接失败 (curl $rc)。" ;;
             esac
-            if retry=$(certificate_limit) && [[ -n $retry ]]; then
-                hint="证书签发限流 / ACME 429. 请保留安装，稍后重试 / Retry after $retry"
-                printf '%s\n' "$hint" >>"$log"
-                exit 1
+            if [[ $stage == 1 && $current_url == https://* &&
+                  ( $rc == 35 || $rc == 60 || ( $rc == 28 && $timing =~ ^0([.]0+)?$ ) ) ]]; then
+                # Give a restarting HTTPS site a second handshake before trusting old issuer logs.
+                if ((i==1 && !eligible)); then sleep 2; continue; fi
+                if ((tls_since<0 || rc==28)); then tls_since=$SECONDS; fi
+                retry=$(certificate_limit) || retry=
+                if [[ -n $retry ]] || ((rc!=28 && SECONDS-tls_since>=90)); then
+                    hint=${retry:-'TLS 握手持续失败 / TLS handshake failed repeatedly.'}
+                    printf '%s\n' "$hint" >>"$log"
+                    ((eligible)) || exit 1
+                    current_url=$(site_command initial-http) || die '无法切换 HTTP，请检查入口状态 / HTTP switch failed.'
+                    [[ $current_url == http://* ]] && probe_address || die 'HTTP 地址异常 / Invalid HTTP URL.'
+                    mv -T .https-pending "$work/http-selected"
+                    eligible=0
+                    fallback=$hint
+                    checkpoint 25 'HTTPS 暂不可用，正在验证 HTTP / Checking HTTP'
+                    deadline=$((SECONDS+120))
+                    continue
+                fi
+            else
+                tls_since=-1
             fi
             checkpoint "$((stage==1?25:85))" "$attempt|$hint"
         elif [[ $code != 200 ]] || ! grep -Fq "$marker" "$work/probe"; then
-            hint="HTTPS 已通，$target 未通过 (HTTP $code)。"
+            hint="入口已通，$target 未通过 (HTTP $code)。"
             checkpoint "$((stage==1?60:85))" "$attempt · $hint"
         elif ((stage==1)); then
             stage=2
@@ -309,7 +417,9 @@ main() {
         else
             done_step
             if [[ -f .https-pending ]]; then mv -T .https-pending "$work/https-complete"; fi
-            label='首次登录 / Sign in'
+            if [[ -n $fallback ]]; then printf '\n  %s\n  已启用 HTTP，请在服务器设置中重试 HTTPS。 / HTTP enabled. Retry HTTPS in server settings.\n' "$fallback"; fi
+            if [[ $COGNIVA_HTTP_PORT != 80 ]]; then printf '  自动签发与续期需将公网 TCP 80 转发到本机 %s / Forward public TCP 80 to this port for automatic certificates.\n' "$COGNIVA_HTTP_PORT"; fi
+            label='登录 / Sign in'
             hint='查看登录信息 / Run sudo python3 /opt/cogniva/install.py login-info'
             printf '\n  知衍已就绪 / Ready     %02d:%02d\n\n' "$((SECONDS/60))" "$((SECONDS%60))"
             python3 -I -B install.py login-info >/dev/tty

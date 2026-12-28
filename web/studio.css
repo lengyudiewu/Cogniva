@@ -336,3 +336,14 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .stepActions .link{font-size:13px;min-height:30px}
 .stepActions .link:last-child{color:#526582}
 .composer button.stepTopic{max-width:100%;width:auto;border-radius:8px;color:#284dbb;background:#edf3ff;font-size:13px;padding:6px 10px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+
+.httpNotice{display:flex;align-items:center;gap:10px;flex:none;margin-bottom:12px;padding:3px 8px 3px 12px;border-radius:9px;background:#fff4da;color:#795017;font-size:13px;line-height:1.45}
+.httpNotice .link{margin-left:auto;white-space:nowrap;font-size:inherit}
+.httpNotice button:last-child{min-width:32px;min-height:32px;color:inherit;font-size:20px}
+main:has(.httpNotice):has(.chatShell){display:flex;flex-direction:column;height:100svh}
+main:has(.httpNotice) .chatShell{flex:1;min-height:0}
+main:has(.chatShell) .httpNotice,main:has(.cxPage) .httpNotice{margin-bottom:0;border-radius:0}
+@media(max-width:850px){
+ .httpNotice{margin-left:42px;gap:5px;padding-inline:7px 2px;font-size:12px}
+ main:has(.chatShell) .httpNotice,main:has(.cxPage) .httpNotice{margin-left:54px}
+}

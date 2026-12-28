@@ -36,8 +36,12 @@ class Install(unittest.TestCase):
         self.assertLess(script.index("mv -T .https-pending"), script.index("login-info >/dev/tty"))
         caddy = (ROOT / "Caddyfile").read_text()
         http = caddy.split("http:// {", 1)[1].split("\n}", 1)[0]
-        self.assertIn("redir", http)
-        self.assertNotIn("reverse_proxy", http)
+        self.assertIn("auto_https disable_redirects", caddy)
+        self.assertIn("reverse_proxy web:8080", http)
+        self.assertIn("header_up X-Cogniva-Protocol {http.request.scheme}", http)
+        self.assertIn("respond @private 404", http)
+        self.assertIn("/mcp/*", http)
+        self.assertNotIn("paperclip:", http)
         self.assertIn("profile shortlived", caddy)
         self.assertIn("admin unix//", caddy)
 
@@ -225,6 +229,8 @@ class Web(unittest.TestCase):
         request("site/export", 403)
         request("password", new=new, confirm=new)
         self.assertEqual(request("site", domain="desk.example", mode="auto")["domain"], "desk.example")
+        request("site/export", 401, domain="1.1.1.1")
+        request("login", username="admin", password=new)
         request("site/export", 400, domain="1.1.1.1")
         request("zone", zone="UTC")
         request("logout")

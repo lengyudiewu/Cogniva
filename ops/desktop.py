@@ -3,6 +3,7 @@ import ntpath, hashlib, json, secrets, time, uuid
 from urllib.error import HTTPError
 from urllib.request import Request, build_opener, ProxyHandler
 from locker import vault, team_key
+import public_site
 
 class Problem(Exception):pass
 
@@ -25,6 +26,9 @@ def init(db):
     for table,column,default in [("desktop","mode",""),("desktop","team",""),("desktop","feed",""),("desktop","feed_status",""),("desktop","models","[]"),("jobs","model",""),("desktop","folders","null"),("jobs","can_steer",""),("desktop","choices","[]"),("jobs","effort",""),("jobs","speed","")]:
         if not any(row[1]==column for row in db.execute("PRAGMA table_info("+table+")")):
             db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT '{default}'")
+
+def remote_enabled():
+    return not public_site.ENABLED or public_site.secure()
 
 def device(db,slot=1):
     return db.execute("SELECT * FROM desktop WHERE slot=?",(slot,)).fetchone()
@@ -104,6 +108,9 @@ def assign(c,agent,prompt,suffix="",*,parent=None):
     return pc(c,"companies/"+c["company"]+"/issues",fields)
 
 def handle(db,action,f,origin="web",*,followup=None):
+    if not remote_enabled():
+        if action=="status":return {"device":None,"tasks":[]}
+        raise Problem("api.member_https")
     if action=="status":return snapshot(db,origin=="web")
     if action=="approve" and origin=="web":
         db.execute("BEGIN IMMEDIATE")
@@ -205,7 +212,7 @@ def team_models(d):
 
 def wake(db,run):
     # Hold the native HTTP adapter run while the outbound desktop processes its issue.
-    if not run:return
+    if not run or not remote_enabled():return
     run=str(uuid.UUID(run))
     c=vault("paperclip-codex")
     heartbeat=pc(c,"heartbeat-runs/"+run)
@@ -356,6 +363,7 @@ def permissions(f,roots):
     return mode,"yes" if team and roots==["*"] else ""
 
 def poll(db,f,secret):
+    require(remote_enabled(),"api.member_https")
     require(isinstance(secret,str) and len(secret)==64,"api.identity")
     key=hashlib.sha256(secret.encode()).hexdigest()
     roots=f.get("roots",[])

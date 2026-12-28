@@ -96,6 +96,12 @@ main:has(.cxPage){height:100dvh;display:flex;flex-direction:column;position:rela
 .memberBox,.recentWork{background:white;border:1px solid var(--line);padding:23px 24px;border-radius:18px}
 .memberBox,.memberBox .localBox{display:flex;flex-direction:column;min-width:0;flex:1}
 .memberHead,.memberActions{display:flex;gap:12px;align-items:center}
+.memberBox:has(.httpsMember),.enrollGrid .localBox:has(.httpsMember){background:#f6f7f9;border-color:#e2e6ed;color:#546174}
+.httpsMember img{filter:grayscale(1);opacity:.65}
+.memberBox .httpsMember{margin-bottom:16px}
+.flow .enrollGrid .localBox:has(.httpsMember){display:flex;flex-wrap:wrap;align-items:center;gap:8px}
+.enrollGrid .httpsMember{flex:1 1 148px}
+.flow .enrollGrid .httpsMember+.memberActions{margin:0 0 0 auto}
 .memberHead>div:first-of-type{min-width:0;flex:1}
 .memberHead h2,.memberState b{overflow-wrap:anywhere}
 .memberHead .cxMark,.memberHead .portrait{width:44px;height:44px}

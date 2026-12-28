@@ -1,7 +1,7 @@
 """Single-owner Cogniva web service. Business integrations run separately."""
 import studio
 import desktop, cloud, i18n, public_site
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 from functools import lru_cache
 import hashlib
 import hmac
@@ -129,17 +129,26 @@ def checks():
 def digest(token):
     return hashlib.sha256(token.encode()).hexdigest()
 
+def cookie_name(origin):
+    # Browsers won't let HTTP replace a Secure cookie left on the same host.
+    return COOKIE+"_http" if origin.startswith("http://") and public_site.ENABLED else COOKIE
+
+def session_key(origin,token):
+    return digest(origin+"|"+token)
+
 def read_session(env):
     jar=SimpleCookie()
     try:
         jar.load(env.get("HTTP_COOKIE",""))
     except CookieError:
         return ""
-    return digest(jar[COOKIE].value) if COOKIE in jar else ""
+    origin=env.get("cogniva.origin","")
+    name=cookie_name(origin)
+    return session_key(origin,jar[name].value) if name in jar else ""
 
-def cookie(key):
-    secure="; Secure" if ORIGIN.startswith("https://") else ""
-    return ("Set-Cookie",f"{COOKIE}={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL if key else 0}{secure}")
+def cookie(key,origin):
+    secure="; Secure" if origin.startswith("https://") else ""
+    return ("Set-Cookie",f"{cookie_name(origin)}={key}; Path=/; HttpOnly; SameSite=Strict; Max-Age={TTL if key else 0}{secure}")
 
 class Failure(Exception):
     def __init__(self,status,message,params=None):
@@ -160,15 +169,15 @@ def verify_owner(db,password,now,username="admin",*,reauth=False):
         raise Failure(401,"api.login_invalid")
     db.execute("UPDATE owner SET failures=0,until=0")
 
-def login(db,form,now):
+def login(db,form,now,origin):
     verify_owner(db,form.get("password",""),now,form.get("username",""))
-    return new_session(db,now)
+    return new_session(db,now,origin)
 
-def new_session(db,now):
+def new_session(db,now,origin):
     sid=secrets.token_urlsafe(32)
     db.execute("DELETE FROM sessions WHERE expires<=? OR idle_until<=?",(now,now))
-    db.execute("INSERT INTO sessions SELECT ?,?,?+idle_minutes*60 FROM owner",(digest(sid),now+TTL,now))
-    return {"ok":True},[cookie(sid)]
+    db.execute("INSERT INTO sessions SELECT ?,?,?+idle_minutes*60 FROM owner",(session_key(origin,sid),now+TTL,now))
+    return {"ok":True},[cookie(sid,origin)]
 
 def current(db,sid):
     now=int(time.time())
@@ -224,13 +233,14 @@ def api(env,path):
             raise Failure(400,"api.format")
     if not change and path=="/api/health":
         return {"status":"ok"},[]
+    origin=env.get("cogniva.origin","")
     sid=read_session(env)
     with connect() as db:
         if change and path=="/api/login":
-            return login(db,form,int(time.time()))
+            return login(db,form,int(time.time()),origin)
         if change and path=="/api/logout":
             db.execute("DELETE FROM sessions WHERE key=?",(sid,))
-            return {},[cookie("")]
+            return {},[cookie("",origin)]
         row=current(db,sid)
         if path=="/api/session" and not change:
             return {"remaining":row["remaining"],"idle_minutes":row["idle_minutes"]},[]
@@ -256,7 +266,12 @@ def api(env,path):
         if change and path in ("/api/site","/api/site/export"):
             try:
                 if path=="/api/site/export":return public_site.download(form),[]
-                return public_site.apply(form.get("domain",""),form),[]
+                previous=public_site.origin()
+                site=public_site.apply(form.get("domain",""),form)
+                if site["origin"]!=previous:
+                    db.execute("DELETE FROM sessions")
+                    return site,[cookie("",origin)]
+                return site,[]
             except public_site.Problem as exc:raise Failure(400,str(exc))
         if change and path.startswith("/api/migration/"):
             import migration
@@ -334,7 +349,7 @@ def api(env,path):
             if cfg.get("active"):result["assistant"]=studio.passed(cfg)
             return result,[]
         if change and path=="/api/finish":
-            if desktop.device(db) and not desktop.recent(desktop.device(db)):
+            if not env.get("cogniva.restricted") and desktop.device(db) and not desktop.recent(desktop.device(db)):
                 raise Failure(409,"api.reconnect")
             if row["step"] not in ("check","verify") or not row["zone"]:
                 raise Failure(409,"api.choose")
@@ -353,11 +368,11 @@ def api(env,path):
                     if hmac.compare_digest(encode(new,owner["salt"]),owner["digest"]):
                         raise Failure(400,"api.password_reused")
                     rotate(db,new)
-                    return new_session(db,int(time.time()))
+                    return new_session(db,int(time.time()),origin)
                 if not hmac.compare_digest(encode(form.get("old",""),owner["salt"]),owner["digest"]):
                     raise Failure(400,"api.password_wrong")
                 rotate(db,new)
-                return {},[cookie("")]
+                return {},[cookie("",origin)]
             if path=="/api/zone":
                 zone=form.get("zone","")
                 if zone not in ZONES:
@@ -383,6 +398,33 @@ def api(env,path):
 def asset(name):
     return (BASE/"web"/name).read_bytes()
 
+def entry(env,host):
+    # Caddy overwrites the protocol header. Direct container health probes have no proxy headers.
+    scheme=env.get("HTTP_X_COGNIVA_PROTOCOL",env.get("HTTP_X_FORWARDED_PROTO"))
+    selected=public_site.origin() if public_site.ENABLED else ORIGIN
+    target=urlsplit(selected)
+    if not selected:
+        name,sep,number=host.partition(":")
+        if name not in ("127.0.0.1","localhost") or (sep and not (number.isdecimal() and 0<int(number)<65536)):
+            raise Failure(403,"api.host")
+        return "http://"+host,None
+    if not scheme and "HTTP_X_COGNIVA_PROTOCOL" not in env:
+        if env["PATH_INFO"]=="/api/health" and host==urlsplit(ORIGIN).netloc:
+            return ORIGIN,None
+        scheme=target.scheme
+    if scheme not in ("http","https"):raise Failure(403,"api.host")
+    if public_site.ENABLED:
+        number=public_site.port(scheme,selected)
+        allowed=(public_site.BASE,target.hostname)
+    else:
+        number=target.port or (443 if scheme=="https" else 80)
+        allowed=(target.hostname,)
+    for name in allowed:
+        candidate=public_site.address(name,scheme,number)
+        if host.lower() in (urlsplit(candidate).netloc,name+":"+str(number)):
+            return candidate,selected if scheme!=target.scheme else None
+    raise Failure(403,"api.host")
+
 def app(env,start):
     path=env["PATH_INFO"]
     headers=[("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
@@ -394,6 +436,8 @@ def app(env,start):
     kind="application/json; charset=utf-8"
     try:
         host=env.get("HTTP_HOST","")
+        if host=="web:8080" and ("HTTP_X_COGNIVA_PROTOCOL" in env or "HTTP_X_FORWARDED_PROTO" in env):
+            raise Failure(403,"api.host")
         if host=="web:8080" and path=="/internal/knowledge/v1/embeddings":
             import vector_api
             return vector_api.relay(env,start,connect)
@@ -406,9 +450,14 @@ def app(env,start):
         if host=="web:8080" and path.startswith("/internal/team/"):
             import team
             return team.upstream(env,start,connect)
+        if path=="/internal/member-access" and host=="web:8080":
+            start("204 No Content" if public_site.secure() else "403 Forbidden",headers)
+            return [b""]
         if path=="/internal/certificate" and host=="web:8080":
             name=parse_qs(env.get("QUERY_STRING","")).get("domain",[""])[0]
-            start("200 OK" if public_site.authorized(name) else "403 Forbidden",headers)
+            # Only DNS names use on-demand TLS. IPs have a separate short-lived issuer.
+            allowed=public_site.valid(name) and public_site.authorized(name)
+            start("200 OK" if allowed else "403 Forbidden",headers)
             return [b""]
         if host=="web:8080" and path=="/api/desktop/hermes" and env["REQUEST_METHOD"]=="POST":
             from locker import desktop_key
@@ -434,15 +483,20 @@ def app(env,start):
                 with connect() as db:desktop.wake(db,env.get("HTTP_X_PAPERCLIP_RUN_ID",""))
             start("200 OK",headers)
             return [b""]
-        if ORIGIN:
-            if host!=ORIGIN.split("//",1)[1] and (not host or host!=public_site.active()):
-                raise Failure(403,"api.host")
-        elif host.split(":")[0] not in ("127.0.0.1","localhost"):
-            raise Failure(403,"api.host")
+        expected,redirect=entry(env,host)
+        if redirect:
+            # Never replay POST data or carry a secret query across a protocol switch.
+            start("303 See Other",headers+[("Location",redirect+"/")])
+            return [b""]
+        env["cogniva.origin"]=expected
+        restricted=public_site.ENABLED and expected.startswith("http://")
+        env["cogniva.restricted"]=restricted
+        if restricted and (path.startswith("/api/desktop/") or
+                path.startswith("/api/codex/") and path not in ("/api/codex/status","/api/codex/forget")):
+            raise Failure(403,"api.unauthorized")
         if path=="/api/desktop/tools":
             import team
             return team.desktop_gateway(env,start,connect)
-        expected=("https://" if ORIGIN else "http://")+host
         if env.get("HTTP_ORIGIN",expected)!=expected:
             raise Failure(403,"api.origin")
         if path=="/locales.js" and env["REQUEST_METHOD"]=="GET":

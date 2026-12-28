@@ -9,10 +9,16 @@ const ongoing=t=>!['done','failed','stopped'].includes(t.state)
 const shortPath=x=>x.split(/[\\/]/).filter(Boolean).pop()||x
 const cxMark='<img class="cxMark" src="/codex.png" alt="">'
 const cxTime=t=>new Date(t*1000).toLocaleString('zh-CN',{timeZone:state.zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+const memberRestricted=()=>!!state.site&&!siteSecure(state.site)
+function restrictedCard(k){
+ const pc=k==='codex'
+ return `<div class="memberHead httpsMember">${pc?cxMark:memberMark(k)}<div><h2>${pc?msg('ui.local_codex'):providers[k].name}</h2><small role="status">${msg('api.member_https')}</small></div></div>
+ <div class="memberActions">${deskButton('https',msg('join.configureHttps'),'softBtn')}</div>`
+}
 function connectPane(){return '<div class="localBox" id="cxBinding"></div>'}
 function enrollment(){
  const assistant=cfg().active?`<section class="localBox"><div class="memberHead">${portrait()}<div><h2>${esc(cfg().profile?.name||'Hermes')}</h2><small>Hermes · ${msg('join.managed')}</small></div>${livePill(msg('join.joined'),'good')}</div></section>`:''
- frame(`<p class="lead">${msg('ui.connect_members_now_or_add_them_later')}</p><div class="enrollGrid">${assistant}${connectPane()}${memberGrid(false)}</div>
+ frame(`<p class="lead">${msg(memberRestricted()?'join.later':'ui.connect_members_now_or_add_them_later')}</p><div class="enrollGrid">${assistant}${connectPane()}${memberGrid(false)}</div>
  <div class="row actions">${cfg().active?deskButton('channels',msg('ui.back')):("<button class=\"link\" data-act=\"back\">"+msg('ui.back')+"</button>")}${deskButton('verify',msg('ui.check_settings_2')+icon('arrow',16),'primary')}</div>`,msg('ui.connect_members'),5)
  $('#cxBinding').innerHTML=`<div class="memberHead">${cxMark}<div><h2>${msg('ui.local_codex')}</h2></div>${livePill(msg('ui.checking'),'pending')}</div>`
  loadMembers()
@@ -30,6 +36,7 @@ const refreshControl=()=>deskButton('refresh',refreshMark+msg('ui.check_again'),
 const livePill=(status,kind='')=>`<span class="connPill ${kind}" role="status">${status}</span>`
 function chatTabs(){
  const choices={hermes:[portrait(),cfg().profile?.name||msg('ui.personal')],workbench:[workPortrait(),cfg().workName||msg('ui.role_workbench')],codex:[cxMark,'Codex'],dot:[memberMark('dot'),'Dots'],grok:[memberMark('grok'),'Grok Bot']}
+ if(memberRestricted()&&active()){delete choices.codex;delete choices.dot;delete choices.grok}
  if(!active()){delete choices.hermes;delete choices.workbench}
  const item=k=>choices[k][0]+'<span>'+esc(choices[k][1])+'</span>'
  return `<details class="agentMenu"><summary aria-label="${msg('ui.chat_with')}">${item(choices[chatMode]?chatMode:active()?'hermes':'codex')}${icon('expand',16)}</summary>
@@ -60,6 +67,7 @@ async function assistantHealth(){
 const readingHistory=Symbol('readingHistory')
 const cxLoading=label=>`<div class="cxLoading" role="status"><i class="runningMark" aria-hidden="true"></i>${esc(label)}</div>`
 function codexPage(){
+ if(memberRestricted())return '<section class="memberBox">'+restrictedCard('codex')+'</section>'
  return `<div class="cxPage"><div class="cxWorkspace" id="cxBoard"><div class="cxRail">
  <div class="row"><h2>${msg('ui.chats')}</h2></div>${chatTabs()}
  <div id="cxBinding" hidden></div>
@@ -382,7 +390,7 @@ async function memberTarget(id,valid=()=>true){
  const [k,agent,...extra]=id.split(':')
  const card=$('[data-platform="'+k+'"]')
  if(!card||extra.length)return null
- if(agent===undefined)return card
+ if(agent===undefined||memberRestricted())return card
  if(!/^[a-z0-9_-]{1,100}$/i.test(agent))return null
  const current=memberContext()
  if(current?.id===id)return current.phase==='error'?null:$('#cloudGuide')
@@ -412,6 +420,7 @@ function cloudPill(phase){
  return livePill(memberPhase[phase]||msg('ui.pending'),phase==='ready'?'good':['error','expired','rejected','recovery'].includes(phase)?'bad':['local','new','disabled'].includes(phase)?'':'pending')
 }
 function cloudCard(k,s,full){
+ if(memberRestricted())return restrictedCard(k)
  const p=providers[k],ready=s.phase==='ready'
  return `<div class="memberHead">${memberMark(k)}<div><h2>${p.name}</h2><small>${esc(s.name||p.host)+(s.shared?' · '+msg('guide.unified'):'')}</small></div>${cloudPill(s.phase)}</div>
  ${full?`<div class="memberState"><small>${msg('ui.environment')}</small><b>${p.host} ${msg('ui.cloud')}</b><small>${msg('ui.activity')}</small><b>${ready?s.busy?msg('ui.working'):msg('ui.idle'):msg('ui.pending_2')}</b></div>`:''}
@@ -422,6 +431,7 @@ function cloudCard(k,s,full){
 }
 function detect(k){return detectCloud(k,()=>true)}
 async function detectCloud(k,valid,expected=''){
+ if(memberRestricted())return {phase:'local'}
  const epoch=sessionEpoch,page=generation
  const node=document.querySelector('[data-platform="'+k+'"]')
  const serial=node?(node.readSeq=(node.readSeq||0)+1):0
@@ -742,6 +752,10 @@ async function syncDesk(pcOnly=false){
  if(!pcOnly&&!$('#cxBoard')&&!$('#cxDialog[open]')&&due)loadMembers()
  if(view==='team'&&(!binding.innerHTML||Date.now()-healthAt>30000))assistantHealth()
  const seq=++latestDesk
+ if(memberRestricted()){
+  if(!binding.querySelector('.httpsMember'))binding.innerHTML=restrictedCard('codex')
+  return
+ }
  try{
   const data=await desktopApi('status')
   if(seq!==latestDesk||!binding.isConnected)return
@@ -800,7 +814,7 @@ function guide(){
   return
  }
  if(!state.desktopHash)throw Error(msg('ui.codex_connector_missing_check_installation'))
- const base=location.origin
+ const base=state.site?.origin||location.origin
  if(!/^(?:https:\/\/[a-z0-9.-]+|http:\/\/(?:127\.0\.0\.1|localhost))(?::\d+)?$/i.test(base)||!/^[a-f0-9]{64}$/i.test(state.desktopHash))throw Error(msg('api.host'))
  cxModal(msg('ui.connect_local_codex'),`<div id="cxGuide">
   <label>${msg('join.scope')}<select id="joinScope">
@@ -864,6 +878,7 @@ root.addEventListener('click',async e=>{
  if(!b||b.disabled)return
  const {desk:k,id}=b.dataset
  try{
+ if(k==='https')return await window.openSiteSettings()
  if(k==='retry-list'){
   $('#cxOpening').innerHTML=cxLoading(msg('ui.loading_chat_list'))
   return await syncDesk()
@@ -1036,6 +1051,7 @@ document.addEventListener('keydown',e=>{
 
 // Use the signed-in owner's outstanding invite and Paperclip's native consent.
 async function pairPage(id,prior=null){
+ if(memberRestricted())return location.replace('/')
  const epoch=sessionEpoch
  let page=generation
  const current=()=>epoch===sessionEpoch&&page===generation

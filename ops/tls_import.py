@@ -1,6 +1,7 @@
-"""Normalize domain certificate files in the private certificate service."""
+"""Normalize IP and domain certificate files in the private certificate service."""
 import base64
 import hashlib
+import ipaddress
 import re
 import ssl
 import subprocess
@@ -88,8 +89,16 @@ def expiry(chain):
     return int(ssl.cert_time_to_seconds(date))
 
 
+def is_ip(host):
+    try:
+        return str(ipaddress.IPv4Address(host)) == host
+    except ValueError:
+        return False
+
+
 def normalize(host, files, password):
-    require(len(host) <= 253 and DOMAIN.fullmatch(host), "api.domain_invalid")
+    ip = is_ip(host)
+    require(ip or (len(host) <= 253 and DOMAIN.fullmatch(host)), "api.domain_invalid")
     require(0 < len(files) <= 12 and sum(map(len, files)) <= LIMIT * 4)
     with tempfile.TemporaryDirectory() as temp:
         folder = Path(temp)
@@ -104,7 +113,8 @@ def normalize(host, files, password):
         require(len(matches) == 1, "api.cert_pair")
         leaf = matches[0]
         names = run(leaf, "x509", "-noout", "-ext", "subjectAltName")
-        require(b"DNS:" in names and b"IP Address:" not in names, "api.cert_verify")
+        # A mixed SAN would also load this key for the other independent Caddy slot.
+        require((b"IP Address:" in names) == ip and (b"DNS:" in names) != ip, "api.cert_verify")
         # Reorder intermediates, excluding a supplied self-signed root. Trust only the system store.
         def dn(cert, field):
             return run(cert, "x509", "-noout", "-nameopt", "RFC2253", "-" + field).split(b"=", 1)[1]
@@ -120,7 +130,7 @@ def normalize(host, files, password):
                 require(not certs, "api.cert_verify")
                 break
             ordered.append(parent)
-        args = ["verify", "-purpose", "sslserver", "-verify_hostname", host]
+        args = ["verify", "-purpose", "sslserver", "-verify_ip" if ip else "-verify_hostname", host]
         if len(ordered) > 1:
             path = folder / "intermediates"
             path.write_bytes(b"".join(ordered[1:]))

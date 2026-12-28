@@ -124,6 +124,16 @@ def credentials():
         os.fsync(f.fileno())
     return password,password_file
 
+def current_address():
+    if not (ROOT/".release").is_file():
+        return origin or address
+    value=dc("exec","-T","web","python","-IB","/app/ops/public_site.py","origin",capture=True).strip()
+    parsed=urlsplit(value)
+    if (parsed.scheme not in ("http","https") or not parsed.hostname or parsed.netloc!=value.split("//",1)[-1]
+            or "@" in value or not re.fullmatch(r"[a-z0-9.-]+(?::[0-9]{1,5})?",parsed.netloc)):
+        raise RuntimeError("无法确认当前登录地址 / Cannot determine the active site URL.")
+    return value
+
 def check():
     result=dc("exec","-T","web","python","app.py","check",capture=True,optional=True)
     if not result:
@@ -206,7 +216,10 @@ def paperclip_image(image, update=lambda *args:None, workers=4):
         raise RuntimeError("Paperclip 本地镜像与发行版本不符，请核对镜像标签。")
 
 def login_info():
-    print(f"登录地址 / URL       {origin or address}\n登录账号 / Account   admin",flush=True)
+    current=current_address()
+    if current.startswith("http://") and (ROOT/".release").is_file():
+        print("HTTP 未加密，请仅在可信网络登录。在服务器设置中可重试 HTTPS。 / HTTP is unencrypted. Sign in only on a trusted network and retry HTTPS in server settings.")
+    print(f"登录地址 / URL       {current}\n登录账号 / Account   admin",flush=True)
     path=ROOT/".local"/project/"首次登录.txt"
     if path.is_file() and not path.is_symlink():
         if not sys.stdout.isatty():
@@ -341,14 +354,16 @@ def prepare_services(images, fresh):
             dc("up","-d","assistant","web")
 
 def remember_instance():
-    if not instance.exists():
-        with instance.open("x",encoding="utf8") as f:
-            json.dump(dict(project=project,port=port,origin=origin),f)
-    elif (ROOT/".https-pending").is_file() and origin and saved.get("origin")!=origin:
-        # Resume an unfinished IP-based bootstrap without resetting the account.
-        updated=instance.with_suffix(".next")
-        updated.write_text(json.dumps(dict(saved,origin=origin)),encoding="utf8")
-        updated.replace(instance)
+    updated=dict(saved) if instance.exists() else dict(project=project,port=port,origin=origin)
+    if (ROOT/".https-pending").is_file() and origin:
+        updated["origin"]=origin
+    if origin and (ROOT/".release").is_file():
+        updated.update(port=port,httpPort=int(os.environ["COGNIVA_HTTP_PORT"]),
+                       httpsPort=int(os.environ["COGNIVA_HTTPS_PORT"]))
+    if not instance.exists() or updated!=saved:
+        tmp=instance.with_suffix(".next")
+        tmp.write_text(json.dumps(updated),encoding="utf8")
+        tmp.replace(instance)
 
 def install():
     marker=ROOT/".local"/project/"installed"
@@ -434,7 +449,10 @@ if __name__=="__main__":
         os.environ.update(COGNIVA_PORT=port,COGNIVA_ORIGIN=origin)
         if origin:
             os.environ.setdefault("COGNIVA_PAPERCLIP_ORIGIN",origin)
-            if (ROOT/".release").is_file():os.environ["COGNIVA_SITE"]="1"
+            if (ROOT/".release").is_file():
+                os.environ["COGNIVA_SITE"]="1"
+                os.environ.setdefault("COGNIVA_HTTP_PORT",str(saved.get("httpPort",80)))
+                os.environ.setdefault("COGNIVA_HTTPS_PORT",str(saved.get("httpsPort",urlsplit(origin).port or 443)))
         main()
     except (OSError,RuntimeError,ValueError,KeyboardInterrupt) as exc:
         log("已停止。"+str(exc))

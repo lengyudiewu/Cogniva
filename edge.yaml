@@ -1,7 +1,18 @@
 services:
   ingress:
-    labels: {"io.cogniva.release": "preview.12"}
+    labels: {"io.cogniva.release": "preview.13"}
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
+    command:
+      - /bin/sh
+      - -ec
+      - |
+        umask 077
+        mkdir -p /data/custom
+        if [ ! -e /data/custom/site.ip ]; then
+          echo 'import ip-auto' > /data/custom/site.ip.new
+          mv /data/custom/site.ip.new /data/custom/site.ip
+        fi
+        exec caddy run --config /etc/caddy/Caddyfile --adapter caddyfile
     networks: [edge]
     restart: unless-stopped
     environment:
@@ -12,8 +23,8 @@ services:
       - tls:/data
       - caddy_config:/config
     ports:
-      - "80:80"
-      - "443:443"
+      - "${COGNIVA_HTTP_PORT:-80}:80"
+      - "${COGNIVA_HTTPS_PORT:-443}:443"
   certificates:
     image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
     network_mode: none

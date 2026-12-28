@@ -51,7 +51,7 @@ class Import(unittest.TestCase):
             "-addext", "keyUsage=critical,keyCertSign,cRLSign")
         cmd("x509", "-req", "-in", "inter.req", "-CA", "root.req", "-CAkey", "root.key",
             "-copy_extensions", "copy", "-days", "3", "-out", "inter.crt")
-        for name, san, days in [("ip", "IP:" + IP, 2), ("dns", "DNS:" + DNS, 2), ("old", "DNS:" + DNS, 1), ("next", "DNS:next.example", 2)]:
+        for name, san, days in [("ip", "IP:" + IP, 2), ("renew", "IP:" + IP, 2), ("dns", "DNS:" + DNS, 2), ("old", "DNS:" + DNS, 1), ("next", "DNS:next.example", 2)]:
             req(name, "-addext", "subjectAltName=" + san, "-addext", "extendedKeyUsage=serverAuth")
             cmd("x509", "-req", "-in", name + ".req", "-CA", "inter.crt", "-CAkey", "inter.key",
                 "-copy_extensions", "copy", "-days", str(days), "-out", name + ".crt")
@@ -117,7 +117,9 @@ class Import(unittest.TestCase):
             ("cert_verify", DNS, [self.read("old.pem"), self.read("old.key")]),
             ("cert_verify", DNS, [self.read("dns.crt"), self.key]),
             ("cert_verify", DNS, [self.read("ip.pem"), self.read("ip.key")]),
-            ("domain_invalid", IP, [self.read("ip.pem"), self.read("ip.key")]),
+            ("cert_verify", IP, [self.chain, self.key]),
+            ("cert_verify", "192.0.2.9", [self.read("ip.pem"), self.read("ip.key")]),
+            ("domain_invalid", "192.0.2.999", [self.read("ip.pem"), self.read("ip.key")]),
             ("cert_format", DNS, [b"invalid"]),
             ("cert_format", DNS, [b"A" * (tls.LIMIT + 1)])]:
             with self.subTest(code=code, name=name), self.assertRaisesRegex(tls.Problem, code):
@@ -132,6 +134,94 @@ class Import(unittest.TestCase):
             def write(self, chunk):
                 return len(chunk)
         return worker.handle(Client(data))
+
+    def test_ip_formats(self):
+        chain, key = self.read("ip.pem"), self.read("ip.key")
+        for fmt in ("pem", "pair", "pfx", "p12", "crt", "cer"):
+            with self.subTest(fmt=fmt):
+                password = self.password if fmt in ("pfx", "p12") else ""
+                files = [base64.b64decode(v) for v in tls.export(chain, key, fmt, password).values()]
+                if fmt in ("crt", "cer"):
+                    self.assertNotIn(b"PRIVATE", files[0])
+                    files.append(key)
+                if fmt == "cer":
+                    files.append(self.read("inter.crt"))
+                self.assertEqual(tls.normalize(IP, files, password), (chain, key))
+
+    def handshake(self, name, cert, key):
+        server = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        server.num_tickets = 0
+        server.load_cert_chain(str(cert), str(key))
+        client = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
+        client.load_verify_locations(str(self.work / "root.req"))
+        a, b = socket.socketpair()
+        a.settimeout(5)
+        b.settimeout(5)
+        def serve():
+            with a, server.wrap_socket(a, server_side=True):
+                pass
+        thread = threading.Thread(target=serve)
+        thread.start()
+        try:
+            with b, client.wrap_socket(b, server_hostname=name) as conn:
+                return tls.fingerprint(ssl.DER_cert_to_PEM_cert(conn.getpeercert(True)).encode())
+        finally:
+            thread.join(6)
+            self.assertFalse(thread.is_alive())
+
+    def test_independent_ip_and_domain(self):
+        for action in ("import", "auto", "info", "export"):
+            with self.assertRaisesRegex(tls.Problem, "domain_invalid"):
+                self.request(action, name="192.0.2.9")
+        chain, key = self.read("ip.pem"), self.read("ip.key")
+        digest = tls.fingerprint(chain)
+        files = tls.export(chain, key, "pem", "")
+        dns_files = tls.export(self.chain, self.key, "pem", "")
+        self.enterContext(patch.object(worker, "TEMPLATE", ROOT / "Caddyfile"))
+        reload = self.enterContext(patch.object(worker, "reload_caddy"))
+        self.request("import", files=list(dns_files.values()))
+        dns = worker.current()
+        self.assertTrue(self.request("import", digest, name=IP, files=list(files.values()))["manual"])
+        manual = worker.current(True)
+        for name, slot, expected in ((IP, manual, digest), (DNS, dns, self.digest)):
+            cert = Path(slot[0].split("tls ", 1)[1].split()[0])
+            self.assertEqual(self.handshake(name, cert, cert.with_name("private.key")), expected)
+        self.assertIn("import /data/custom/*.caddy", worker.configuration(*manual))
+        self.assertIn("import /data/custom/*.ip", worker.configuration(*dns))
+        self.assertEqual(self.request("export", digest, name=IP, format="pem")["files"], files)
+        self.assertEqual(worker.current(), dns)
+        # A trusted handshake with an old unmanaged leaf cannot confirm automatic issuance.
+        with self.assertRaisesRegex(tls.Problem, "cert_unavailable"):
+            self.request("auto", digest, name=IP)
+        reload.assert_called_with(*manual)
+        self.assertEqual(worker.current(True), manual)
+        path = worker.MANAGED / "test-ca" / IP
+        path.mkdir(parents=True)
+        (path / (IP+".crt")).write_bytes(self.read("renew.pem"))
+        (path / (IP+".key")).write_bytes(self.read("renew.key"))
+        with self.assertRaisesRegex(tls.Problem, "cert_unavailable"):
+            self.request("auto", digest, name=IP)
+        self.assertEqual(worker.current(True), manual)
+        renewed = self.handshake(IP, path / (IP+".crt"), path / (IP+".key"))
+        self.assertNotEqual(renewed, digest)
+        digest = renewed
+        worker.SITE.write_text("http://" + IP + ":8880")
+        with self.assertRaisesRegex(tls.Problem, "domain_tls"):
+            self.request("auto", digest, name=IP, ack=False)
+        self.assertEqual(worker.current(True), manual)
+        worker.SITE.write_text("https://" + IP + ":8443")
+        with self.assertRaisesRegex(tls.Problem, "domain_tls"):
+            self.request("auto", digest, name=IP, ack=False)
+        self.assertEqual((self.root / "site.ip").read_text(), worker.IP_AUTO)
+        body = worker.configuration(*worker.current(True))
+        self.assertIn("import ip-auto", body)
+        self.assertIn("profile shortlived", body)
+        self.assertIn("on_demand", body)
+        self.assertNotIn("private.key", body)
+        self.assertFalse(self.request("info", name=IP)["manual"])
+        self.assertEqual(self.request("export", digest, name=IP, format="crt")["files"],
+                         tls.export(self.read("renew.pem"), self.read("renew.key"), "crt", ""))
+        self.assertEqual(self.request("export", format="pem")["files"], dns_files)
 
     def test_worker_rollback_reuse_and_renewal(self):
         files = list(tls.export(self.chain, self.key, "pem", "").values())
@@ -172,10 +262,13 @@ class Import(unittest.TestCase):
                 with self.assertRaisesRegex(tls.Problem, "domain_tls"):
                     self.request(method, digest, name=name, files=new_files, ack=False)
                 reload.assert_called_with(*old)
+                trial = reload.call_args_list[-2]
+                with patch.object(worker, "TEMPLATE", ROOT / "Caddyfile"):
+                    self.assertIn(old[0], worker.configuration(*trial.args, **trial.kwargs))
                 self.assertEqual(worker.current(), old)
                 self.assertEqual(self.request("export", format="pem")["files"]["pem"], files[0])
             # The site write succeeded, but the peer vanished before its final response.
-            worker.SITE.write_text(name)
+            worker.SITE.write_text("https://" + name + ":8443")
             with self.assertRaisesRegex(tls.Problem, "domain_tls"):
                 self.request("import", digest, name=name, files=new_files, ack=False)
             self.assertEqual(self.request("export", digest, name=name, format="pem")["files"]["pem"], new_files[0])
@@ -246,6 +339,7 @@ class Import(unittest.TestCase):
         def handshake(address, timeout):
             self.assertEqual(address, ("ingress",443))
             self.assertEqual(ask(DNS), 200)
+            self.assertEqual(ask(IP), 403)
             self.assertEqual(ask("unrelated.example"), 403)
             context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
             context.num_tickets = 0

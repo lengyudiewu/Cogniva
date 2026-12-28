@@ -21,6 +21,7 @@ const server=createServer((req,res)=>{
  if(/^[a-z0-9.-]+$/i.test(name)&&!name.includes('..')){
   try{
    const file=read(name)
+   if(name.endsWith('.svg'))res.setHeader('Content-Type','image/svg+xml')
    if(name.endsWith('.css'))res.setHeader('Content-Type','text/css')
    return res.end(file)
   }catch{}
@@ -117,6 +118,40 @@ function fixture(requireNavigation){
    await click('[data-x=done]')
    assert(!get('.enrollGrid section:first-child').querySelector('button'),'managed')
    assert(document.documentElement.scrollWidth<=innerWidth,'width')
+   if(window.openSiteSettings){
+    const start=calls.length
+    const site=account.site={address:'192.0.2.5',domain:'',origin:'http://192.0.2.5:8880',httpPort:8880,httpsPort:8443,https:false}
+    const limited=()=>{
+     assert(document.querySelectorAll('.httpsMember').length===3,'three restricted members')
+     assert(document.querySelectorAll('[data-desk=https]').length===3,'settings buttons')
+     assert(!document.querySelector('[data-desk=cloud],[data-desk=guide],[data-desk=approve]'),'no insecure actions')
+     for(const el of document.querySelectorAll('.memberBox,.enrollGrid,.enrollGrid>*'))
+      assert(el.scrollWidth<=el.clientWidth+1,'card overflow '+el.className)
+    }
+    await load();limited()
+    await click('[data-platform=grok] [data-desk=https]')
+    assert(!get('#siteSetup #siteHttps').checked&&account.step==='check','setup entry')
+    await click('[data-act=siteBack]');limited()
+    assert(!calls.slice(start).some(x=>x.startsWith('members/')||x.startsWith('codex/')),'no remote probes')
+    await click('[data-desk=verify]')
+    assert(!get('#finish').disabled,'HTTP can finish')
+    await click('#finish')
+    await showPanel('team');await pause();limited()
+    assert(get('#hrHealth .good')&&get('[data-desk=to-hermes]'),'Hermes stays available')
+    assert((await memberTarget('grok:'+second)).dataset.platform==='grok'&&!document.querySelector('dialog[open]'),'restricted deep link')
+    await click('#cxBinding [data-desk=https]')
+    get('#siteSettings')
+    account.step='check';site.https=true
+    for(const host of ['192.0.2.5:8443','demo.example.org:8443','192.0.2.5']){
+     site.origin='https://'+host
+     await load();await click('[data-desk=guide]')
+     assert(get('#cxPromptText').value.includes(site.origin+'/cogniva-codex.exe'),'connector address '+host)
+     get('#cxDialog').close()
+     assert(document.querySelectorAll('[data-desk=cloud]').length===2,'HTTPS unblocked')
+    }
+    delete account.site
+    await load()
+   }
    await click('[data-desk=guide]')
    assert(get('#joinMode').value==='read'&&get('#joinScope').value==='current','scope')
    pc.request={machine:'fixture',code:'123',projects:['demo'],readOnly:true}

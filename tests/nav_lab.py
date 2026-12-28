@@ -251,6 +251,42 @@ async function run(){
  $('dialog[open]').close();await pause()
  verify(!await showPanel('team:gone')&&!currentObject(),'removed')
  await showPanel('settings')
+ verify(!$('.httpNotice'),'local workspace without site')
+ // Isolated guide branch only. The combined app always supplies both UI hooks.
+ if(typeof siteSecure==='undefined'&&!window.openSiteSettings){
+  window.siteSecure=s=>s.https??!s.origin?.startsWith('http:')
+  window.openSiteSettings=()=>showPanel('server')
+ }
+ fixture.site={address:'192.0.2.1',domain:'',origin:'http://192.0.2.1:8080',httpPort:8080,httpsPort:8443,https:false}
+ await workspace()
+ const notice=$('.httpNotice')
+ verify(notice?.innerText.includes('HTTP')&&notice.scrollWidth<=notice.clientWidth,'HTTP notice fits')
+ verify(notice.getBoundingClientRect().left>=$('.mobile').getBoundingClientRect().right,'menu clear')
+ const locked=JSON.parse(assistantPage().info)
+ verify(locked.descriptions.server.includes('HTTPS')&&!locked.actions['team:grok']&&!locked.actions['team:dot']&&!locked.actions['team:codex']&&locked.actions['team:hermes'],'HTTP actions')
+ verify(!locked.descriptions.server.includes('192.0.2.1')&&destination('team:b').item,'no address or office lock')
+ await send('[[navigate:team:grok:b]]')
+ verify(view==='settings'&&!$('.pageAction[data-v="team:grok:b"]')&&!$('#cloudGuide'),'old member link blocked')
+ notice.querySelector('[data-x=configureHttp]').click();await pause()
+ verify(view==='server'&&$('#siteSettings')&&current==='c','configure from HTTP notice')
+ if($('#siteHttps'))verify(!$('#siteHttps').checked,'current HTTP choice')
+ $('.httpNotice [data-x=dismissHttp]').click();await pause()
+ await showPanel('settings')
+ verify(!$('.httpNotice')&&JSON.parse(assistantPage().info).descriptions.server,'dismissal survives navigation only')
+ await send('[[navigate:server]]')
+ verify(view==='server'&&$('#siteSettings')&&context.descriptions.server&&current==='c','assistant to access settings')
+ $('[data-x=pageBack]').click();await pause()
+ verify(view==='settings'&&current==='c','back from access settings')
+ fixture.site={address:'192.0.2.1',domain:''}
+ await workspace()
+ verify(!$('.httpNotice')&&pageActions()['team:dot'],'legacy site unaffected')
+ fixture.site.origin='http://192.0.2.1:8080'
+ await workspace()
+ verify($('.httpNotice')&&!destination('team:dot:old').item,'origin fallback')
+ fixture.site.https=true;fixture.site.origin='https://192.0.2.1:8443'
+ await workspace()
+ verify(!$('.httpNotice')&&!JSON.parse(assistantPage().info).descriptions,'HTTPS restored')
+ delete fixture.site
  const roleFocus=()=>document.activeElement.closest('[data-model-role]')?.dataset.modelRole
  const entries=pageActions()
  verify(entries['team:grok']===providers.grok.name && entries['team:dot']===providers.dot.name,'member discovery')

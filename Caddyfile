@@ -1,11 +1,29 @@
 {
     admin unix//data/admin.sock
+    auto_https disable_redirects
     default_sni {$SITE_DOMAIN}
     on_demand_tls {
-        ask http://web:8080/internal/certificate
+        ask http://127.0.0.1:9080/internal/certificate
     }
 }
-(ip) {
+# Without SNI, Caddy checks permission even when selecting a managed IP
+# certificate. Wait for the IP issuer instead of starting a second DNS order.
+http://:9080 {
+    bind 127.0.0.1
+    @issued {
+        query domain={$SITE_DOMAIN}
+        file {
+            root /data/caddy/certificates
+            try_files /acme-v02.api.letsencrypt.org-directory/{$SITE_DOMAIN}/{$SITE_DOMAIN}.crt
+        }
+    }
+    respond @issued 200
+    reverse_proxy web:8080 {
+        header_up Host web:8080
+        header_up -X-Forwarded-Proto
+    }
+}
+(ip-auto) {
     tls {
         issuer acme https://acme-v02.api.letsencrypt.org/directory {
             disable_tlsalpn_challenge
@@ -13,8 +31,21 @@
         }
     }
 }
+(ip) {
+    import /data/custom/*.ip
+}
 (dns) {
     import /data/custom/*.base
+}
+(remote-member) {
+    forward_auth web:8080 {
+        uri /internal/member-access
+        header_up Host web:8080
+        header_up -Cookie
+        header_up -Authorization
+        header_up -X-Cogniva-Protocol
+        header_up -X-Forwarded-Proto
+    }
 }
 (workspace) {
     handle /internal/* {
@@ -28,13 +59,16 @@
     }
     handle @workspacePair {
         rewrite * /
-        reverse_proxy web:8080
+        reverse_proxy web:8080 {
+            header_up X-Cogniva-Protocol {http.request.scheme}
+        }
     }
     @gateway {
         path_regexp ^/mcp/gateways/[A-Za-z0-9_-]+/?$
         method POST
     }
     handle @gateway {
+        import remote-member
         reverse_proxy paperclip:3100 {
             header_up Host paperclip:3100
             header_up -Cookie
@@ -42,6 +76,7 @@
     }
     @runner path /mcp/runner /mcp/runner/ /mcp/runner/oauth/* /mcp/runner/files/* /.well-known/oauth-protected-resource/mcp/runner /.well-known/oauth-authorization-server/mcp/runner/oauth /dot-connect/* /api/dot-mcp/requests/* /assets/*
     handle @runner {
+        import remote-member
         reverse_proxy paperclip:3100 {
             header_up Host paperclip:3100
             header_up -Cookie
@@ -54,14 +89,18 @@
         respond 404
     }
     handle {
-        reverse_proxy web:8080
+        reverse_proxy web:8080 {
+            header_up X-Cogniva-Protocol {http.request.scheme}
+        }
     }
 }
-# HTTP never serves the login form.
+# The web service owns the active address. Keep MCP and internal APIs off HTTP.
 http:// {
-    @ipv4 expression `{host}.matches('^[0-9.]+$')`
-    redir @ipv4 https://{$SITE_DOMAIN}{uri} 302
-    redir https://{host}{uri} 308
+    @private path /internal/* /api/desktop/wake /api/desktop/hermes /api/desktop/tools /mcp/* /.well-known/* /dot-connect/* /api/dot-mcp/*
+    respond @private 404
+    reverse_proxy web:8080 {
+        header_up X-Cogniva-Protocol {http.request.scheme}
+    }
 }
 https://{$SITE_DOMAIN} {
     import {$SITE_TYPE:dns}

@@ -239,6 +239,25 @@ class Workbench(unittest.TestCase):
         studio.save(self.db,dict(self.cfg,autoLearning="private",knowledge=None))
         self.assertTrue(self.read("library")["extractionPaused"])
 
+    def test_http_restrictions_follow_the_active_site(self):
+        with patch.object(ws.public_site,"ENABLED",False):
+            self.assertEqual(self.read("server")["protocol"],"unmanaged")
+        with patch.object(ws.public_site,"ENABLED",True), \
+             patch.object(ws.public_site,"secure",create=True,return_value=False) as secure, \
+             patch.object(cloud,"handle",side_effect=AssertionError("locked member queried")):
+            site=self.read("server")
+            self.assertEqual(site["protocol"],"http")
+            self.assertEqual(set(site["requiresHTTPS"]),{"codex",*cloud.LABELS})
+            for uid in ("grok","grok:bot","bot","dot","codex"):
+                member,=self.read("team",id=uid)["members"]
+                self.assertEqual(member["target"],dict(action="server"))
+                self.assertEqual(member["phase"],"restricted")
+                self.assertNotIn("connectionTarget",member)
+            self.assertEqual(self.read("team",id="hermes")["members"][0]["connectionTarget"],"hermes")
+            secure.return_value=True
+            self.assertEqual(self.read("server")["protocol"],"https")
+            self.assertNotIn("requiresHTTPS",self.read("server"))
+
     def test_named_action_targets(self):
         actions={"model":"Model settings","learning":"Automatic learning","model:extract":"知识提炼",
                  **{"model:"+role:role for role in studio.roles}}

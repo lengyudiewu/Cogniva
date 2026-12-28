@@ -9,6 +9,7 @@ import sqlite3
 import uuid
 from zoneinfo import ZoneInfo
 
+import public_site
 import archive, cloud, desktop, i18n, knowledge, locker, plans, portal, studio, synthesis, vector_api, viking
 
 UNAVAILABLE=(OSError,HTTPException,KeyError,TypeError,ValueError,AttributeError,RuntimeError,sqlite3.Error,studio.Issue,cloud.Problem)
@@ -34,10 +35,21 @@ def channels(db,cfg,uid):
                           for k in bound if not uid or uid==k])
 
 
+def server(db,cfg,uid):
+    """Current site protocol and restricted connections. For HTTP offer server settings to enable HTTPS before connecting."""
+    if not public_site.ENABLED:
+        return dict(source="site configuration",protocol="unmanaged")
+    if public_site.secure():
+        return dict(source="site configuration",protocol="https")
+    return dict(source="site configuration",protocol="http",requiresHTTPS=["codex",*cloud.LABELS],
+                target=dict(action="server"))
+
+
 def team(db,cfg,uid):
     """Member connections and pending approvals. Use team with the exact connectionTarget for setup, not the office ID. Clarify ambiguous matches. Never recreate an application."""
     people=[]
     # A connection target includes the provider. A plain agent UUID opens the office.
+    role=None
     platform,sep,member_id=uid.partition(":")
     platforms=("codex","hermes",*cloud.LABELS)
     if sep:
@@ -46,16 +58,27 @@ def team(db,cfg,uid):
     elif uid and uid not in platforms:
         role=portal.identities(db)[0].get(uid)
         if role in ("codex","hermes"):uid=role
+    access=server(db,cfg,"")
+    restricted=access.get("requiresHTTPS",())
+    def locked(provider):
+        people.append(dict(provider=provider,phase="restricted",requires="https",target=access["target"]))
     if not sep and (not uid or uid=="codex"):
-        local=desktop.listing(db)
-        people.append(dict(id="codex",connectionTarget="codex",phase=local[0]["status"] if local else "new",
-                           pairing=bool(desktop.recent(desktop.device(db,2)))))
+        if "codex" in restricted:
+            locked("codex")
+        else:
+            local=desktop.listing(db)
+            people.append(dict(id="codex",connectionTarget="codex",phase=local[0]["status"] if local else "new",
+                               pairing=bool(desktop.recent(desktop.device(db,2)))))
     if not sep and (not uid or uid=="hermes"):
         people.append(dict(id="hermes",connectionTarget="hermes",online=studio.report(cfg)["online"]))
     more=False
     for provider in cloud.LABELS:
         if sep and platform!=provider:continue
         if not sep and uid in platforms and uid!=provider:continue
+        if provider in restricted:
+            if not uid or platform==provider or role==provider:
+                locked(provider)
+            continue
         bots=cloud.bots(db) if provider=="grok" else []
         if not bots:
             member=cloud.member(db,provider,None)
@@ -329,7 +352,7 @@ def report(db,cfg,uid):
 
 
 # Business queries only. The current UI supplies all discoverable pages and their names.
-READERS={f.__name__:f for f in (report,team,task,schedule,channels,model,library)}
+READERS={f.__name__:f for f in (report,team,task,schedule,channels,model,library,server)}
 
 TOOL=dict(name="workspace_status",annotations=dict(readOnlyHint=True,destructiveHint=False),
           description="Read Cogniva status on demand. For member onboarding use team ("+

@@ -57,10 +57,11 @@ def catalog(role):
 def members(db,*,adapters=False):
     import studio
     c=vault("paperclip-codex")
-    known=dict(db.execute("SELECT agent,name FROM external_members"))
+    remote=desktop.remote_enabled()
+    known=dict(db.execute("SELECT agent,name FROM external_members")) if remote else {}
     if studio.config(db).get("active"):
         known[vault("paperclip-hermes")["agent"]]="Hermes"
-    d=desktop.device(db)
+    d=desktop.device(db) if remote else None
     if desktop.recent(d) and d["team"]=="yes" and json.loads(d["roots"])==["*"]:known[c["agent"]]="Codex"
     for agent in desktop.pc(c,"companies/"+c["company"]+"/agents"):
         if agent["id"] in known and agent.get("lifecycleState")=="ready" and agent.get("status") in ("idle","running","active"):
@@ -134,6 +135,8 @@ def execute(db,role,name,args):
     return dict(status=issue["status"],replies=replies)
 
 def desktop_gateway(env,start,connect):
+    if not desktop.remote_enabled():
+        start("403 Forbidden",[]);return [b""]
     # Exchange a live turn capability for the gateway credential on this private hop only.
     # No long-lived Paperclip token or workstation pairing secret enters a model session.
     from urllib.request import Request,build_opener,ProxyHandler
@@ -180,7 +183,7 @@ def knowledge_read_failure(exc):
 def upstream(env,start,connect):
     role=env["PATH_INFO"].split("/")[-1]
     size=int(env.get("CONTENT_LENGTH") or 0)
-    if role not in ROLES or not hmac.compare_digest(env.get("HTTP_AUTHORIZATION",""),"Bearer "+team_key(role)):
+    if role not in ROLES or (role!="hermes" and not desktop.remote_enabled()) or not hmac.compare_digest(env.get("HTTP_AUTHORIZATION",""),"Bearer "+team_key(role)):
         start("403 Forbidden",[]);return [b""]
     if env["REQUEST_METHOD"]!="POST" or not 0<size<=150000:
         start("405 Method Not Allowed",[]);return [b""]

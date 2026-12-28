@@ -8,8 +8,9 @@ import socket
 import subprocess
 import tempfile
 import time
+from urllib.parse import urlsplit
 
-from tls_import import DOMAIN, Problem, expiry, export, fingerprint, normalize, require
+from tls_import import DOMAIN, Problem, expiry, export, fingerprint, is_ip, normalize, require
 
 BASE = os.getenv("SITE_DOMAIN", "")
 CUSTOM = Path("/data/custom")
@@ -19,11 +20,26 @@ SITE = Path("/site/domain")
 TEMPLATE = Path("/etc/caddy/Caddyfile")
 
 
-def reload_caddy(snippet, primary):
+IP_AUTO = "import ip-auto\n"
+
+
+def configuration(snippet, primary, previous=None):
+    body = TEMPLATE.read_text()
+    if primary == "ip":
+        return body.replace("import /data/custom/*.ip", snippet or IP_AUTO)
+    # Retain the outgoing domain during a different domain's trial handshake.
+    slots = {primary: snippet}
+    if previous:
+        text, base = previous
+        slots[base] = text + slots.get(base, "")
+    body = body.replace("import /data/custom/*.base", slots.get(True, ""))
+    return body.replace("import /data/custom/*.caddy", slots.get(False, ""))
+
+
+def reload_caddy(snippet, primary, previous=None):
     # /load adapts the same template as startup. Don't persist a candidate until
     # the web process has completed a trusted handshake and returned its leaf hash.
-    body = TEMPLATE.read_text().replace("import /data/custom/*.base", snippet if primary else "")
-    body = body.replace("import /data/custom/*.caddy", "" if primary else snippet)
+    body = configuration(snippet, primary, previous)
     with socket.socket(socket.AF_UNIX) as sock:
         sock.settimeout(12)
         sock.connect("/data/admin.sock")
@@ -34,7 +50,11 @@ def reload_caddy(snippet, primary):
             require(response.status == 200, "api.domain_tls")
 
 
-def current():
+def current(ip=False):
+    if ip:
+        path = CUSTOM / "site.ip"
+        text = path.read_text("utf8") if path.exists() else IP_AUTO
+        return ("" if text.strip() == IP_AUTO.strip() else text), "ip"
     for path in (CUSTOM / "site.base", CUSTOM / "site.caddy"):
         if path.exists():
             return path.read_text("utf8"), path.suffix == ".base"
@@ -45,11 +65,11 @@ def imported(name, folder):
     line = f"tls {folder}/chain.crt {folder}/private.key"
     if name != BASE:
         line = f"https://{name} {{\n    {line}\n    import workspace\n}}"
-    return f"# {name}\n{line}\n", name == BASE
+    return f"# {name}\n{line}\n", "ip" if is_ip(name) else name == BASE
 
 
 def material(name, digest=None):
-    snippet, _ = current()
+    snippet, _ = current(is_ip(name))
     custom = snippet.startswith(f"# {name}\n")
     if custom:
         folder = Path(snippet.split("tls ", 1)[1].split()[0]).parent
@@ -66,11 +86,17 @@ def send(stream, **data):
 
 def persist(snippet, primary):
     # Exact file names are owned by this worker. Never put staging files in a Caddy glob.
-    target = CUSTOM / ("site.base" if primary else "site.caddy")
+    if primary == "ip":
+        target = CUSTOM / "site.ip"
+        snippet = snippet or IP_AUTO
+    else:
+        target = CUSTOM / ("site.base" if primary else "site.caddy")
     if snippet:
         tmp = CUSTOM / "next"
         tmp.write_text(snippet, "utf8")
         tmp.replace(target)
+    if primary == "ip":
+        return
     for path in (CUSTOM / "site.base", CUSTOM / "site.caddy"):
         if path != target or not snippet:
             path.unlink(missing_ok=True)
@@ -96,8 +122,11 @@ def recover():
         active = SITE.read_text("ascii").strip()
     except FileNotFoundError:
         active = BASE
+    if "://" in active:
+        origin = urlsplit(active)
+        active = origin.hostname if origin.scheme == "https" else None
     # A same-host rotation needs no domain write. Only keep a completely published snippet.
-    committed = active == name and current() == tuple(candidate)
+    committed = active == name and current(is_ip(name)) == tuple(candidate)
     chosen, unused = (candidate, old) if committed else (old, candidate)
     persist(*chosen)
     reload_caddy(*chosen)
@@ -109,7 +138,8 @@ def handle(stream):
     recover()
     request = json.loads(stream.readline(2000000))
     name = request["domain"]
-    require(len(name) <= 253 and DOMAIN.fullmatch(name), "api.domain_invalid")
+    ip = is_ip(name)
+    require((ip and name == BASE) or (len(name) <= 253 and DOMAIN.fullmatch(name)), "api.domain_invalid")
     action = request["action"]
     if action in ("info", "export"):
         chain, key, custom = material(name, request.get("digest"))
@@ -118,8 +148,9 @@ def handle(stream):
         require(request.get("digest"), "api.cert_unavailable")
         return dict(files=export(chain, key, request["format"], request.get("password", "")))
     require(action in ("auto", "import"))
-    old = current()
-    candidate = ("", False)
+    old = current(ip)
+    candidate = ("", "ip" if ip else False)
+    preserve = not ip and old[0] and not old[0].startswith(f"# {name}\n")
     folder = None
     journal = CUSTOM / "switch.json"
     try:
@@ -135,6 +166,12 @@ def handle(stream):
             tmp.write_text(json.dumps([name, old, candidate]), "utf8")
             tmp.replace(journal)
             folder = None  # The journal owns cleanup from here.
+            if preserve:
+                reload_caddy(*candidate, previous=old)
+            else:
+                reload_caddy(*candidate)
+        elif ip and action == "auto" and not any(MANAGED.glob(f"*/{name}/{name}.crt")):
+            # An explicit retry after initial issuance failed should not wait for backoff.
             reload_caddy(*candidate)
         send(stream, verify=True)
         digest = stream.readline(66).strip().decode("ascii")
@@ -149,6 +186,8 @@ def handle(stream):
         send(stream, publish=True)
         require(stream.readline(16) == b"committed\n", "api.domain_tls")
         if old != candidate:
+            if preserve:
+                reload_caddy(*candidate)
             journal.unlink()
             discard(old[0])
         return result

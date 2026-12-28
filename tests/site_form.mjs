@@ -8,9 +8,9 @@ const fields=src.slice(src.indexOf('const ipSite='),src.indexOf('function choose
 const controls={},events={},requests=[]
 const root={addEventListener:(type,fn)=>events[type]=fn}
 const state={site:{address:'1.1.1.1',domain:''}}
-let continued=false
+let continued=false,redirect
 const ctx=vm.createContext({
- root,state,btoa,locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
+ root,state,btoa,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
  choose:()=>continued=true,
  api:async(name,payload)=>{
   requests.push({name,payload})
@@ -19,15 +19,18 @@ const ctx=vm.createContext({
  }
 })
 vm.runInContext(fields,ctx)
-assert.equal(ctx.certPanel(),'')
+assert.match(ctx.certPanel(),/id="certExport"/)
 assert.equal(ctx.domainFields().match(/type="file" multiple/g)?.length,1)
 assert.match(ctx.domainFields(),/id="certImport" hidden/)
 const form={id:'siteSetup',isConnected:true,querySelectorAll:()=>[],querySelector:id=>controls[id]}
-for(const id of ['domain','certMode','certOptions','certFiles','certPassword','certLocked','certImport','certList','siteStatus','zone']){
+for(const id of ['domain','siteHttps','certHint','sitePreview','certMode','certOptions','certFiles','certPassword','certLocked','certImport','certList','siteStatus','zone']){
  controls['#'+id]={id,form,value:'',hidden:true,querySelector:()=>null,replaceChildren(){},append(){},focus(){}}
 }
 controls['#zone'].value='UTC'
-controls['#certMode'].value='auto'
+controls['#siteHttps'].checked=true
+controls['#certMode'].value='keep'
+controls['#certMode'].querySelector=()=>keepOption
+const keepOption={disabled:false}
 await ctx.bindSite(form)
 assert.deepEqual(requests.map(x=>x.name),['zone'])
 assert.equal(state.zone,'UTC')
@@ -52,10 +55,11 @@ assert.equal(form.certFilesSelected.length,2)
 assert.equal(continued,false)
 controls['#certPassword'].value='fixture'
 await ctx.bindSite(form)
-assert.deepEqual(requests.map(x=>x.name),['zone','site','site','zone'])
+assert.deepEqual(requests.map(x=>x.name),['zone','site','site'])
 assert.deepEqual(JSON.parse(requests[2].payload.files),['AAEC','AAEC'])
 assert.equal(state.site.domain,'desk.example')
-assert.ok(continued)
+assert.equal(continued,false)
+assert.equal(redirect,'https://desk.example')
 assert.match(ctx.certPanel(),/value="pem"/)
 console.log('PASS IP continuation, domain options, additive file selection, password retry and default PEM export')
 
@@ -90,10 +94,10 @@ assert.equal(downloads,0)
 assert.ok(!picker.disabled&&!password.disabled)
 console.log('PASS keep restoration, explicit automatic selection and stale export suppression')
 
-// Domain commit succeeded, then the timezone write failed. Do not re-import or
+// Same-origin certificate import succeeded, then the timezone write failed. Do not re-import or
 // request a new certificate when retrying, even after reopening setup.
 const changes=[]
-state.site={address:'1.1.1.1',domain:''}
+state.site={address:'1.1.1.1',domain:'desk.example'}
 state.zone=null
 controls['#domain'].value='desk.example'
 controls['#certMode'].value='import'
@@ -120,7 +124,7 @@ await ctx.bindSite(form)
 assert.deepEqual(changes,['site','zone','zone'])
 controls['#certMode'].value='keep'
 await ctx.bindSite(form)
-assert.deepEqual(changes,['site','zone','zone','zone'])
+assert.deepEqual(changes,['site','zone','zone'])
 console.log('PASS post-commit timezone retry and resume without a duplicate certificate operation')
 
 ctx.location={hostname:'1.1.1.1',origin:'https://1.1.1.1'}
@@ -129,8 +133,9 @@ ctx.location={hostname:'desk.example',origin:'https://desk.example'}
 assert.match(ctx.sitePanel(),/href="https:\/\/1\.1\.1\.1"/)
 state.site.domain=''
 ctx.location={hostname:'1.1.1.1',origin:'https://1.1.1.1'}
-assert.doesNotMatch(ctx.sitePanel(),/href=|certExport/)
-console.log('PASS alternate domain and IP links, no IP certificate export')
+assert.doesNotMatch(ctx.sitePanel(),/href=/)
+assert.match(ctx.sitePanel(),/certExport/)
+console.log('PASS alternate domain and IP links, IP certificate export')
 
 // Real locale bootstrap on an English browser, with independent per-origin storage.
 const localeSource=readFileSync(new URL('../web/locale.js',import.meta.url),'utf8')
@@ -148,7 +153,7 @@ assert.deepEqual(opened(destination,'zh-CN'),['zh-CN',destination,'zh-CN'])
 ctx.location.search='?other=ignored'
 ctx.location.hash='#ignored'
 ctx.localStorage.getItem=k=>k==='cogniva.language'?'zh-CN':'unrelated'
-const href=ctx.siteLink('desk.example').match(/href="([^"]+)"/)[1]
+const href=ctx.siteLink('https://desk.example').match(/href="([^"]+)"/)[1]
 assert.equal(href,destination+'#cogniva-lang=zh-CN')
 assert.deepEqual(opened(href,'en'),['zh-CN',destination,'zh-CN'])
 assert.deepEqual(opened(destination+'#cogniva-lang=en','zh-CN'),['en',destination,'en'])
@@ -157,12 +162,140 @@ for(const invalid of ['zh','zh-CN&x=1','en-US','__proto__']){
 }
 const pair=destination+'dot-connect/fixture?manual=1#cogniva-lang=zh-CN'
 assert.deepEqual(opened(pair,'en'),['en',pair,'en'])
-let redirect
+redirect=null
 ctx.location.replace=url=>redirect=url
 controls['#certMode'].value='auto'
 ctx.api=async()=>({address:'1.1.1.1',domain:'desk.example'})
 await ctx.bindSite({...form,id:'siteSettings'})
 assert.equal(redirect,href)
 ctx.localStorage.getItem=()=> 'zh-CN&other=value'
-assert.doesNotMatch(ctx.siteLink('desk.example'),/#|other=/)
+assert.doesNotMatch(ctx.siteLink('https://desk.example'),/#|other=/)
 console.log('PASS explicit language on alternate link and redirect, root cleanup, direct and unsupported language handling')
+
+const site=(secure,domain='')=>({
+ address:'1.1.1.1',domain,https:secure,httpPort:8080,httpsPort:8443,
+ origin:(secure?'https://':'http://')+(domain||'1.1.1.1')+(secure?':8443':':8080'),
+ ipOrigin:(secure?'https://':'http://')+'1.1.1.1'+(secure?':8443':':8080')
+})
+ctx.askConfirm=async()=>true
+const settings={...form,id:'siteSettings'}
+const protocol=controls['#siteHttps'],mode=controls['#certMode'],domain=controls['#domain']
+const posts=[]
+ctx.api=async(name,data)=>{
+ posts.push([name,data])
+ return name==='site'?site(data.https==='1',data.domain):{}
+}
+ctx.location.origin='http://1.1.1.1:8080'
+state.site=site(false)
+state.zone=null
+domain.value=''
+protocol.checked=false
+mode.value='auto'
+ctx.siteButton()
+assert.equal(controls['#certOptions'].hidden,true)
+assert.equal(ctx.certPanel(),'')
+assert.doesNotMatch(ctx.domainFields(),/id="siteHttps" checked/)
+await ctx.bindSite(form)
+assert.deepEqual(posts.map(([name])=>name),['zone'])
+assert.equal(state.zone,'UTC')
+assert.equal(ctx.siteUrl({address:'1.1.1.1',origin:'http://1.1.1.1'}),'http://1.1.1.1')
+assert.equal(ctx.siteUrl({...site(true),httpsPort:443}),'https://1.1.1.1')
+assert.equal(ctx.siteUrl({...site(false),httpPort:80}),'http://1.1.1.1')
+console.log('PASS installed HTTP default, timezone only, standard ports and legacy fallback')
+
+for(const target of ['', 'desk.example']){
+ for(const secure of [true,false]){
+  for(const choice of secure?['auto','import']:['import']){
+   posts.length=0
+   redirect=null
+   state.site=site(!secure,target?'':'old.example')
+   ctx.location.origin=state.site.origin
+   domain.value=target
+   protocol.checked=secure
+   ctx.siteButton()
+   mode.value=choice
+   ctx.siteButton()
+   const expected=site(secure,target)
+   assert.equal(controls['#sitePreview'].textContent,expected.origin)
+   assert.equal(controls['#certOptions'].hidden,!secure)
+   assert.equal(controls['#certImport'].hidden,!secure||choice!=='import')
+   assert.equal(controls['#certHint'].textContent,!secure?'ui.http_limited':choice==='import'?'ui.cert_update ui.http_key':target?'ui.cert_domain_renew':'ui.cert_forward')
+   await ctx.bindSite(settings)
+   assert.equal(posts.length,1)
+   const [[action,p]]=posts
+   assert.equal(action,'site')
+   assert.equal(p.https,secure?'1':'0')
+   assert.equal(p.domain,target)
+   assert.equal(p.mode,secure?choice:'keep')
+   assert.equal('files' in p,secure&&choice==='import')
+   assert.equal('password' in p,secure&&choice==='import')
+   assert.equal(redirect,expected.origin)
+  }
+ }
+}
+console.log('PASS IP and domain, HTTP omits retained imports, HTTPS auto/import and exact port handoff')
+
+// Always use the form target, including when changing back from a domain to IP.
+const previousMsg=ctx.msg
+ctx.msg=(key,args)=>key+(args?' '+Object.values(args).join(' '):'')
+state.site={...site(true,'desk.example'),certificate:{manual:false}}
+assert.match(ctx.domainFields(),/ui.cert_domain_renew 8080 8443/)
+keep.disabled=false
+mode.value='auto'
+protocol.checked=true
+for(const [host,expected] of [['','ui.cert_forward 8080'],['1.1.1.1','ui.cert_forward 8080'],['new.example','ui.cert_domain_renew 8080 8443']]){
+ domain.value=host
+ events.input({target:domain})
+ assert.equal(controls['#certHint'].textContent,expected)
+}
+assert.equal(ctx.siteHint({address:'desk.example',domain:''},true,'auto'),'ui.cert_domain_renew 80 443')
+assert.equal(ctx.siteHint({address:'1.1.1.1',domain:''},true,'auto'),'ui.cert_renew')
+assert.equal(ctx.siteHint(state.site,true,'import'),'ui.cert_update')
+state.site.certificate.manual=true
+assert.equal(ctx.siteHint(state.site,true,'keep'),'ui.cert_update')
+assert.equal(ctx.siteHint(state.site,true,'auto'),'ui.cert_domain_renew 8080 8443')
+ctx.msg=previousMsg
+console.log('PASS public port guidance follows typed host, defaults, installed and replacement certificates')
+
+posts.length=0
+ctx.askConfirm=async()=>false
+state.site=site(true)
+protocol.checked=false
+await ctx.bindSite(settings)
+assert.equal(posts.length,0)
+ctx.askConfirm=async()=>true
+let reloaded=false
+ctx.location.reload=()=>reloaded=true
+ctx.location.origin=site(true).origin
+state.site=site(true,'desk.example')
+domain.value=''
+protocol.checked=true
+mode.value='keep'
+await ctx.bindSite(settings)
+assert.ok(reloaded)
+assert.equal(state.site.domain,'')
+let exported
+ctx.api=async(name,data)=>{exported=data;return {files:{pem:'AAEC'}}}
+picker.value='pem'
+await ctx.exportCert(form)
+assert.equal(exported.domain,'1.1.1.1')
+assert.equal(downloads,1)
+console.log('PASS cancellation, switching from secondary IP to primary IP requires login, IP export')
+
+state.step='check'
+state.zone='Europe/London'
+let enrolled=0
+ctx.enrollment=()=>enrolled++
+ctx.api=async()=>{throw Error('unexpected timezone write')}
+await ctx.bindSite(form)
+assert.equal(enrolled,1)
+assert.equal(state.zone,'Europe/London')
+let server=''
+state.step='home'
+ctx.showPanel=key=>server=key
+await ctx.openSiteSettings()
+assert.equal(server,'server')
+state.site=null
+assert.equal(await ctx.openSiteSettings(),false)
+assert.equal(ctx.sitePanel(),'')
+console.log('PASS member return, saved timezone, shared server settings and undeployed workspace')

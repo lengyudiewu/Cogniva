@@ -10,7 +10,15 @@ if (process.env.COGNIVA_SITE === '1') {
     catch (err) { if (err.code==='ENOENT') return ''; throw err }
   }
   const domain=readDomain()
-  if (domain && /^[a-z0-9.-]+$/.test(domain)) process.env.PAPERCLIP_PUBLIC_URL='https://'+domain
+  if (domain) {
+    // Older installations stored just a domain. Keep the published TLS port.
+    const base = process.env.PAPERCLIP_PUBLIC_URL
+    const port = base ? new URL(base).port : ''
+    const origin = /^[a-z0-9.-]+$/.test(domain) ? 'https://'+domain+(port ? ':'+port : '') : domain
+    if (/^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(origin)) {
+      process.env.PAPERCLIP_PUBLIC_URL = new URL(origin).origin
+    }
+  }
   watchFile(file,{interval:1500,persistent:false},()=>{
     if (readDomain()!==domain) process.kill(process.pid,'SIGTERM')
   })

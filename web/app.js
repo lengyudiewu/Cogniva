@@ -175,14 +175,18 @@ const lakeLight=`<svg class="reflection" aria-hidden="true" xmlns="http://www.w3
 function setupSteps(step){
  const short=step>=3&&!cfg().active
  const labels=['assistant','profile','model','channels','members','check']
- return '<div class="steps">'+labels.map((key,i)=>short&&[1,3].includes(i)?'':
+ return httpWarning()+'<div class="steps">'+labels.map((key,i)=>short&&[1,3].includes(i)?'':
   `<span class="${i<step?'active':''}">${msg('ui.'+key)}</span>`).join('')+'</div>'
+}
+function httpWarning(){
+ if(location.protocol!=='http:'||state?.step==='home')return ''
+ return `<p class="httpWarning">${icon('shield',17)}<span>${msg('ui.http_warning')}</span></p>`
 }
 function frame(content,title,step,scenic=true){
  page(`<div id="start" class="${scenic?'scenic':''}">${scenic?morningSky:''}<div class="wrap"><div class="art">${brand}${scenic?lakeLight:''}</div>
  <div class="flow ${step?'':'login'}">${step?`<div class="row subtle">${msg('ui.setup')}${logout}</div>`:''}
  ${step?'':languagePicker(true)}<div class="main">${step?setupSteps(step):''}
- <h1>${title}</h1>${content}<p id="error" role="alert" hidden></p></div>
+ <h1>${title}</h1>${step?"":httpWarning()}${content}<p id="error" role="alert" hidden></p></div>
  <small>知衍 Cogniva</small></div></div></div>`,title)
 }
 const pwd=(title,id,ac)=>`<label for="${id}">${title}</label><div class="pwd"><input id="${id}" name="${id}" type="password" autocomplete="${ac}" maxlength="256" required><button type="button" data-act="show" title="${msg('ui.show_password')}" aria-label="${msg('ui.show_password')}">${icon('eye')}</button></div>`
@@ -246,37 +250,74 @@ function clock(){
  }catch{$('#clock').textContent=zoneLabel(zone)}
 }
 setInterval(clock,1000)
-const ipSite=s=>/^[.0-9]+$/.test(s.address)
+// The language picker restores text fields after rendering the new language.
+translations.push(()=>{
+ const toggle=$('#siteHttps')
+ if(!toggle)return
+ const checked=toggle.checked
+ queueMicrotask(()=>{
+  if(!$('#siteHttps'))return
+  $('#siteHttps').checked=checked
+  siteButton()
+ })
+})
+const ipSite=host=>/^[.0-9]+$/.test(host)||host.includes(':')
+const siteSecure=s=>s?.https??(s?.origin?s.origin.startsWith('https:'):true)
+function siteUrl(s,domain=s.domain,secure=siteSecure(s)){
+ const host=domain||s.address,port=secure?s.httpsPort:s.httpPort
+ return (secure?'https://':'http://')+(host.includes(':')?'['+host+']':host)+(port&&Number(port)!==(secure?443:80)?':'+port:'')
+}
+function siteHint(s,https,mode,domain=s.domain){
+ if(!https)return msg('ui.http_limited')
+ if(mode==='import')return msg('ui.cert_update')+(siteSecure(s)?'':' '+msg('ui.http_key'))
+ const host=domain||s.address
+ if(mode==='keep'){
+  if(host!==(s.domain||s.address)||!s.certificate||!siteSecure(s))return msg('ui.cert_check')
+  if(s.certificate.manual)return msg('ui.cert_update')
+ }
+ if(!ipSite(host))return msg('ui.cert_domain_renew',{http:s.httpPort||80,https:s.httpsPort||443})
+ return s.httpPort&&Number(s.httpPort)!==80?msg('ui.cert_forward',{port:s.httpPort}):msg('ui.cert_renew')
+}
 function domainFields(){
- const s=state.site
+ const s=state.site,https=siteSecure(s)
  return `<label for="domain">${msg('ui.site_domain')}</label>
- <input id="domain" name="domain" autocomplete="off" autocapitalize="none" inputmode="url" maxlength="253" placeholder="cogniva.example.org" value="${esc(s.domain)}">
- <small class="siteHint">${ipSite(s)?msg('ui.site_hint',{address:esc(s.address)}):msg('ui.site_existing',{address:esc(s.domain||s.address)})}</small>
- <div id="certOptions" ${s.domain?'':'hidden'}>
+ <input id="domain" name="domain" autocomplete="off" autocapitalize="none" inputmode="url" maxlength="253" placeholder="${esc(s.address)}" value="${esc(s.domain)}">
+ <small class="siteHint">${msg(ipSite(s.address)?'ui.site_hint':'ui.site_existing',{address:esc(s.address)})}</small>
+ <div class="siteProtocol"><label><input type="checkbox" id="siteHttps" aria-describedby="sitePreview certHint" ${https?'checked':''}> HTTPS</label>
+ <span id="sitePreview">${esc(s.origin||siteUrl(s))}</span></div>
+ ${s.httpPort&&s.httpsPort&&(s.httpPort!==80||s.httpsPort!==443)?`<small class="siteHint">${msg('ui.site_ports',{http:s.httpPort,https:s.httpsPort})}</small>`:''}
+ <div id="certOptions" ${https?'':'hidden'}>
  <label for="certMode">${msg('ui.cert_mode')}</label>
- <select id="certMode">${s.domain?`<option value="keep">${msg('ui.cert_keep')}</option>`:''}
- <option value="auto">${msg('ui.cert_auto')}</option><option value="import">${msg('ui.cert_import')}</option></select>
+ <select id="certMode"><option value="keep" ${https?'selected':''}>${msg('ui.cert_keep')}</option>
+ <option value="auto" ${https?'':'selected'}>${msg('ui.cert_auto')}</option><option value="import">${msg('ui.cert_import')}</option></select>
  <div id="certImport" hidden><label for="certFiles">${msg('ui.cert_files')}</label>
  <input id="certFiles" type="file" multiple>
  <small class="siteHint">${msg('ui.cert_hint')}</small><div id="certList"></div>
  <div id="certLocked" hidden><label for="certPassword">${msg('ui.cert_password')}</label>
  <input id="certPassword" type="password" autocomplete="new-password"></div></div></div>
- <div role="status" id="siteStatus" hidden></div>`
+ <small class="siteHint" id="certHint">${esc(siteHint(s,https,https?'keep':'auto'))}</small>
+ <div role="status" id="siteStatus">${msg('ui.site_reconnect')}</div>`
 }
 function siteButton(){
  const field=$('#domain')
  if(!field||!$('#certMode'))return
- const name=field.value.trim().toLowerCase(),mode=$('#certMode')
- $('#certOptions').hidden=!name
+ const s=state.site,name=field.value.trim().toLowerCase(),mode=$('#certMode'),https=$('#siteHttps').checked
+ $('#sitePreview').textContent=siteUrl(s,name,https)
+ $('#certOptions').hidden=!https
  const keep=mode.querySelector('[value=keep]')
  if(keep){
   const wasDisabled=keep.disabled
-  keep.disabled=name!==state.site.domain
-  if(wasDisabled&&!keep.disabled)mode.value='keep'
+  keep.disabled=!!name&&name!==s.address&&name!==s.domain
+  if(wasDisabled&&!keep.disabled&&siteSecure(s))mode.value='keep'
   if(keep.disabled&&mode.value==='keep')mode.value='auto'
  }
- $('#certImport').hidden=mode.value!=='import'
- if($('#siteAction'))$('#siteAction').textContent=msg(name?'ui.cert_continue':'ui.use_ip')
+ $('#certImport').hidden=!https||mode.value!=='import'
+ $('#certHint').textContent=siteHint(s,https,mode.value,name)
+ $('#siteStatus').textContent=msg('ui.site_reconnect')
+ if($('#siteAction')){
+  const continuing=!name&&ipSite(s.address)&&!s.domain&&https===siteSecure(s)&&(!https||mode.value==='keep')
+  $('#siteAction').textContent=msg(continuing?'ui.use_ip':'ui.cert_continue')
+ }
 }
 function renderCertFiles(form){
  const list=$('#certList')
@@ -292,7 +333,7 @@ function renderCertFiles(form){
 root.addEventListener('input',e=>{if(e.target.id==='domain')siteButton()})
 root.addEventListener('change',e=>{
  const el=e.target
- if(el.id==='certMode')siteButton()
+ if(el.id==='certMode'||el.id==='siteHttps')siteButton()
  if(el.id==='certFiles'){
   const form=el.form
   form.certFilesSelected=[...(form.certFilesSelected||[]),...el.files]
@@ -305,18 +346,26 @@ root.addEventListener('change',e=>{
   $('#privateHint').hidden=['crt','cer'].includes(el.value)
  }
 })
+async function openSiteSettings(){
+ if(!state?.site)return false
+ if(state.step==='home')return showPanel('server')
+ if(state.step!=='check')return false
+ siteSetup()
+ return true
+}
 function siteSetup(){
- frame(`<form id="siteSetup">${zonePicker()}${domainFields()}
- <div class="row actions"><button type="button" class="exitInitial" data-act="out">${msg('ui.sign_out')}</button>
- <button class="primary" type="submit"><span id="siteAction"></span> ${icon('arrow',16)}</button></div></form>`,msg('ui.site_setup'))
+ const members=state.step==='check'
+ frame(`<form id="siteSetup">${members?'':zonePicker()}${domainFields()}
+ <div class="row actions"><button type="button" class="exitInitial" data-act="${members?'siteBack':'out'}">${msg(members?'ui.back':'ui.sign_out')}</button>
+ <button class="primary" type="submit"><span id="siteAction"></span> ${icon('arrow',16)}</button></div></form>`,msg(members?'ui.site_address':'ui.site_setup'))
  siteButton()
  clock()
 }
 function certPanel(){
- const {domain,certificate}=state.site
- if(!domain)return ''
+ const {domain,address,certificate}=state.site
+ if(!siteSecure(state.site))return ''
  const date=certificate&&new Date(certificate.expires*1000).toLocaleString(locale,{timeZone:state.zone||local,timeZoneName:'short'})
- return `<p class="siteHint">${esc(domain)} · ${certificate?msg(certificate.manual?'ui.cert_manual':'ui.cert_managed',{date:esc(date)}):msg('api.cert_unavailable')}</p>
+ return `<p class="siteHint">${esc(domain||address)} · ${certificate?msg(certificate.manual?'ui.cert_manual':'ui.cert_managed',{date:esc(date)}):msg('api.cert_unavailable')}</p>
  <details class="change"><summary>${msg('ui.cert_export')}</summary>
  <form id="certExport"><label for="certFormat">${msg('ui.cert_format')}</label>
  <select id="certFormat"><option value="pem">${msg('ui.cert_reinstall')}</option>
@@ -328,14 +377,14 @@ function certPanel(){
 }
 async function exportCert(form){
  const picker=$('#certFormat'),key=$('#exportPassword'),links=$('#certLinks')
- const format=picker.value,domain=state.site.domain
+ const site=state.site,format=picker.value,domain=site.domain||site.address
  const password=$('#exportLocked').hidden?'':key.value
  links.replaceChildren()
  picker.disabled=key.disabled=true
  let files
  try{
   const result=await api('site/export',{domain,format,password})
-  if(!form.isConnected||picker.value!==format||state.site.domain!==domain)return
+  if(!form.isConnected||picker.value!==format||state.site!==site)return
   files=result.files
   key.value=''
  }finally{picker.disabled=key.disabled=false}
@@ -347,27 +396,25 @@ async function exportCert(form){
   else link.click()
  }
 }
-function siteAddress(host){
+function siteAddress(origin){
  const language=localStorage.getItem('cogniva.language')
- return 'https://'+host+(availableLanguages.includes(language)?'/'+siteLanguagePrefix+language:'')
+ return origin+(availableLanguages.includes(language)?'/'+siteLanguagePrefix+language:'')
 }
-function siteLink(host){
- const url='https://'+esc(host)
- return '<a href="'+esc(siteAddress(host))+'" target="_blank" rel="noopener noreferrer">'+url+'</a>'
+function siteLink(origin){
+ return '<a href="'+esc(siteAddress(origin))+'" target="_blank" rel="noopener noreferrer">'+esc(origin)+'</a>'
 }
 function sitePanel(){
  if(!state.site)return ''
- const s=state.site
- const other=location.hostname===s.domain&&ipSite(s)?s.address:s.domain
+ const s=state.site,origin=s.origin||siteUrl(s)
+ const other=location.origin===origin&&ipSite(s.address)?s.ipOrigin||siteUrl(s,''):origin
  return `<section class="panel"><h2>${msg('ui.site_address')}</h2><p class="muted">${esc(location.origin)}</p>
- ${other&&other!==location.hostname?'<small class="siteHint">'+msg('ui.site_alternate')+' '+siteLink(other)+'</small>':''}
+ ${other!==location.origin?'<small class="siteHint">'+msg('ui.site_alternate')+' '+siteLink(other)+'</small>':''}
  <form id="siteSettings">${domainFields()}
- <small class="siteHint">${msg('ui.site_reconnect')}</small>
  <button type="submit" class="primary">${msg('ui.site_apply')}</button></form>${certPanel()}</section>`
 }
 async function certPayload(form,domain){
- const mode=$('#certMode').value
- if(mode!=='import')return {domain,mode}
+ const https=$('#siteHttps').checked?'1':'0',mode=https==='1'?$('#certMode').value:'keep'
+ if(mode!=='import')return {domain,https,mode}
  const selected=form.certFilesSelected||[]
  if(!selected.length||selected.length>12||selected.some(f=>f.size>262144)||selected.reduce((n,f)=>n+f.size,0)>1048576)throw Error(msg('api.cert_format'))
  const files=await Promise.all(selected.map(async file=>{
@@ -376,61 +423,73 @@ async function certPayload(form,domain){
   for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
   return btoa(raw)
  }))
- return {domain,mode,files:JSON.stringify(files),password:form.querySelector('#certPassword').value}
+ return {domain,https,mode,files:JSON.stringify(files),password:form.querySelector('#certPassword').value}
 }
 async function bindSite(form){
- const setup=form.id==='siteSetup',input=$('#domain'),name=input.value.trim().toLowerCase()
+ const setup=form.id==='siteSetup',members=setup&&state.step==='check'
+ const s=state.site,input=$('#domain'),name=input.value.trim().toLowerCase()
+ const domain=name===s.address?'':name,secure=$('#siteHttps').checked
+ const change=siteUrl(s,domain,secure)!==siteUrl(s)
  const zone=$('#zone')?.value,status=$('#siteStatus')
  const fields=[...form.querySelectorAll('input,select,button:not([type=submit])'),$('#language')].filter(Boolean)
  fields.forEach(el=>el.disabled=true)
  try{
-  if(!name&&!setup)throw Error(msg('api.domain_invalid'))
-  const keep=setup&&name===state.site.domain&&$('#certMode').value==='keep'
-  if(name&&!keep){
-   status.hidden=false;status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
-   const payload=await certPayload(form,name)
+  if(!secure&&siteSecure(s)&&!await askConfirm(msg('ui.http_confirm'),msg('ui.http_limited'),msg('ui.http_switch')))return
+  if(!form.isConnected)return
+  const keep=!change&&(!secure||$('#certMode').value==='keep')
+  if(!keep||(!setup&&secure)){
+   const payload=await certPayload(form,domain)
    if(!form.isConnected)return
+   status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
+   // A new origin may invalidate the current session before the next request.
+   if(setup&&!members&&change&&state.zone!==zone){
+    await api('zone',{zone})
+    if(!form.isConnected)return
+    state.zone=zone
+   }
    const site=await api('site',payload)
-   if(!form.isConnected)return
+   if(!state)return
    state.site=site
+   const origin=site.origin||siteUrl(site)
+   if(origin!==(s.origin||siteUrl(s))){
+    if(origin===location.origin)return location.reload()
+    status.textContent=msg('ui.site_open')
+    location.replace(siteAddress(origin))
+    return
+   }
   }
+  if(!form.isConnected)return
+  if(members)return enrollment()
   if(setup){
-   try{await api('zone',{zone})}
+   try{if(state.zone!==zone)await api('zone',{zone})}
    catch(e){
-    if(!name||keep||!form.isConnected)throw e
-    // The domain is already live. Reopen with the committed certificate, not the upload.
+    if(keep||!form.isConnected)throw e
     siteSetup()
     $('#zone').value=zone
     clock()
-    $('#siteStatus').hidden=false
-    $('#siteStatus').textContent=msg('ui.site_zone_retry',{address:name})+' '+e.message
+    $('#siteStatus').textContent=msg('ui.site_zone_retry',{address:state.site.origin||siteUrl(state.site)})+' '+e.message
     return
    }
    if(!form.isConnected)return
    state.zone=zone
    return choose()
   }
-  if(name!==location.hostname){
-   status.hidden=false;status.textContent=msg('ui.site_open')
-   location.replace(siteAddress(state.site.domain))
-  }else{
-   form.closest('section').outerHTML=sitePanel()
-   $('#siteStatus').hidden=false;$('#siteStatus').textContent=msg('ui.site_ready')
-  }
+  form.closest('section').outerHTML=sitePanel()
+  $('#siteStatus').textContent=msg('ui.site_ready')
  }catch(e){
   if(!form.isConnected)return
-  status.hidden=false;status.textContent=e.message
+  status.textContent=e.message
   if(e.code==='api.cert_password')$('#certLocked').hidden=false
  }finally{
   fields.forEach(el=>el.disabled=false)
-  if(form.isConnected&&!$('#certLocked').hidden)$('#certPassword').focus()
+  if(form.isConnected&&!$('#certLocked').hidden&&!$('#certImport').hidden)$('#certPassword').focus()
  }
 }
 function choose(){
  const site=state.site
  if(site&&!state.zone)return siteSetup()
  const pickZone=!site||!state.zone
- frame(`${site?.domain?'<p class="siteHint">'+msg('ui.site_enabled')+' '+siteLink(site.domain)+'</p>':''}
+ frame(`${site?.domain?'<p class="siteHint">'+msg('ui.site_enabled')+' '+siteLink(site.origin||siteUrl(site))+'</p>':''}
  <p class="lead">${msg(pickZone?'ui.choose_your_time_zone_and_whether_to':'ui.site_choose_assistant')}</p>${pickZone?zonePicker():''}
  ${assistantCard()}
  <div class="row actions">${act('skip',msg('ui.skip_for_now'))}${act('install',msg('ui.next')+icon('arrow',16),'primary')}</div>`,msg('ui.choose_assistant'),1)
@@ -691,6 +750,7 @@ root.onclick=e=>{
    if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return
   }
+  if(act==='siteBack')return enrollment()
   if(act==='back'&&cfg().active)return go('channels')
   if(act==='retry'){await check();return}
   if(act==='defer')await api('zone',{zone:$('#zone').value})

@@ -96,6 +96,8 @@ def docker(root):
     origin=saved["origin"]
     os.environ.update(COMPOSE_PROJECT_NAME=project,COMPOSE_DISABLE_ENV_FILE="1",
                       COGNIVA_PORT=str(saved["port"]),COGNIVA_ORIGIN=origin,
+                      COGNIVA_HTTP_PORT=str(saved.get("httpPort",80)),
+                      COGNIVA_HTTPS_PORT=str(saved.get("httpsPort",443)),
                       COGNIVA_PAPERCLIP_ORIGIN=origin,COGNIVA_SITE="1" if origin and (root/".release").is_file() else "0")
     def inspect(*args):
         return subprocess.check_output(["docker",*args],cwd=root,encoding="utf8",timeout=30).strip()

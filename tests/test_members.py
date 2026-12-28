@@ -51,6 +51,68 @@ class Members(unittest.TestCase):
         with patch.object(cloud,"ORIGIN",""):
             self.assertEqual(cloud.handle(self.db,"state",dict(provider="dot"))["phase"],"local")
             with self.assertRaises(cloud.Problem):cloud.handle(self.db,"invite",dict(provider="grok"))
+    def test_http_pauses_without_erasing_bindings(self):
+        import team,studio
+        with self.db:
+            self.db.execute("insert into external_members values('dot','dot-id','D')")
+            self.db.execute("insert into external_members values('grok','grok-id','G')")
+            self.db.execute("insert into desktop(slot,machine) values(1,'saved')")
+        with patch.object(cloud.public_site,"ENABLED",True), \
+             patch.object(cloud.public_site,"origin",return_value="http://192.0.2.7:8880",create=True), \
+             patch.object(cloud.public_site,"secure",return_value=False,create=True), \
+             patch.object(cloud,"ORIGIN","https://192.0.2.7:8443"),patch.object(cloud,"management") as manage:
+            for provider in ("dot","grok"):
+                self.assertEqual(cloud.handle(self.db,"state",dict(provider=provider)),{"phase":"local"})
+                for op in ("send","invite","verify","routine","event-test","install-dot","disconnect","guide"):
+                    with self.assertRaisesRegex(cloud.Problem,"api.paperclip_url"):
+                        cloud.handle(self.db,op,dict(provider=provider))
+            for action in ("grok_send","dots_send"):
+                with self.assertRaises(cloud.Problem):cloud.for_assistant(self.db,action,{})
+            manage.assert_not_called()
+            with self.assertRaises(desktop.Problem):desktop.poll(self.db,{},None)
+            with self.assertRaises(desktop.Problem):desktop.handle(self.db,"send",{},"hermes")
+            self.assertIsNone(desktop.handle(self.db,"status",{})["device"])
+            self.assertEqual(desktop.device(self.db)["machine"],"saved")
+            self.assertEqual(self.db.execute("select count(*) from external_members").fetchone()[0],2)
+            agents=[dict(id=a,lifecycleState="ready",status="idle") for a in ("dot-id","grok-id","main")]
+            with patch.object(studio,"config",return_value={"active":True}), \
+                 patch.object(team,"vault",return_value=dict(agent="main",company="test")), \
+                 patch.object(desktop,"pc",return_value=agents):
+                self.assertEqual(list(team.members(self.db)),[dict(id="main",name="Hermes")])
+
+    def test_operator_survives_http_and_origin_switch(self):
+        import tempfile
+        from types import SimpleNamespace
+        original="https://192.0.2.7:8443"
+        jar=[SimpleNamespace(name="fixture",value="mock",is_expired=lambda:False)]
+        with tempfile.TemporaryDirectory() as folder,patch.object(cloud,"SESSION",Path(folder)/"session"), \
+             patch.object(cloud.os,"chown",create=True),patch.object(cloud,"ORIGIN",original), \
+             patch.object(cloud.public_site,"ENABLED",True), \
+             patch.object(cloud.public_site,"origin",return_value="http://192.0.2.7:8880",create=True) as origin:
+            cloud.operator_session(jar,"test")
+            self.assertEqual(json.loads(cloud.SESSION.read_text())["origin"],original)
+            with self.assertRaises(cloud.Problem):cloud.management()
+            self.assertEqual(cloud.management(internal=True)[0],"companies/test/")
+            import studio
+            from io import BytesIO
+            with patch.object(studio,"config",return_value=dict(active=True,model="test",rev="r1")), \
+                 patch.object(studio,"report",return_value={"online":True}), \
+                 patch.object(cloud,"read",return_value={"hermes":"fixture"}), \
+                 patch.object(cloud,"build_opener") as opener:
+                reply=BytesIO(b'{"adapterType":"hermes_gateway","lifecycleState":"verifying","lifecycleError":"failed","lifecycleHolds":["manual"]}')
+                reply.status=200
+                request=opener.return_value.open
+                request.return_value=reply
+                self.assertEqual(cloud.verify_assistant(None,None),"r1")
+                request.assert_called_once()
+                sent=request.call_args.args[0]
+                self.assertEqual((sent.get_method(),sent.full_url),("GET","http://paperclip:3100/api/agents/fixture"))
+            for address in (original,"https://example.invalid:8443","https://192.0.2.7"):
+                origin.return_value=address
+                self.assertTrue(cloud.allowed())
+                self.assertEqual(cloud.management()[0],"companies/test/")
+                self.assertEqual(cloud.public_origin(),address)
+
     def test_approved_does_not_mean_ready(self):
         for provider in ('dot','grok'):
             with self.db:self.db.execute("insert into external_members values(?,?,?)",(provider,'00000000-0000-0000-0000-000000000001','Test'))

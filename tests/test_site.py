@@ -38,7 +38,8 @@ class SiteTests(unittest.TestCase):
 
     def test_domain_install_uses_origin_without_binding(self):
         with patch.object(site,"BASE","workspace.test"):
-            self.assertEqual(site.status(),{"address":"workspace.test","domain":"workspace.test"})
+            self.assertEqual(site.status(),dict(address="workspace.test",domain="workspace.test",https=True,
+                origin="https://workspace.test",ipOrigin="https://workspace.test",httpPort=80,httpsPort=443))
             self.assertTrue(site.authorized("workspace.test"))
             self.assertFalse(site.authorized("unknown.test"))
             self.assertFalse((site.ROOT/"domain").exists())
@@ -62,6 +63,7 @@ class SiteTests(unittest.TestCase):
             self.assertFalse(site.authorized("other.test"))
 
     def test_ip_install_keeps_empty_domain(self):
-        self.assertEqual(site.status(),{"address":"1.1.1.1","domain":""})
+        self.assertEqual(site.status(),dict(address="1.1.1.1",domain="",https=True,
+            origin="https://1.1.1.1",ipOrigin="https://1.1.1.1",httpPort=80,httpsPort=443))
         (site.ROOT/"domain").write_text("invalid")
         self.assertEqual(site.active(),"")
