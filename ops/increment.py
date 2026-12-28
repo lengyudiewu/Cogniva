@@ -12,7 +12,7 @@ import zipfile
 
 # These are bind-mounted program files. Database migrations and new dependencies
 # need a reviewed release. Never archive the whole installation or .local.
-WEB = {"studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
+WEB = {"ops/workspace_status.py","studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/autolearn.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
 ENGINE = {"ops/engine.py","ops/plan_fire.py","ops/plan_native.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
 SHARED = {"ops/locker.py","ops/meter.py"}
 STATIC = {"desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}

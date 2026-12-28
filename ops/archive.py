@@ -19,7 +19,7 @@ ROOT=FEED/"sessions"
 ACTIVE=FEED/"active"
 LOCK=threading.Lock()
 ID=re.compile(r"[a-fA-F0-9]{8}(?:-[a-fA-F0-9]{4}){3}-[a-fA-F0-9]{12}(?:_[a-fA-F0-9-]{36})?")
-SENSITIVE=re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----|(?:sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-zA-Z0-9_\-]{16,}|(?:bearer\s+|(?:api[_-]?key|password|passwd|access_token|refresh_token|client_secret|secret|私钥|密钥|密码)[\"']?\s*[:=：]\s*[\"']?)[^\s]{4,}",re.I)
+SENSITIVE=re.compile(r"-----BEGIN [^-\n]*PRIVATE KEY-----|(?:(?<![a-zA-Z0-9])sk-|gh[pousr]_|github_pat_|xox[baprs]-)[a-zA-Z0-9_\-]{16,}|(?:bearer\s+|(?:api[_-]?key|password|passwd|access_token|refresh_token|client_secret|secret|私钥|密钥|密码)[\"']?\s*[:=：]\s*[\"']?)[^\s]{4,}",re.I)
 
 def state():
     enabled=ACTIVE.is_file()

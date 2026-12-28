@@ -93,7 +93,7 @@ class SetupTests(unittest.TestCase):
         with self.assertRaises(studio.Issue):self.call("model",role="fallback",reuse="main")
         for role in ("vision","title_generation","fallback"):
             self.call("model",provider="q",model="other",role=role)
-        self.assertEqual(self.db.execute("SELECT step FROM owner").fetchone()[0],"roles")
+        self.assertEqual(self.db.execute("SELECT step FROM owner").fetchone()[0],"model")
         cfg=studio.config(self.db)
         self.assertEqual(cfg["model"],main)
         self.assertEqual(cfg["routes"],self.write.call_args.args[1]["routes"])

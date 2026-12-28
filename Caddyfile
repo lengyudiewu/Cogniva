@@ -1,5 +1,5 @@
 {
-    admin off
+    admin unix//data/admin.sock
     default_sni {$SITE_DOMAIN}
     on_demand_tls {
         ask http://web:8080/internal/certificate
@@ -14,9 +14,7 @@
     }
 }
 (dns) {
-    tls {
-        issuer acme
-    }
+    import /data/custom/*.base
 }
 (workspace) {
     handle /internal/* {
@@ -59,7 +57,7 @@
         reverse_proxy web:8080
     }
 }
-# Return visitors to the configured site after the temporary HTTP wizard exits.
+# HTTP never serves the login form.
 http:// {
     @ipv4 expression `{host}.matches('^[0-9.]+$')`
     redir @ipv4 https://{$SITE_DOMAIN}{uri} 302
@@ -76,3 +74,4 @@ https:// {
     }
     import workspace
 }
+import /data/custom/*.caddy

@@ -6,7 +6,7 @@ A personal, self-hosted AI workspace. Install the services on your own server, t
 
 ## 从零安装 · Install
 
-建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间，允许公网访问 TCP 80 和 443。首次安装联网下载镜像、工具和索引模型，需要直达本机的公网 IPv4。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。无法识别时可手动输入公网 IPv4。请提前准备一个解析到这台服务器的域名。安装前可查看 [install.sh](install.sh)。
+建议全新 Ubuntu 24.04 LTS x86-64，预留 30 GB 可用空间，允许公网访问 TCP 80 和 443。首次安装联网下载镜像、工具和索引模型，需要直达本机的公网 IPv4。安装器通过 HTTPS 查询 api.ipify.org，失败时尝试 checkip.amazonaws.com。登录后可选配域名。安装前可查看 [install.sh](install.sh)。
 
 Use a clean Ubuntu 24.04 x86-64 server with 30 GB free and public TCP 80/443. The installer detects the outbound public IPv4 via api.ipify.org or checkip.amazonaws.com. It must route back to this server. Review the script before running it as root.
 
@@ -16,18 +16,18 @@ curl -fsSL https://raw.githubusercontent.com/lengyudiewu/Cogniva/main/install.sh
 
 此命令用于新装和更新，默认安装最新发布的版本。
 
-### 在浏览器中设置 HTTPS
+### 进入工作台 · First sign-in
 
-1. 保持安装终端打开，访问终端显示的 `http://服务器公网IP/`。临时页只用于设置域名和证书方式。请勿在此输入密码、令牌或私钥。
-2. 填写域名，例如 `desk.example.com`。将唯一的 DNS A 记录指向本机公网 IPv4，移除冲突地址和 AAAA 记录。选择**自动申请**或**导入已有证书**，提交到原终端。
-3. 只在终端显示的域名和方式与本人刚提交的内容一致时按回车。若内容不符，输入任意字符再回车拒绝。临时 HTTP 页关闭，安装器继续部署并启动 Caddy。新装只为域名启用 HTTPS，不申请 IP 证书。
-4. 等终端显示就绪，再打开 HTTPS 地址。临时密码仅在终端显示。首次登录改密后选择时区，域名已就绪。
+1. 安装程序自动为公网 IP 申请 HTTPS 证书。请等到终端显示访问地址、账号与临时密码。打开 HTTPS 地址，登录后设置新密码。
+2. 确认时区。可以继续用 IP，也可以输入域名，先将域名的 A 记录指向这台服务器。在网页中选择自动申请或导入已有证书，保存后打开新地址。
+3. 导入时可一次选中完整证书链和私钥，支持 PEM、CRT、CER、DER、KEY 和 PFX/P12。单独的公开证书不能代替私钥。原文件带密码时按提示输入。以后在服务器设置中导出域名证书，默认的合并 PEM 可直接用于重装。含私钥的文件请妥善保管。自行导入的证书到期前请及时更新。
+4. 选择助手或暂不启用，按需设置模型、通道和成员。自动学习在知识库内单独开启。开启后，新对话和任务成果可交给提炼模型处理，可能产生模型费用。暂停不会删除已有经验，重新开启不会自动补扫历史。外部设备的历史同步需另外启用。
 
-使用**导入已有证书**时，提交前通过 SSH 等受保护的通道将证书放在服务器仅管理员可读的 `/run/cogniva-tls`。可放原知衍 Caddy 数据目录下的 `caddy` 文件夹（保留原目录结构），也可放 `fullchain.pem` 和 `privkey.pem`。加密私钥的口令只在终端输入。服务器重启可能清空临时目录，请保留原备份。Caddy 按自身策略管理续签。
+如遇证书签发限流，请保留安装，按提示的时间重试同一命令。preview.10 若仍停在旧证书选择提示，可先退出旧安装器，再运行上方命令。
 
-如果安装停在 preview.10 的证书来源提示，按 Ctrl+C 后重跑上方命令，保留已有服务和数据。已启用 HTTPS 的旧站按原地址和证书升级。
+The installer requests an HTTPS certificate for the public IP. Sign in at the printed HTTPS address and change the temporary password. You can keep the IP or add a domain and choose automatic issuance or import in the browser. For manual import, select the certificate chain and matching private key together, or a PKCS#12 file. Keep exported keys private and replace manually imported certificates before expiry. If rate limited, keep the installation and rerun the same command after the indicated time.
 
-**Web setup.** Keep the terminal open. Visit the displayed HTTP address, enter a domain with a single A record pointing directly at the server, then choose automatic HTTPS or import. For import, stage the Caddy backup or `fullchain.pem` and `privkey.pem` privately in `/run/cogniva-tls`. Check the submitted domain and method in the original terminal before pressing Enter. Wait for the final HTTPS URL and sign in there. Never enter a password or key on the temporary HTTP page.
+Choose an assistant or skip it. Models, channels and members can be managed later. Automatic learning is optional in Knowledge. New conversations and task results may be processed by the configured extraction provider and incur usage charges. Desktop history sync remains a separate choice.
 
 接入 Dots 或 Grok Bot 时，在目标账号完成原生授权，配对码只在本人的授权页面使用。Windows 客户端只连接你信任的工作台，接入后可访问本机项目并发起操作。请勿公开分享邀请、二维码、个人数据或密钥。
 
@@ -59,23 +59,23 @@ Paperclip manages tool access, issues, comments and runs. The private Hermes gat
 
 The personal assistant handles messaging channels. The floating assistant uses a separate Hermes profile. They share configured model resources. Set independent defaults or change models in a conversation. Reasoning and speed controls depend on the selected model.
 
-初始化或在 Agent → Hermes 中设置主模型。验证主模型后，在「备用与辅助模型」页面可为备用、视觉、会话标题等任务单独指定模型。按服务商要求使用 API 密钥或账号授权。填写新模型并验证时会发出测试请求。选择备用或辅助提供商前，请确认它可以处理相应内容。
+在首次设置或工作台的模型设置中选择主模型。工作台助手和知识提炼可跟随兼容的主模型，也可单独指定。更改主模型时，单独指定的选项保持不变。按服务商要求使用 API 密钥或账号授权。验证新模型会发出测试请求。跳过助手也可选择本地或外部知识检索模型。
 
 新绑定的微信、飞书和 Telegram 默认使用本人私聊作为该平台的 Hermes 主会话，接收定时结果和跨平台消息。已有绑定升级后可在「管理通道」中核对开关。「知衍主动通知」另行选择。微信试发前请先从手机向助手发一条消息。
 
-Use setup or Agent → Hermes to choose a primary model. After verifying your primary model, use Fallback and auxiliary models to assign providers to individual tasks. Verification sends a test request. Choose providers you trust with the corresponding data.
+Set your primary model in setup or from the workspace. The workbench and knowledge extraction can follow a compatible primary model or use separate selections. Verification sends a test request. Knowledge search remains available without an assistant.
 
 New Weixin, Feishu and Telegram connections use your private chat on each platform as the Hermes home for scheduled results and cross-platform messages. Review existing connections under Manage channels after an upgrade. Cogniva notifications have a separate destination. Message the assistant from Weixin before testing delivery.
 
 ## 维护 · Maintenance
 
 - 安装日志在服务器的 `/var/log/cogniva-install.*`，仅管理员可读。不要公开日志。 / Keep installer logs private.
-- 已启用 HTTPS 的 preview.2 至 preview.7 R9 及 preview.10 实例会在升级前询问是否继续。确认后保留原访问地址及数据，替换前核对原文件，保留副本在 `.local/preview.N-original`。 / Existing sites on preview.2 through preview.7 R9 or preview.10 require confirmation before the installer updates code and restarts services.
+- 支持从 preview.2 至 preview.7 R9、preview.10 和 preview.10-r2 更新。重跑安装命令会检查已安装文件，更新代码并重启相关服务。旧版本文件副本位于 `.local/preview.N-original`。 / Running the installer updates supported versions in place and restarts affected services.
 
 - 在服务器终端重看仍有效的首次登录信息 / Initial login details — `sudo python3 /opt/cogniva/install.py login-info`
 - 检查服务 / Status — `sudo python3 /opt/cogniva/install.py status`
 - 重设密码 / Reset password — `sudo python3 /opt/cogniva/install.py reset-password`
-- 安装命令始终指向最新发布包。安装中断可重跑，已是当前构建时会复用本地文件。升级前会请求确认。请保留数据卷。
+- 安装命令始终指向最新发布包。安装中断可重跑，已是当前构建时会复用本地文件。请保留数据卷。
 - If HTTPS fails, check DNS and port reachability, then inspect `sudo docker logs --tail 50 cogniva-ingress-1` locally. Rerun the same command to resume.
 - Preserve `/opt/cogniva/.local` and all `cogniva_` volumes. These include user data, sessions, OpenBao storage, local unsealing material and TLS state. Host administrators have access to sensitive data. Protect backups accordingly.
 - 此版本不自动导入历史数据。实际第三方授权、费用及通道可用性由各服务提供方和账号决定。

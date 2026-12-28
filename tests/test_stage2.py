@@ -176,7 +176,30 @@ class StudioTests(unittest.TestCase):
             cfg["channels"].clear()
             self.call("go",step="check")
 
+    def test_resume_install_keeps_workspace_home(self):
+        self.call("install",assistant="hermes")
+        with self.assertRaisesRegex(studio.Issue,"api.assistant_setup"):
+            self.call("go",step="channels")
+        self.call("profile",name="Fixture")
+        with self.assertRaisesRegex(studio.Issue,"api.verify_model"):
+            self.call("go",step="channels")
+        self.http.return_value={"choices":[{"message":{"content":"ok"}}]}
+        self.call("model",provider="DeepSeek",model="demo",key="fixture")
+        self.call("go",step="channels")
+        self.assertEqual(self.db.execute("SELECT step FROM owner").fetchone()[0],"home")
+
+    def test_interrupted_enable_cannot_start_channel_authorization(self):
+        with patch.object(studio,"qr") as qr, patch.object(studio,"bind") as bind:
+            for cfg in ({"active":True},{"active":True,"profile":{"name":"Fixture"}},
+                        {"active":False,"profile":{"name":"Fixture"},"model":{"id":"old"}}):
+                studio.save(self.db,cfg)
+                for action,data in [("go",dict(step="channels")),("qr",{}),("bind",{})]:
+                    with self.assertRaises(studio.Issue):self.call(action,**data)
+            qr.assert_not_called()
+            bind.assert_not_called()
+
     def test_feishu_binding_and_unlink(self):
+        studio.save(self.db,{"active":True,"profile":{"name":"Fixture"},"model":{"id":"demo"}})
         self.http.return_value={"tenant_access_token":"fixture"}
         self.call("bind",platform="feishu",app="demo",user="ou_user",token="only-a-fixture")
         self.assertNotIn("only-a-fixture",json.dumps(studio.config(self.db)))
@@ -203,8 +226,9 @@ class StudioTests(unittest.TestCase):
 
     def test_page_context_is_transient(self):
         self.gateway.return_value=({"choices":[{"message":{"content":"OK"}}]}, {})
-        cid=self.call("chat-new")["id"]
-        self.call("chat-say",id=cid,value="怎么用",page="Agent · 本地 Codex")
+        cid=self.call("chat-new",persona="workbench")["id"]
+        page=json.dumps(dict(view="team",name="Agent · 本地 Codex",actions={"team":"Agent"}))
+        self.call("chat-say",id=cid,value="怎么用",page=page,persona="workbench")
         self.assertIn("Agent · 本地 Codex",self.gateway.call_args.args[1]["messages"][0]["content"])
         self.assertEqual(self.call("chat-read",id=cid)["messages"][0]["question"],"怎么用")
 

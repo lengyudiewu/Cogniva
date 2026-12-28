@@ -1,4 +1,4 @@
-"""Workspace views over OpenViking. The only local per-document state is the owner's bookmarks."""
+"""Workspace views over OpenViking. Local receipts track recent submissions separately from native memory."""
 from functools import lru_cache
 import hashlib
 import threading
@@ -12,6 +12,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import Request, build_opener, ProxyHandler
 import studio
+import autolearn
 from studio import ensure
 from locker import read, team_key, chat_routes, vault
 from viking import LIBRARY, INBOX, COMPILED, AGENTS, PROFILES, PRIVATE, SHARED, Client, Direct, path_ok
@@ -22,6 +23,35 @@ ENDPOINTS={"openai":"https://api.openai.com/v1","deepseek":"https://api.deepseek
 ORIGIN="origin=cogniva"
 ROOTS=(LIBRARY,INBOX)
 SKILLS="viking://agent/skills"
+
+def model_mode(cfg):
+    if "knowledgeMode" in cfg:return cfg["knowledgeMode"]
+    # Before explicit follow existed, a selected model was a fixed binding.
+    if "knowledge" in cfg:return "fixed" if cfg["knowledge"] else "off"
+    return "follow" if cfg.get("active") and not cfg.get("model") else "off"
+
+def extraction_route(item):
+    if not item or not item.get("ref"):return None
+    url=item.get("url") or ENDPOINTS.get(item.get("native"))
+    if not url:return None
+    u=urlsplit(url)
+    if u.scheme=="https" and u.hostname and not (u.username or u.password or u.query or u.fragment) or url==os.getenv("TEST_MODEL"):
+        return dict(item,url=url)
+
+def studio_routes(cfg):
+    routes=chat_routes(cfg)
+    pinned=cfg.get("knowledge") or {}
+    # A fixed model can outlive its original chat role. Validate the saved
+    # credential binding without adding private knowledge models to chat.
+    if model_mode(cfg)=="fixed" and pinned.get("ref"):
+        ref=cfg.get("refs",{}).get(pinned["ref"],{})
+        native=pinned.get("native")
+        if (native and ref.get("native")==native and ENDPOINTS.get(native)==pinned.get("url")
+            or not native and ref.get("url") and ref["url"]==pinned.get("url")):
+            item=pinned.copy()
+            if native:item.pop("url")
+            routes.update(chat_routes(dict(model=item)))
+    return {alias:m for alias,item in routes.items() if (m:=extraction_route(item))}
 
 def compatible(cfg,db):
     import cabinet
@@ -34,37 +64,73 @@ def compatible(cfg,db):
             current=choices.get(alias)
             if current and all(current[k]==item[k] for k in ("url","id")):
                 choices.pop(alias)
-    for alias, item in chat_routes(cfg).items():
-        url=item.get("url") or ENDPOINTS.get(item.get("native"))
-        if not url or not item.get("ref"):continue
-        u=urlsplit(url)
-        if u.scheme=="https" and u.hostname and not (u.username or u.password or u.query or u.fragment) or url==os.getenv("TEST_MODEL"):
-            choices[alias]=dict(item,url=url)
+    choices.update(studio_routes(cfg))
     return choices
 
 def settings(db):
     cfg=studio.config(db)
     choices=compatible(cfg,db)
     active=cfg.get("knowledge")
-    return dict(ready=bool(read("knowledge-ready.json")),assistant=bool(cfg.get("active")),
-                learning=cfg.get("learning",[]),recall=cfg.get("recall",[]),models=[dict(key=alias,name=m["id"],provider=m.get("provider",""))
-                    for alias,m in choices.items()],
-                model=next((alias for alias,m in choices.items() if m==active),""),
-                paused=bool(active and active not in choices.values()))
+    mode=model_mode(cfg)
+    selected=next((alias for alias,m in choices.items() if m==active),"")
+    can_follow=bool(cfg.get("active") and extraction_route(cfg.get("model")))
+    incompatible=bool(mode=="follow" and cfg.get("active") and cfg.get("model") and not can_follow)
+    return dict(**autolearn.display(cfg),ready=bool(read("knowledge-ready.json")),assistant=bool(cfg.get("active")),
+                learning=cfg.get("learning",[]),recall=cfg.get("recall",[]),models=[dict(key=alias,name=m["id"],provider=m.get("provider",""),
+                    label=cfg.get("refs",{}).get(m.get("ref"),{}).get("label","")) for alias,m in choices.items()],
+                model=selected,modelId=active["id"] if selected else "",mode=mode,incompatible=incompatible,
+                canFollow=can_follow,paused=bool(not selected and (active or mode=="follow" and cfg.get("model"))))
+
+def set_extraction(cfg,mode,chosen):
+    if cfg.get("knowledge") and chosen!=cfg["knowledge"]:
+        import archive
+        if archive.state()["enabled"]:archive.switch(False)
+    cfg.update(knowledgeMode=mode,knowledge=chosen)
+
+def follow_main(cfg):
+    if model_mode(cfg)=="follow":
+        set_extraction(cfg,"follow",extraction_route(cfg.get("model")) if cfg.get("active") else None)
+
+def configure_extraction(db,cfg,data):
+    mode=data.get("mode")
+    ensure(mode in ("follow","fixed","off"),"api.model_role")
+    chosen=None
+    if mode=="follow":
+        ensure(cfg.get("active"),"api.enable")
+        chosen=extraction_route(cfg.get("model"))
+        ensure(chosen,"api.extraction_incompatible")
+    elif mode=="fixed":
+        if data.get("reuse"):
+            chosen=compatible(cfg,db).get(data["reuse"])
+            ensure(chosen,"api.model_gone")
+            if "cabinet" in chosen and chosen!=cfg.get("knowledge"):
+                import cabinet
+                current,key=cabinet.model_binding(db,chosen["cabinet"],"knowledge")
+                ensure(current==chosen,"api.model_gone")
+                studio.verify_compatible(current["url"],current["id"],key)
+        else:
+            # Reuse endpoint-scoped OpenBao references and the same test request.
+            chosen=studio.model(db,cfg,data)
+    set_extraction(cfg,mode,chosen)
+    studio.save(db,cfg)
 
 def configure(db,data):
     cfg=studio.config(db)
     requested=data.get("model","")
     chosen=compatible(cfg,db).get(requested)
     ensure(not requested or chosen,"api.model_gone")
-    recall=[p for p in PROFILES if data.get(p)=="1"]
+    managed="autoLearning" in cfg
+    recall=[] if managed else [p for p in PROFILES if data.get(p)=="1"]
     ensure(not recall or (chosen and cfg.get("active") and read("knowledge-ready.json")),"api.knowledge_model")
     previous=cfg.get("recall",[])
     if chosen!=cfg.get("knowledge"):
+        cfg["knowledgeMode"]="fixed" if chosen else "off"
         import archive
         if archive.state()["enabled"]:archive.switch(False)
     learning=[a for a in AGENTS if data.get("learn_"+a)=="1"]
-    ensure(not learning or (chosen and read("knowledge-ready.json")),"api.knowledge_model")
+    if managed:
+        learning=list(AGENTS) if cfg["autoLearning"] else []
+    else:ensure(not learning or (chosen and read("knowledge-ready.json")),"api.knowledge_model")
     cfg.update(knowledge=chosen,recall=recall,learning=learning)
     if previous!=recall and cfg.get("active"):
         studio.activate(db,cfg)
@@ -99,7 +165,7 @@ def inference(env,start,connect):
                 return fail("503 Service Unavailable")
             if active!=route:return fail("503 Service Unavailable")
         else:
-            if route not in compatible(cfg,db).values():return fail("503 Service Unavailable")
+            if route not in studio_routes(cfg).values():return fail("503 Service Unavailable")
             key=vault(route["ref"])
     request=json.loads(env["wsgi.input"].read(n))
     if not isinstance(request,dict) or not isinstance(request.get("messages"),list):
@@ -338,6 +404,15 @@ def resolve_task(db,c,role,ref,identity,aliases):
         previous=(old,state)
     return previous or (sid,None)
 
+def route_active(db,cfg,route):
+    # Check just the selected grant, without resolving unrelated secrets.
+    if "cabinet" in route:
+        import cabinet
+        try:active,_=cabinet.model_binding(db,route["cabinet"],"knowledge")
+        except (studio.Issue,HTTPError):return False
+        return active==route
+    return route in studio_routes(cfg).values()
+
 def learning(db,role,name,d):
     ensure(role in AGENTS,"api.unauthorized")
     initial=studio.config(db)
@@ -345,15 +420,8 @@ def learning(db,role,name,d):
     if not route or role not in initial.get("learning",[]):return dict(enabled=False)
     def enabled():
         cfg=studio.config(db)
-        if role not in cfg.get("learning",[]) or cfg.get("knowledge")!=route:return False
-        # Check just the selected grant, without resolving unrelated secrets.
-        if "cabinet" in route:
-            import cabinet
-            try:active,_=cabinet.model_binding(db,route["cabinet"],"knowledge")
-            except (studio.Issue,HTTPError):return False
-            return active==route
-        return any(dict(m,url=m.get("url") or ENDPOINTS.get(m.get("native")))==route
-                   for m in chat_routes(cfg).values() if m.get("ref"))
+        if role not in cfg.get("learning",[]) or autolearn.ticket(cfg)!=autolearn.ticket(initial):return False
+        return route_active(db,cfg,route)
     roots=shelves(role)
     memory=roots["memory"]
     if name=="learning_find":
@@ -380,9 +448,10 @@ def learning(db,role,name,d):
     ref=d["reference"].strip()
     ensure(0<len(ref)<=180,"api.invalid")
     # Chat and ingestion IDs must never become a second task transcript.
-    if (ref.startswith(("viking://","cv-task-")) or
+    if (ref.startswith(("viking://","cv-task-","cv-auto-")) or
         role=="hermes" and re.fullmatch("cogniva-[0-9a-f]{24}",ref)):
         return dict(status="automatic_source")
+    if autolearn.excluded(*d.values()):return dict(status="excluded")
     if name=="experience_apply":
         uri=d["uri"]
         if path_ok(uri,[memory+"/experiences"]):
@@ -405,7 +474,10 @@ def learning(db,role,name,d):
         client=Client(role)
         sid,state=resolve_task(db,client,role,ref,identity,aliases)
         if not current():return dict(enabled=False)
-        return task_record(client,sid,state,name,d,current)
+        result=task_record(client,sid,state,name,d,current)
+        if name=="task_outcome" and initial.get("autoLearning"):
+            autolearn.record(db,role,"outcome",ref+" · "+d["task"],result)
+        return result
 
 def readable_memory(roots,uri):
     if not path_ok(uri,[roots["memory"],roots["peers"],roots["skills"]]) or not uri.endswith(".md"):
@@ -654,7 +726,7 @@ def listing(db,c,role,data):
     return dict(items=rows,more=more,offset=offset)
 
 def session_page(c,role,uri,d):
-    root=shelves(role)["sessions"]+"/"
+    root="viking://user/"+role+"/sessions/"
     ensure(uri.startswith(root) and "/" not in uri[len(root):],"api.object_denied")
     # Read visible text only, directly from the native live tail or requested archive.
     # Tool payloads, instruction metadata and private reasoning never reach the browser.
@@ -831,6 +903,10 @@ def handle(db,action,d):
 
 def _handle(db,action,d,new_uri=None):
     if action=="settings":return settings(db)
+    if action=="automatic":return autolearn.toggle(db,d)
+    if action=="recent-learning":return autolearn.recent(db)
+    if action=="learned-experience":return autolearn.experience(db,d)
+    if action=="learning-source":return autolearn.source_page(db,d.get("session",""))
     if action in ("archive","capture","import","sync-device"):
         import archive
         if action=="archive":return dict(archive.state(),device=archive.device_status(db))
@@ -865,9 +941,11 @@ def _handle(db,action,d,new_uri=None):
         ensure(role=="owner" and d.get("kind") in KINDS,"api.invalid")
         body=d.get("text","")
         ensure(0<len(body.strip()) and len(body.encode())<=245000,"api.knowledge_body")
+        stamp=autolearn.ticket(autolearn.snapshot(db))
         tags=[ORIGIN,"kind="+d["kind"],"by=owner"]
         if not uri:
             create_document(c,new_uri,body,tags+["title="+d["title"].strip()])
+            autolearn.submit(db,stamp,role,"document",d["title"],d["title"],body)
             return detail(db,c,role,new_uri)
         ensure(path_ok(uri,[LIBRARY]),"api.object_denied")
         old=detail(db,c,role,uri)
@@ -877,6 +955,7 @@ def _handle(db,action,d,new_uri=None):
         # Change only content. Never replay a previously observed grant.
         result=c.write(uri,body,acl=None,tags=tags+["title="+old["title"]],version=int(old["version"]))
         db.execute("UPDATE library_stars SET category=?,author='owner' WHERE role=? AND uri=?",(d["kind"],role,uri))
+        autolearn.submit(db,stamp,role,"document",old["title"],old["title"],body)
         return detail(db,c,role,result["uri"])
     ensure(allowed(role,uri),"api.object_denied")
     if action in ("report-status","report-run"):

@@ -217,7 +217,7 @@ def api(env,path):
                     import archive
                     result["capture"]=archive.poll(db,payload["transcripts"],secret)
                 return result,[]
-        if not 0<n<=(540000 if path=="/api/studio/profile" else 300000):
+        if not 0<n<=(1500000 if path=="/api/site" else 540000 if path=="/api/studio/profile" else 300000):
             raise Failure(400,"api.length")
         form=json.loads(env["wsgi.input"].read(n))
         if not isinstance(form,dict) or not all(type(v) is str for v in form.values()):
@@ -253,8 +253,10 @@ def api(env,path):
                 raise Failure(403,"api.first_password")
         # All workspace actions have exactly one verb after their module.
         if change and path.count("/")>3:raise Failure(404,"api.page_missing")
-        if change and path=="/api/site":
-            try:return public_site.apply(form.get("domain","")),[]
+        if change and path in ("/api/site","/api/site/export"):
+            try:
+                if path=="/api/site/export":return public_site.download(form),[]
+                return public_site.apply(form.get("domain",""),form),[]
             except public_site.Problem as exc:raise Failure(400,str(exc))
         if change and path.startswith("/api/migration/"):
             import migration
@@ -334,7 +336,7 @@ def api(env,path):
         if change and path=="/api/finish":
             if desktop.device(db) and not desktop.recent(desktop.device(db)):
                 raise Failure(409,"api.reconnect")
-            if row["step"]!="check" or not row["zone"]:
+            if row["step"] not in ("check","verify") or not row["zone"]:
                 raise Failure(409,"api.choose")
             if not all(checks().values()) or not studio.passed(studio.config(db)):
                 raise Failure(409,"api.not_ready")
@@ -365,10 +367,11 @@ def api(env,path):
                 cfg=studio.config(db)
                 if cfg.get("active") and zone!=row["zone"]:studio.activate(db,cfg)
             elif path=="/api/defer" and row["step"]=="choose" and row["zone"]:
-                db.execute("UPDATE owner SET step='check'")
+                if studio.config(db).get("active"):raise Failure(409,"api.setup_changed")
+                db.execute("UPDATE owner SET step='model'")
             elif path=="/api/back" and row["step"]=="check":
-                db.execute("UPDATE owner SET step='choose'")
-            elif path=="/api/finish" and row["step"]=="check":
+                db.execute("UPDATE owner SET step='model'")
+            elif path=="/api/finish" and row["step"] in ("check","verify"):
                 db.execute("UPDATE owner SET step='home'")
             elif path=="/api/sidebar":
                 db.execute("UPDATE owner SET collapsed=?",(int(form.get('collapsed')=='1'),))
@@ -397,6 +400,9 @@ def app(env,start):
         if host=="web:8080" and path=="/internal/knowledge/v1/chat/completions":
             import knowledge
             return knowledge.inference(env,start,connect)
+        if host=="web:8080" and path=="/internal/workbench/mcp":
+            import workspace_status
+            return workspace_status.upstream(env,start,connect)
         if host=="web:8080" and path.startswith("/internal/team/"):
             import team
             return team.upstream(env,start,connect)

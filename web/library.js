@@ -510,9 +510,44 @@ window.Library=(()=>{
  async function jobs(){
   const el=dialog(t('compile'),spinner(),'aWide')
   const body=el.querySelector('.aModalBody')
+  let config
+  async function showLearning(){
+   config=await send('settings')
+   if(!el.open)return
+   const m=config.extraction||config.models.find(x=>x.key===config.model)
+   const model=[m?.name,m?.provider].filter(Boolean).join(' · ')||t('chooseExtraction')
+   const on=config.automatic||config.legacy
+   body.innerHTML=`<section style="overflow-wrap:anywhere">
+     <label class="aCheck"><input type="checkbox" role="switch" data-learning ${on?'checked':''} ${!on&&(!config.ready||!config.model)?'disabled':''}><strong>${t('learning')}</strong></label>
+     <p><small>${t('learningTip')}</small></p>
+     <div>${t('processingModel')} ${button('models',model,'forward')}</div>
+     ${!config.model?`<small>${t(config.paused?'pausedModel':'modelTip')}</small>`:''}
+     <p><small>${t('learningScope')}</small></p>
+     ${config.legacy?`<p>${t('legacyLearning')} ${button('upgradeLearning',t('learning'),'refresh')}</p>`:''}
+     <details data-receipts ${on?'open':''}><summary>${t('learningHistory')}</summary><div aria-live="polite">${spinner()}</div></details>
+    </section><h3>${t('workflows')}</h3><small>${t('workflowTip')}</small><div class="aProcesses">${spinner()}</div>`
+   const toggle=body.querySelector('[data-learning]')
+   toggle.onchange=()=>run(el,toggle,async()=>{
+    const enable=toggle.checked
+    try{await send('automatic',{enable:enable?'1':'0'})}
+    catch(e){toggle.checked=!enable;throw e}
+    notice(t('changed'))
+    await showLearning()
+   })
+   const receipts=body.querySelector('[data-receipts] div')
+   send('recent-learning').then(({items,memories})=>{
+    if(!receipts.isConnected)return
+    receipts.innerHTML=memories.map(m=>`<div class="aProcess">${button('learned',m.title,'book','',m.uri,'data-owner="'+safe(m.role)+'"')}<small>${safe(known(m.role))}</small></div>`).join('')+
+      (items.length?`<small>${t('learningResults')}</small>`:t('noRecords'))+
+      items.map(r=>`<div class="aProcess"><div><strong>${safe(r.source)}</strong><small>${safe([known(r.role),t(r.kind),renderTime(r.time,true),known(r.state)].join(' · '))}</small></div>
+       ${r.state!=='unconfirmed'?button('learnSource',t('learnSource'),'forward','',r.session,`data-owner="${safe(r.role)}"`):''}</div>`).join('')
+   }).catch(e=>{receipts.textContent=e.message})
+   await loadJobs()
+  }
   async function loadJobs(){
    if(!el.open)return
-   const [config,{jobs:items,available}]=await Promise.all([send('settings'),send('jobs')])
+   if(!config.ready){body.querySelector('.aProcesses').textContent=msg('api.knowledge_missing');return}
+   const {jobs:items,available}=await send('jobs')
    if(!el.open)return
    let watch=false
    const section=()=>Object.entries(items).map(([key,val])=>{
@@ -529,25 +564,7 @@ window.Library=(()=>{
        ${button('run',t('run'),'refresh','tint',key,enabled&&!waiting?'':'disabled')}</div></section>`
    }).join('')
    const list=`<div class="aProcesses">${section()}</div>`
-   if(!body.querySelector('form')){
-    body.innerHTML=`<form><label>${t('processingModel')}<select name="model">
-      <option value="">${t('disabled')}</option>${config.models.map(m=>`<option value="${safe(m.key)}" ${m.key===config.model?'selected':''}>${safe(m.name+' · '+m.provider)}</option>`).join('')}</select></label>
-      ${config.paused||!config.models.length?`<small>${t(config.paused?'pausedModel':'modelTip')}</small>`:''}
-      ${config.assistant?`<fieldset><legend>${t('recall')}</legend>${profiles.slice(0,2).map(k=>`<label class="aCheck"><input name="${k}" value="1" type="checkbox" ${config.recall.includes(k)?'checked':''}>${t(k)}</label>`).join('')}</fieldset>`:''}
-      <fieldset><legend>${t('learning')}</legend>${learners.map(k=>`<label class="aCheck"><input name="learn_${k}" value="1" type="checkbox" ${config.learning?.includes(k)?'checked':''}>${safe(t(notebookLabel(k)))}</label>`).join('')}</fieldset>
-      <small>${t('learningTip')}</small>
-      <footer><small>${t('cost')}</small><button class="aBtn isBlue" type="submit">${t('save')}</button></footer></form>
-      <h3>${t('workflows')}</h3><small>${t('workflowTip')}</small>${list}`
-    const form=body.querySelector('form')
-    form.onchange=()=>{if(!form.model.value)for(const x of form.querySelectorAll('input[type=checkbox]'))x.checked=false}
-    form.onsubmit=e=>{
-     e.preventDefault()
-     run(el,e.submitter,async()=>{
-      await send('configure',Object.fromEntries(new FormData(form)))
-      body.innerHTML=spinner();notice(t('changed'));await loadJobs()
-     })
-    }
-   }else body.querySelector('.aProcesses').outerHTML=list
+   body.querySelector('.aProcesses').outerHTML=list
    clearTimeout(pollTimer)
    if(watch)pollTimer=setTimeout(()=>loadJobs().catch(e=>problem(el,e)),4500)
   }
@@ -555,6 +572,20 @@ window.Library=(()=>{
    const b=e.target.closest('[data-lib]')
    if(!b)return
    run(el,b,async()=>{
+    if(b.dataset.lib==='models'){
+     if(!await showPanel('model:extract')&&el.open)throw Error(msg('ui.target_missing'))
+     return
+    }
+    if(b.dataset.lib==='upgradeLearning'){await send('automatic',{enable:'1'});return showLearning()}
+    if(['learnSource','learned'].includes(b.dataset.lib)){
+     const panel=b.closest('.aProcess')
+     const old=panel.nextElementSibling
+     if(old?.classList.contains('aLearningText'))return old.remove()
+     const source=b.dataset.lib==='learned'?await send('learned-experience',{role:b.dataset.owner,uri:b.dataset.val}):await send('learning-source',{session:b.dataset.val})
+     if(!el.open)return
+     panel.insertAdjacentHTML('afterend',`<div class="aLearningText">${source.messages.map(m=>`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${safe(m.text)}</p>`).join('')||t('noRecords')}</div>`)
+     return
+    }
     const job=b.dataset.val,manual=b.dataset.lib==='run',pausing=b.dataset.lib==='auto'&&b.textContent.trim()===t('pauseAuto')
     if(!pausing&&!await askConfirm(t(job),t('compileConsent'),t(manual?'run':'daily')))return
     const args=manual?{request:crypto.randomUUID()}:{auto:pausing?'0':'1'}
@@ -562,7 +593,10 @@ window.Library=(()=>{
     await loadJobs()
    })
   }
-  await run(el,null,loadJobs)
+  await run(el,null,showLearning)
+  if(!el.open)return
+  const toggle=body.querySelector('[data-learning]')
+  return toggle?.disabled?toggle.closest('label'):toggle
  }
 
  const vLabel=k=>k==='knowledge'?t('library'):k==='private'?t('privateKey'):known(k)
@@ -957,5 +991,42 @@ window.Library=(()=>{
    await refresh(true,id,r)
   }
  }
- return {page,mount,leave,markdown,locate,pager,bindPages,saved,fromMember,output,jobs}
+ async function documentAt(uri,valid,report=false){
+  const ctx=S
+  await locate({uri,role:'owner',kind:report?'report':'knowledge'})
+  if(valid()&&ctx===S&&S?.detail?.uri===uri&&(!report||S.detail.kind==='report'))return host.querySelector('.aArticle')
+ }
+ async function reports(){
+  await output('briefing')
+  return S?.shelf==='briefing'&&S.data&&host.querySelector('.aContent')
+ }
+ function current(){
+  if(!S||S.lock||!S.detail?.uri||S.narrow&&!host.classList.contains('aMobileArticle'))return null
+  return {type:S.detail.kind==='report'?'report':'library',id:S.detail.uri}
+ }
+ function bookmark(){
+  if(!S||S.lock)return
+  const {role,shelf,author,query,folder,trail,kind,graph,focus,sort,page,size,filter}=S
+  const row=S.detail
+  const position=host.querySelector('.aArticle')?.scrollTop
+  const list=host.querySelector('.aRows')?.scrollTop
+  const article=host.classList.contains('aMobileArticle')
+  const learning=!!(modal?.open&&modal.querySelector('[data-learning]'))
+  return async valid=>{
+   Object.assign(S,{role,shelf,author,query,folder,trail,kind,graph,focus,sort,page,size,filter})
+   await refresh(false,row?.uri,row)
+   if(!valid())return
+   host.classList.toggle('aMobileArticle',article)
+   if(position&&host.querySelector('.aArticle'))host.querySelector('.aArticle').scrollTop=position
+   if(list&&host.querySelector('.aRows'))host.querySelector('.aRows').scrollTop=list
+   if(learning){
+    const toggle=await jobs()
+    if(valid()&&toggle?.isConnected){
+     if(toggle.tabIndex<0)toggle.tabIndex=-1
+     toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'})
+    }
+   }
+  }
+ }
+ return {current,bookmark,documentAt,reports,reportAt:(uri,valid)=>documentAt(uri,valid,true),page,mount,leave,markdown,locate,pager,bindPages,saved,fromMember,output,jobs}
 })()

@@ -438,9 +438,7 @@ window.Planner=(()=>{
   form.elements.namedItem('password').focus()
  }
  async function go(next){
-  if(floating)await closeFloat();else await choiceQueue
-  view=next
-  await workspace()
+  return showPanel(next)
  }
  async function nativeAction(op,j){
   const {source}=j.target,ctx=S
@@ -516,10 +514,7 @@ window.Planner=(()=>{
     return
    }
    case 'task':close();return Portal.detail(v,b,ctx.people)
-   case 'read':
-    close();await go('library')
-    if(view==='library')await Library.locate({uri:v,role:'owner',kind:'report'})
-    return
+   case 'read':close();return showPanel('report:'+v)
    case 'get':return download(r)
    case 'trigger':case 'remove':return verify(op,j)
    case 'commit':case 'pause':case 'resume':
@@ -562,5 +557,26 @@ window.Planner=(()=>{
  function openReport(){
   if(view==='schedule'&&S?.ready&&S.people.length&&!modal?.open)editor(null,'edition')
  }
- return {mount,page,leave,openReport}
+ async function locate(id,valid){
+  const ctx=S
+  while(valid()&&S===ctx&&ctx.loaded){
+   const row=[...document.querySelectorAll('#planner [data-plan=about]')].find(el=>el.dataset.v===id)
+   if(row)return row
+   if(!ctx.more||ctx.num*ctx.size>=ctx.total)return
+   const next=++ctx.num
+   ctx.loaded=false
+   await refresh()
+   if(ctx.num!==next)return
+  }
+ }
+ function bookmark(){
+  if(!S)return
+  const {tab,filter,kindFilter,num,size}=S
+  return async()=>{
+   Object.assign(S,{tab,filter,kindFilter,num,size})
+   for(const field of document.querySelectorAll('#planner select'))if(field.name in S)field.value=S[field.name]
+   changeTab();await refresh()
+  }
+ }
+ return {bookmark,locate,mount,page,leave,openReport}
 })()

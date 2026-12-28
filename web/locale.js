@@ -31,13 +31,19 @@ document.addEventListener('change',async e=>{
  document.documentElement.lang=locale
  for(const refresh of translations)refresh()
  clockZone=null
- const values=[...root.querySelectorAll('input[id],select#zone')].map(f=>[f.id,f.value])
+ const setup=$('#siteSetup'),files=setup?.certFilesSelected,locked=$('#certLocked')?.hidden
+ const values=[...root.querySelectorAll('input[id]:not([type=file]),select#zone,select#certMode')].map(f=>[f.id,f.value])
  const opened=$('#pwdForm')?.closest('details')?.open
  if($('#auth'))login()
  else if($('#initialPassword'))firstPassword()
  else if($('#siteSetup'))siteSetup()
  else if($('#pwdForm'))workspace()
  for(const [id,value] of values){const f=document.getElementById(id);if(f)f.value=value}
+ if(setup&&$('#siteSetup')){
+  $('#siteSetup').certFilesSelected=files
+  $('#certLocked').hidden=locked
+  renderCertFiles($('#siteSetup'))
+ }
  siteButton()
  if(opened)$('#pwdForm').closest('details').open=true
  clock()

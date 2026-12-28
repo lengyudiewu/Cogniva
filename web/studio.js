@@ -14,8 +14,10 @@ const persona=()=>floating||chatMode==='workbench'?'workbench':'personal'
 const chatPortrait=()=>persona()==='workbench'?workPortrait():portrait()
 const chatName=()=>persona()==='workbench'?(cfg().workName||msg('ui.role_workbench')):(cfg().profile?.name||msg('ui.assistant'))
 const heading=()=>`<div class="identity">${chatPortrait()}<b>${esc(chatName())}</b></div>`
+const assistants=[{id:'hermes',name:'Hermes',description:'ui.chat_coordinate_tasks_and_deliver_updates'}]
 function assistantCard(){
- return `<div class="option">${portrait()}<div><strong>${esc(cfg().profile?.name||'Hermes')}</strong><small>${msg('ui.chat_coordinate_tasks_and_deliver_updates')}</small></div><span class="tag">${cfg().active?msg('ui.selected'):msg('ui.optional')}</span></div>`
+ return `<div role="radiogroup" aria-label="${msg('ui.server_assistant')}">${assistants.map((a,i)=>
+  `<label class="option assistantChoice"><input type="radio" name="assistant" value="${a.id}" ${i===0?'checked':''}>${portrait()}<span><strong>${a.name}</strong><small>${msg(a.description)}</small></span></label>`).join('')}</div>`
 }
 function healthItems(data={}){
  const labels={database:msg('ui.database'),paperclip:'Paperclip',openviking:'OpenViking',openbao:'OpenBao',assistant:msg(Object.keys(cfg().channels||{}).length?'ui.assistant_channels_2':'ui.assistant')}
@@ -85,13 +87,16 @@ root.addEventListener('click',e=>{
 })
 
 
+// A workspace can already be live when assistant installation is interrupted.
+const resumeAssistant=()=>act('edit',msg('ui.set_up_assistant_2'),'softBtn','install')
 function studioSettings(){
  const a=cfg()
  return `<section class="panel"><div class="row"><h2>${msg('ui.server_assistant')}</h2>${a.active?'':act('install',msg('ui.enable_hermes'),'primary')}</div>
- ${a.active?`<div class="option">${portrait()}<div><b>${esc(a.profile?.name||'Hermes')}</b><small id="connection">${msg('ui.checking_connection')}</small></div><div class="profileActions">${act('edit',msg('ui.profile'),'softBtn','profile')}${act('restart',refreshMark+msg('ui.restart'),'softBtn')}${act('disable',msg('ui.disable'),'softBtn bad')}</div></div>
- <div class="service"><span>${msg('ui.model')} <small>${esc(a.model?.id||msg('ui.not_configured'))}</small></span>${act('edit',msg('ui.model_credentials'),'link','model')}</div>
- <div class="service"><span>${msg('ui.channels_2')} <small>${Object.keys(a.channels||{}).map(k=>platforms[k]).join('、')||msg('ui.web_only')}</small></span>${act('edit',msg('ui.manage_channels'),'link','channels')}</div>
- `:''}</section>`
+ ${a.active?`<div class="option">${portrait()}<div><b>${esc(a.profile?.name||'Hermes')}</b><small id="connection">${msg('ui.checking_connection')}</small></div><div class="profileActions">${a.profile?act('edit',msg('ui.profile'),'softBtn','profile'):resumeAssistant()}${act('restart',refreshMark+msg('ui.restart'),'softBtn')}${act('disable',msg('ui.disable'),'softBtn bad')}</div></div>
+ ${active()?`<div class="service"><span>${msg('ui.channels_2')} <small>${Object.keys(a.channels||{}).map(k=>platforms[k]).join('、')||msg('ui.web_only')}</small></span>${act('edit',msg('ui.manage_channels'),'link','channels')}</div>`:''}
+ `:''}</section>
+ <section class="panel"><div class="row"><h2>${msg('ui.model')}</h2>${act('edit',msg('ui.model_settings'),'link','model')}</div>
+ <small>${a.active?msg('ui.assistant_group')+' · ':''}${msg('ui.knowledge_group')}</small></section>`
 }
 let modelInfo=null,ticker,probeToken=0,avatar='',workAvatar='',meta={},pendingStep=''
 function tick(fn,delay=1700){
@@ -102,18 +107,16 @@ function tick(fn,delay=1700){
 async function refresh(){return Portal.refresh()}
 async function mounted(){
  clearTimeout(ticker)
- if(view==='chat'){
-  if($('#dotBoard'))return mountRemote(chatMode)
-  if($('#cxBoard'))return syncDesk()
-  if(active())await openChat()
-  return
- }
- if(active())root.insertAdjacentHTML('beforeend',`<div id="float">${workLauncher()}</div>`)
- if(view==='library'||view==='lock')return Library.mount()
- if(view==='schedule'||view==='backups')return Planner.mount()
- if(view==='team')return syncDesk()
- if(view==='server')return check()
- if(view==='home'||view==='office'){memberPage=0;connectionState=null;return Portal.mount()}
+ ensureModelRoles()
+ if(view!=='chat'&&active()&&!$('#float'))root.insertAdjacentHTML('beforeend',`<div id="float">${workLauncher()}</div>`)
+ return workFeatures()[view].mount?.()
+}
+async function mountChat(){
+ if($('#dotBoard'))return mountRemote(chatMode)
+ if($('#cxBoard'))return syncDesk()
+ if(active())await openChat()
+}
+async function mountSettings(){
  if($('#connection')){
   const s=await studio('status')
   if($('#connection'))$('#connection').textContent=s.online?msg('ui.hermes_connected'):s.stage
@@ -121,26 +124,35 @@ async function mounted(){
 }
 async function latest(){state=await api('state');if(!state)throw Error(msg('ui.please_sign_in_again'))
  if(cfg().active)names.assistant=msg('ui.assistant_channels');else delete names.assistant}
-async function setupView(which,role='main',reuseMeta=false){
- if(floating&&$('#start'))await closeFloat()
+async function setupView(which,role='',valid=()=>true,nextState=state){
+ if(which==='roles')which='model'
+ if(which==='channels'&&!active()){
+  if(!cfg().active)return state.step==='home'?workspace():choose()
+  which=cfg().profile?'model':'install'
+ }
+ if(floating&&$('#start')&&state.step!=='home')await closeFloat()
  const seq=generation
  if(which==='profile')modelInfo=studio('info').catch(()=>null)
- if(which==='model'||which==='roles'){
-  const ready=reuseMeta?meta:await modelInfo
+ if(which==='model'){
+  const ready=await modelInfo
   modelInfo=null
-  meta=ready?.catalog&&Object.keys(ready.catalog).length?ready:await studio('info')
+  const info=ready?.catalog&&Object.keys(ready.catalog).length?ready:await studio('info')
+  if(generation!==seq||!valid())return null
+  const a=nextState.assistant
+  if(role&&!Object.hasOwn(modelTargets(a,info.roles),role))return null
+  meta=info
  }
- if(generation!==seq)return
+ if(generation!==seq||!valid())return null
+ state=nextState
  pendingStep=which
- modelRole=role
+ modelRole='main'
  const wizard=state.step!=='home'
- const titles={profile:msg('ui.meet_your_assistant'),model:msg('ui.choose_a_model'),channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
- const tip={profile:msg('ui.you_can_change_names_and_preferences_at'),model:msg('ui.choose_a_provider_and_model_verification_sends'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
- titles.roles=msg('ui.model_roles');tip.roles=msg('ui.roles_tip')
- const body={profile:profileForm,model:modelForm,roles:rolePicker,channels:channelForm,install:progressForm}[which]()
+ const titles={profile:msg('ui.meet_your_assistant'),model:msg('ui.model_settings'),channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
+ const tip={profile:msg('ui.you_can_change_names_and_preferences_at'),model:msg(cfg().active?(cfg().model?'ui.assignments_tip':'ui.models_tip'):'ui.knowledge_tip'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
+ const body={profile:profileForm,model:modelPanel,channels:channelForm,install:progressForm}[which]()
  page(`<div id="start" class="scenic">${morningSky}<div class="wrap"><div class="art">${brand}${lakeLight}</div><div class="flow setup">
- <div class="row subtle">${wizard?msg('ui.setup'):msg('ui.set_up_assistant_2')}${wizard?logout:act('manage',msg(view==='team'?'ui.back_to_agent':'ui.back_to_settings'))}</div>
- <div class="main">${wizard?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.aux_short'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((n,i)=>`<span class="${i<=['install','profile','model','roles','channels'].indexOf(which)?'active':''}">${n}</span>`).join('')}</div>`:''}
+ <div class="row subtle">${wizard?msg('ui.setup'):msg(which==='model'?'ui.settings':'ui.set_up_assistant_2')}${wizard?logout:act('manage',msg(view==='team'?'ui.back_to_agent':'ui.back_to_settings'))}</div>
+ <div class="main">${wizard?setupSteps(['install','profile','model','channels'].indexOf(which)+1):''}
  <h1>${titles[which]}</h1><p class="lead">${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
  </div></div></div>`,titles[which])
  const actions=$('.setup .actions')
@@ -148,11 +160,8 @@ async function setupView(which,role='main',reuseMeta=false){
  if(which==='install')return progress()
  if(which==='profile'){renderPhoto('personal');renderPhoto('work')}
  if(which==='model'){
-  initModel()
-  const form=$('form[data-form=model]')
-  form.addEventListener('input',updateModelButton)
-  form.addEventListener('change',()=>queueMicrotask(updateModelButton))
-  updateModelButton()
+  refreshModels()
+  return modelTarget(role)
  }
  if(which==='channels')return pollChannels()
 }
@@ -187,8 +196,8 @@ function profileForm(){
   <div class="photoActions">${act('upload',msg('ui.upload_image'),'photoBtn',who)}${act('defaultPhoto',msg('ui.reset'),'photoBtn',who)}</div></div>`
  return `<form autocomplete="off" data-form="profile" class="studioForm">
  <div class="personaFields">
- ${row('personal','ui.personal','name',p.name,'ui.name_your_assistant')}
- ${row('work','ui.role_workbench','workName',cfg().workName,'ui.name_your_assistant')}
+ ${row('personal','ui.personal','name',p.name||'Hermes','ui.name_your_assistant')}
+ ${row('work','ui.role_workbench','workName',cfg().workName??msg('ui.role_workbench'),'ui.name_your_assistant')}
  </div>${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
  <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="style" rows="3" maxlength="1600" placeholder="${msg('ui.for_example_start_with_the_answer_and')}">${esc(p.style)}</textarea></label>
  ${formEnd('choose',state.step==='home'&&cfg().model?msg('ui.save'):msg('ui.next'))}</form>`
@@ -196,68 +205,165 @@ function profileForm(){
 let loginNonce=''
 function providerEntry(p){return meta.catalog?.[p]}
 let modelRole='main'
-const roleLabel=k=>msg(`ui.role_${k}`)
+const providerName=p=>p==='自定义'?msg('ui.custom'):p==='硅基流动'?msg('ui.siliconflow'):p
+const roleLabel=k=>msg(k==='main'?'ui.main_model':k==='extract'?'ui.extraction_model':`ui.role_${k}`)
 const roleModel=()=>modelRole==='main'?cfg().model:cfg().routes?.[modelRole]
-function rolePicker(){
- const roles=meta.roles||[]
- const item=k=>{
-  const m=cfg().routes?.[k]
-  const status=m?m.provider+' · '+m.id:k==='workbench'?msg('ui.inherit'):msg(k==='fallback'?'ui.no_backup_model':'ui.native_auto')
-  return `<div class="roleItem"><div><b>${roleLabel(k)}</b><small>${esc(status)}</small></div>${act('role',msg(m?'ui.role_change':'ui.role_set'),'softBtn',k)}</div>`
- }
- return `<div id="roles"><div class="roleItem"><div><b>${msg('ui.personal_default')}</b><small>${esc(cfg().model.provider+' · '+cfg().model.id)}</small></div>${act('edit',msg('ui.role_change'),'softBtn','model')}</div>${roles.map(item).join('')}</div>
- <div class="row actions">${act('edit',msg('ui.back'),'softBtn','model')}${state.step==='home'?act('manage',msg('ui.done'),'primary'):act('edit',msg('ui.next'),'primary','channels')}</div>`
+// The workspace can be loaded directly without visiting setup first.
+let rolesRequest
+async function ensureModelRoles(){
+ if(!active()||meta.roles)return
+ const epoch=sessionEpoch
+ rolesRequest??=studio('info')
+ const request=rolesRequest
+ try{
+  const info=await request
+  if(epoch===sessionEpoch&&!meta.roles&&Array.isArray(info.roles))meta.roles=info.roles
+ }catch{} // Ordinary navigation remains available while studio is offline.
+ finally{if(request===rolesRequest)rolesRequest=null}
 }
-function chooseRole(role){
+function modelTargets(a=cfg(),roles=meta.roles||[]){
+ const keys=a.active&&a.profile?['main',...(a.model?roles:[])]:[]
+ return Object.fromEntries([...keys,'search','extract'].map(k=>[k,k==='search'?vText('title'):roleLabel(k)]))
+}
+function modelTarget(role){
+ const panel=$('#modelPanel')
+ if(!panel||!role)return panel
+ const row=[...panel.querySelectorAll('[data-model-role]')].find(el=>el.dataset.modelRole===role)
+ if(!row)return null
+ const group=row.closest('details')
+ if(group)group.open=true
+ const button=row.querySelector('button')
+ if(!button)return null
+ panel.dataset.target=role
+ button.focus({preventScroll:true})
+ button.scrollIntoView({block:'center'})
+ return button
+}
+async function openModelSettings(role='',valid=()=>true){
+ if(!valid())return null
+ if($('#modelPanel'))return modelTarget(role)
+ const seq=generation,next=await api('state')
+ if(!next||generation!==seq||!valid())return null
+ return setupView('model',role,valid,next)
+}
+function modelPanel(){
+ const a=cfg(),wizard=state.step!=='home'
+ const targets=modelTargets()
+ const item=k=>{
+  const main=k==='main',m=main?a.model:a.routes?.[k]
+  const follow=k==='workbench'&&!m||a.followRoles?.includes(k)
+  const status=follow?msg('ui.follow_main')+' · '+(a.model?.id||msg('ui.not_configured')):
+   m?(main?'':msg('ui.fixed_model')+' · ')+providerName(m.provider)+' · '+m.id:
+   msg(main?'ui.not_configured':k==='fallback'?'ui.no_backup_model':'ui.native_auto')
+  const action=act('role',msg(m?'ui.role_change':'ui.role_set'),main&&!m?'primary':'softBtn',k)
+  return `<div class="roleItem" data-model-role="${esc(k)}"><div><b>${targets[k]}</b><small>${esc(status)}</small></div>${action}</div>`
+ }
+ const extra=Object.keys(targets).filter(k=>!['main','workbench','search','extract'].includes(k))
+ const hermes=a.active&&!a.profile?resumeAssistant():targets.main?`<h2>${msg('ui.assistant_group')}</h2>
+ ${item('main')}${targets.workbench?item('workbench'):''}${extra.length?`<details><summary>${msg('ui.model_roles')}</summary>
+ <div id="roles">${extra.map(item).join('')}</div></details>`:''}`:''
+ const back=wizard?act('edit',msg('ui.back'),'link',a.active?'profile':'choose'):''
+ const next=wizard?act('edit',msg('ui.next'),'primary',a.active?'channels':'check'):act('manage',msg('ui.done'),'primary')
+ return `<div id="modelPanel">${hermes}<h2>${msg('ui.knowledge_group')}</h2>${vectorRow()}
+ <div class="roleItem" data-model-role="extract"><div><b>${targets.extract}</b><small id="extractStatus" role="status">${msg('ui.checking_2')}</small></div>
+ ${act('role',msg('ui.role_set'),'softBtn','extract')}</div>
+ <div class="row actions">${back}${a.active&&!a.model?'':next}</div></div>`
+}
+async function refreshModels(){
+ refreshVector()
+ const status=$('#extractStatus')
+ try{
+  const info=await api('knowledge/settings',{})
+  if(!status.isConnected)return
+  const mode=info.mode==='follow'&&cfg().active?'ui.follow_main':info.mode==='fixed'?'ui.fixed_model':'ui.not_configured'
+  const note=info.incompatible?'ui.extraction_incompatible':info.paused&&mode!=='ui.not_configured'?'ui.extraction_paused':''
+  status.textContent=[msg(mode),info.modelId,note&&msg(note)].filter(Boolean).join(' · ')
+  status.classList.toggle('modelWarning',!!note)
+  status.closest('.roleItem').querySelector('button').textContent=msg(info.model?'ui.role_change':'ui.role_set')
+ }catch(e){status.textContent=e.message}
+}
+function roleDialog(role,html){
+ const d=document.createElement('dialog')
+ d.className='roleModal'
+ d.setAttribute('aria-labelledby','modelDialogTitle')
+ d.innerHTML=`<div class="row"><h2 id="modelDialogTitle">${roleLabel(role)}</h2>${act('roleBack','×','toggle')}</div>
+ <div class="pickModel">${html}</div>`
+ root.append(d);modelRole=role
+ d.append($('#error'))
+ d.onclose=()=>{
+  if(!d.isConnected)return
+  cancelLogin().catch(error);modelRole='main'
+  $('#modelPanel .actions').before($('#error'));d.remove()
+ }
+ d.showModal()
+ return d
+}
+async function chooseRole(role){
+ if(role==='main')return editRole(roleDialog(role,''))
+ if(role==='extract'){
+  const panel=$('#modelPanel'),info=await api('knowledge/settings',{})
+  if(!panel.isConnected||$('.roleModal'))return
+  const options=info.models.map(m=>[m.key,msg('ui.fixed_model')+' · '+[providerName(m.provider),m.name,m.label].filter(Boolean).join(' · ')])
+  if(info.canFollow)options.unshift(['follow',msg('ui.follow_main')+' · '+cfg().model.id])
+  options.push(['off',msg('ui.configure_later')])
+  const selected=info.mode==='fixed'?info.model:info.mode
+  if(info.mode==='follow'&&!info.canFollow&&cfg().active)options.unshift(['follow',msg('ui.follow_main')+' · '+msg(info.incompatible?'ui.extraction_unavailable':'ui.not_configured')])
+  const d=roleDialog(role,`<label>${msg('ui.extraction_model')}<select id="extractChoice">${options.map(([k,v])=>
+   `<option value="${esc(k)}" ${k===selected?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
+   ${info.incompatible?`<small>${msg('ui.extraction_incompatible')}</small>`:''}
+   <small>${msg('ui.extraction_note')}</small>
+   <div class="row">${act('roleNew',msg('ui.configure_new'),'softBtn')}${act('saveExtract',msg('ui.save'),'primary')}</div>`)
+  const select=d.querySelector('select')
+  if(!options.some(([k])=>k===selected))select.value='off'
+  const update=()=>{d.querySelector('[data-x=saveExtract]').disabled=select.value===selected||select.value==='follow'&&!info.canFollow}
+  select.onchange=update
+  update()
+  return
+ }
  const main=cfg().model,seen=new Set()
  const choices=Object.entries({main,...cfg().routes}).filter(([key,m])=>{
   const id=JSON.stringify([m.native,m.url,m.id,m.ref])
   if(role==='fallback'&&m.id===main.id&&m.native===main.native&&m.url===main.url||seen.has(id))return false
   seen.add(id);return true
  })
- const d=document.createElement('dialog')
- d.className='roleModal'
- d.innerHTML=`<div class="row"><h2>${roleLabel(role)}</h2>${act('roleBack','×','toggle')}</div>
- <div class="pickModel">${choices.length?`<label>${msg('ui.saved_models')}<select id="reuse">${choices.map(([key,m])=>`<option value="${key}">${esc(m.provider+' · '+m.id+' · '+(cfg().refs?.[m.ref]?.label||msg('ui.sign_in_2')))}</option>`).join('')}</select></label>`:''}
+ const reset=role==='fallback'?'ui.clear_backup':role==='workbench'?'ui.follow_main':'ui.auto_restore'
+ const d=roleDialog(role,`${choices.length?`<label>${msg('ui.fixed_model')}<select id="reuse">${choices.map(([key,m])=>`<option value="${key}">${esc(providerName(m.provider)+' · '+m.id+' · '+(cfg().refs?.[m.ref]?.label||msg('ui.sign_in_2')))}</option>`).join('')}</select></label>`:''}
  <div class="row">${act('roleNew',msg('ui.configure_new'),'softBtn')}${choices.length?act('reuse',msg('ui.use_model'),'primary'):''}</div>
- ${cfg().routes?.[role]?act('resetRole',msg(role==='fallback'?'ui.clear_backup':'ui.auto_restore'),'softBtn resetRole'):''}</div>`
- root.append(d);modelRole=role
- d.append($('#error'))
- d.onclose=()=>{if(!d.isConnected)return;cancelLogin().catch(error);modelRole='main';$('.setup .actions').before($('#error'));d.remove()}
- d.showModal()
- if(!choices.length&&!roleModel())editRole()
+ ${role!=='fallback'&&role!=='workbench'&&!cfg().followRoles?.includes(role)?act('followRole',msg('ui.follow_main'),'softBtn resetRole'):''}
+ ${cfg().routes?.[role]?act('resetRole',msg(reset),'softBtn resetRole'):''}`)
+ if(!choices.length&&!roleModel())editRole(d)
 }
-function editRole(){
- const d=$('.roleModal')
+function editRole(d){
  d.querySelector('.pickModel').innerHTML=modelForm()
  d.querySelector('.actions').before($('#error'));initModel()
+ d.querySelector('select').focus()
 }
-async function rolesUpdated(updated){
+function rolesUpdated(updated){
  Object.assign(state,updated)
- const offset=$('#roles')?.scrollTop
- await setupView('roles','main',true)
+ const role=modelRole,offset=$('#roles')?.scrollTop
+ if(cfg().active&&cfg().model)$('.setup .lead').textContent=msg('ui.assignments_tip')
+ const d=$('.roleModal')
+ if(d){d.close();d.onclose()}
+ const bar=$('#error')
+ $('#modelPanel').outerHTML=modelPanel()
+ $('#modelPanel .actions').before(bar)
+ refreshModels()
  if(offset&&$('#roles'))$('#roles').scrollTop=offset
+ modelTarget(role)
 }
 function modelData(f){
  const data=Object.fromEntries(new FormData(f))
  if(data.ref)data.key=''
  if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
- return {...data,role:modelRole}
+ return {...data,role:modelRole,...(modelRole==='extract'?{mode:'fixed'}:{})}
 }
 function savedModel(data){
  const m=roleModel()
  return m&&(m.native||m.provider)===data.provider&&m.id===data.model&&(m.ref||'')===(data.ref||'')&&
   (data.provider!=='自定义'||data.url.trim().replace(/\/$/,'')===m.url)
 }
-function updateModelButton(){
- const form=$('form[data-form=model]')
- if(!form)return
- const same=savedModel(modelData(form))&&!$('#loginStep')?.textContent
- form.querySelector('[type=submit]').textContent=same?msg('ui.next'):msg('ui.verify_and_continue')
-}
 function modelForm(){
- const m=roleModel()||cfg().model||{},native=Object.entries(meta.catalog||{})
- const current=m.native||m.provider||(native.length?'deepseek':'DeepSeek')
+ const native=modelRole==='extract'?[]:Object.entries(meta.catalog||{})
  const groups=[[msg('ui.sign_in_2'),'device'],[msg('ui.api_key'),'key'],[msg('ui.external_setup_required'),'external']]
  const list=groups.map(([title,mode])=>{
   const opts=native.filter(([,v])=>v.mode===mode).sort((a,b)=>a[1].label.localeCompare(b[1].label))
@@ -265,33 +371,47 @@ function modelForm(){
  }).join('')
  const compatible=Object.keys(meta.providers)
  return `<form autocomplete="off" data-form="model" class="studioForm">
- <label>${msg('ui.provider')}<select name="provider">${list}<optgroup label="${msg('ui.compatible_endpoint')}">${compatible.map(k=>`<option value="${esc(k)}">${k==='硅基流动'?msg('ui.siliconflow'):esc(k)}${Object.values(cfg().refs||{}).some(r=>r.url===meta.providers[k])?msg('ui.saved_endpoint'):''}</option>`).join('')}<option value="自定义">${msg('ui.custom')}</option></optgroup></select></label>
- <div id="endpoint">${field(msg('ui.openai_compatible_base_url'),'url',current==='自定义'?m.url:'','https://…/v1','url',false)}</div>
+ <small>${msg(modelRole==='extract'?'ui.extraction_note':'ui.model_test')}</small>
+ <label>${msg('ui.provider')}<select name="provider">${list}<optgroup label="${msg('ui.compatible_endpoint')}">${compatible.map(k=>`<option value="${esc(k)}">${esc(providerName(k))}${Object.values(cfg().refs||{}).some(r=>r.url===meta.providers[k])?msg('ui.saved_endpoint'):''}</option>`).join('')}<option value="自定义">${msg('ui.custom')}</option></optgroup></select></label>
+ <div id="endpoint">${field(msg('ui.openai_compatible_base_url'),'url','','https://…/v1','url',false)}</div>
  <label id="listed">${msg('ui.model')}<select id="modelList"></select></label>
  <div id="manual">${field(msg('ui.model_id'),'model','',msg('ui.enter_model_id'))}</div>
  <div id="accountAccess"></div>
  <div id="refPicker"></div><div id="addKey">${field(msg('ui.credential_name_optional'),'label','',msg('ui.personal_account'),'text',false)}
  ${field(msg('ui.api_key'),'key','',msg('ui.only_for_this_provider'),'password',false)}</div>
- <div id="removeRef"></div>${modelRole==='main'?formEnd('profile',msg('ui.verify_and_continue')):
- `<div class="row actions">${act('roleBack',msg('ui.back'),'softBtn')}<button type="submit" class="primary">${msg('ui.verify_and_save')}</button></div>`}</form>`
+ <div id="removeRef"></div><div class="row actions">${act('roleBack',msg('ui.cancel'),'softBtn')}<button type="submit" class="primary">${msg('ui.verify_and_save')}</button></div></form>`
 }
 function initModel(changed=false){
- const f=$('form[data-form=model]'),m=roleModel()||cfg().model||{}
+ const f=$('form[data-form=model]'),m=modelRole==='extract'?{}:roleModel()||cfg().model||{}
  if(!f)return
- if(!changed)f.provider.value=m.native||m.provider||(meta.catalog?.deepseek?'deepseek':'DeepSeek')
+ if(!changed){
+  // Drafts live only as long as this dialog. Never move a key between providers.
+  f.drafts=new Map()
+ }else{
+  f.drafts.set(f.lastProvider,{manual:f.model.value,list:$('#modelList').value,ref:f.ref?.value,
+   key:f.key.value,label:f.label.value})
+ }
+ if(!changed)f.provider.value=m.native||m.provider||(modelRole!=='extract'&&meta.catalog?.deepseek?'deepseek':'DeepSeek')
  if(!f.provider.value)f.provider.value='自定义'
  const p=f.provider.value, entry=providerEntry(p),mode=entry?.mode||'key'
  const models=entry?.models||[],saved=(m.native||m.provider)===p?m.id:''
- f.key.value='';f.label.value=''
- if(changed)f.url.value=p==='自定义'&&m.url?m.url:''
+ f.lastProvider=p
+ const draft=f.drafts.get(p)
+ f.key.value=draft?.key||'';f.label.value=draft?.label||''
+ if(!changed&&p==='自定义')f.url.value=m.url||''
  const list=$('#modelList')
  list.innerHTML=models.map(id=>`<option value="${esc(id)}">${esc(id)}</option>`).join('')+("<option value=\"\">"+msg('ui.enter_model_id_manually')+"</option>")
  list.hidden=$('#listed').hidden=!models.length
  list.value=saved?(models.includes(saved)?saved:''):models[0]||''
- f.model.value=saved||''
+ if(draft)list.value=draft.list
+ f.model.value=draft?.manual??saved
  selectModel()
  $('#accountAccess').innerHTML=mode==='device'?`<div class="authBox"><span>${msg('ui.use_your_provider_account')}</span>${act('signin',msg('ui.sign_in_3'))}</div><div id="loginStep" role="status"></div>`:mode==='external'?`<p class="authBox">${msg('ui.complete_in_hermes_on_your_server')} ${esc(entry.label)} · ${p==='bedrock'?msg('ui.aws_authentication'):p==='vertex'?msg('ui.google_cloud_authentication'):p==='moa'?msg('ui.multi_model_setup'):msg('ui.external_sign_in')} ${msg('ui.then_return_to_verify')}</p>`:''
  updateRefs()
+ if(f.ref&&draft?.ref!==undefined&&[...f.ref.options].some(o=>o.value===draft.ref)){
+  f.ref.value=draft.ref
+  showKey(f)
+ }
 }
 function selectModel(){
  const input=$('[name=model]'),list=$('#modelList')
@@ -310,7 +430,7 @@ function showKey(f){
  const ref=f.ref?.value||'',entry=providerEntry(f.provider.value)
  const hide=!!ref||!!entry&&entry.mode!=='key'
  $('#addKey').hidden=hide;f.key.required=!hide;f.key.disabled=hide;f.label.disabled=hide
- $('#removeRef').innerHTML=ref&&![cfg().model,...Object.values(cfg().routes||{})].some(m=>m?.ref===ref)?act('forget',msg('ui.remove_credential'),'link',ref):''
+ $('#removeRef').innerHTML=ref&&![cfg().model,cfg().knowledge,...Object.values(cfg().routes||{})].some(m=>m?.ref===ref)?act('forget',msg('ui.remove_credential'),'link',ref):''
 }
 async function cancelLogin(){
  const nonce=loginNonce;loginNonce=''
@@ -355,26 +475,27 @@ function channelForm(){
  <p id="channelNotice" role="status" hidden></p><div id="authPanel"></div>
  ${opts.length?`<section class="homeTargets"><b>${msg('ui.home_channels')}</b><small>${msg('ui.home_help')}</small>
  ${opts.map(k=>`<label>${platforms[k]}<input type="checkbox" role="switch" data-home="${k}" ${cfg().homes?.[k]?'checked':''}></label>`).join('')}</section>`:''}
- <label>${msg('ui.send_notifications_to')}<select id="notify"><option value="">${msg('ui.web_only')}</option>${opts.map(k=>`<option value="${k}" ${cfg().notify===k?'selected':''}>${platforms[k]}</option>`).join('')}</select></label>
+ <label ${opts.length?'':'hidden'}>${msg('ui.send_notifications_to')}<select id="notify"><option value="">${msg('ui.web_only')}</option>${opts.map(k=>`<option value="${k}" ${cfg().notify===k?'selected':''}>${platforms[k]}</option>`).join('')}</select></label>
  <div id="testSend" ${cfg().notify?'':'hidden'}><small id="wxTip" ${cfg().notify==='weixin'?'':'hidden'}>${msg('ui.wx_intro')}</small><small id="sendResult" role="status" hidden></small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
- <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','roles')}${act('done',state.step==='home'?msg('ui.done'):msg('ui.check_settings'),'primary')}</div>`
+ <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',state.step==='home'?msg('ui.done'):msg(opts.length?'ui.connect_members':'join.web'),'primary')}</div>`
 }
 function gateChannels(){
  const done=$('[data-x=done]'),preview=$('[data-x=preview]')
  if(!done)return
- done.disabled=!!$('.homeTargets input:disabled')||!!$('#authPanel')?.dataset.platform||!!$('.channelList .dot:not(.off):not(.good)')
+ done.disabled=!!$('#notify:disabled')||!!$('.homeTargets input:disabled')||!!$('#authPanel')?.dataset.platform||!!$('.channelList .dot:not(.off):not(.good)')
  if(preview&&!preview.dataset.pending)preview.disabled=done.disabled||!cfg().notify
 }
 async function pollChannels(){
  gateChannels()
  const box=$('#channelNotice')
- if(!box)return
+ if(!box||!Object.keys(cfg().channels||{}).length)return
+ const seq=box.seq=(box.seq||0)+1
  let s
  try{s=await studio('status')}catch{
   if(!box.isConnected)return
   s={lost:true}
  }
- if(!box.isConnected)return
+ if(!box.isConnected||seq!==box.seq)return
  box.hidden=!s.lost&&!s.failed
  box.textContent=s.lost?msg('ui.cannot_check_channel_status_retrying'):s.failed?s.stage:''
  for(const [k,name] of Object.entries(cfg().channels||{})){
@@ -386,7 +507,12 @@ async function pollChannels(){
   const status=s.lost?'unknown':s.failed||channelFailed(mode)?'bad':mode==='connected'?'good':'wait'
   const label={unknown:msg('ui.unknown_2'),bad:msg('ui.connection_failed'),good:msg('ui.connected'),wait:msg('ui.connecting')}[status]
   dot.className='dot '+status;dot.title=label;dot.setAttribute('aria-label',label)
-  $('#ch-'+k).textContent=name+(status==='bad'?msg('ui.reconnect_or_check_settings'):status==='wait'?' · '+label:'')
+  const line=$('#ch-'+k)
+  const text=name+' · '+label
+  if(line.dataset.status===text&&!line.querySelector('button:disabled'))continue
+  line.dataset.status=text
+  line.textContent=text
+  if(status==='bad'||status==='unknown')line.insertAdjacentHTML('beforeend',act('probe-channel',msg('ui.check_again'),'link',k))
  }
  gateChannels();tick(pollChannels,$(".channelList .dot.wait")?950:4000)
 }
@@ -413,8 +539,13 @@ async function bind(k){
   return
  }
  box.innerHTML=msg('ui.getting_wechat_qr_code')
+ const retry=e=>{
+  if(t!==probeToken||!box.isConnected)return
+  dot.className='dot bad';dot.title=msg('ui.connection_failed');dot.setAttribute('aria-label',dot.title)
+  box.innerHTML=`<p class="bad" role="alert">${esc(e.message)}</p>${act('bind',msg('ui.refresh_code'),'softBtn',k)} ${close}`
+ }
  let q
- try{q=await studio('qr')}catch(e){if(t===probeToken){resetBind();throw e}return}
+ try{q=await studio('qr')}catch(e){return retry(e)}
  if(!box.isConnected||t!==probeToken)return
  box.innerHTML=`<div class="row"><img class="qr" alt="${msg('ui.wechat_qr_code')}" src="data:image/png;base64,${q.png}"><div><strong id="wxState">${msg('ui.scan_with_wechat')}</strong><small>${msg('ui.confirm_on_your_phone_avoid_accounts_already')}</small>${act('bind',msg('ui.refresh_code'),'link','weixin')} ${close}</div></div>`
  async function scan(){
@@ -423,9 +554,9 @@ async function bind(k){
   if(!box.isConnected||t!==probeToken)return
   if(!r.waiting)return showChannels()
   if(r.scanned)$('#wxState').textContent=msg('ui.confirm_on_your_phone')
-  setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),700)
+  setTimeout(()=>scan().catch(retry),700)
  }
- setTimeout(()=>scan().catch(e=>{if(t===probeToken&&box.isConnected){resetBind();error(e)}}),200)
+ setTimeout(()=>scan().catch(retry),200)
 }
 async function showChannels(){await latest();return setupView('channels')}
 // Only an explicit text selection can cross from a reader into the composer.
@@ -483,24 +614,8 @@ document.addEventListener('scroll',clearQuote,true)
 document.addEventListener('keydown',e=>{if(e.key==='Escape')clearQuote()})
 window.addEventListener('resize',clearQuote)
 function assistantPage(){
- const page={
-   office:[msg('hub.office'),'',msg('hub.qOffice'),msg('hub.qPortrait')],
-   library:[msg('ui.knowledge'),'',msg('lib.qSource'),msg('lib.qKnowledge')],
-   lock:[msg('ui.credentials'),'',msg('lib.qSave'),msg('lib.qRevoke')],
-   schedule:[msg('ui.schedules'),'',msg('cal.helpPlan'),msg('cal.helpPast')],
-   backups:[msg('cal.backups'),'',msg('cal.helpBackup'),msg('cal.helpTimed')],
-   chat:[msg('ui.chats')],
-   home:[msg('ui.home_overview'),msg('ui.agent_activity_services_and_weekly_usage'),msg('ui.how_do_i_see_agent_activity'),msg('ui.where_can_i_check_services')],
-   server:[msg('ui.settings_server'),msg('ui.service_connectivity_and_status'),msg('ui.what_does_each_service_do'),msg('ui.how_do_i_test_connectivity')],
-   settings:[msg('ui.settings_profile_and_assistant'),msg('ui.profile_time_zone_password_assistant_models_and'),msg('ui.explain_these_settings'),msg('ui.how_do_i_add_a_channel')],
-   team:[msg('ui.agent_member_status'),msg('ui.cards_show_status_and_activity_autonomous_and'),msg('ui.who_is_online'),msg('ui.how_can_i_see_collaboration')]
- }[view]
- if(!page)return null
- let [name,,...suggestions]=page
- if(view==='team'){
-  const d=overviewData?.device
-  if(!d)suggestions=[msg('ui.how_do_i_connect_codex'),msg('ui.what_can_i_do_once_connected')]
- }
+ const key=$('.setup')?pendingStep:view
+ const name=workFeatures()[key]?.name||document.title
  const sections=[]
  const w=innerWidth,h=innerHeight
  const position=el=>{
@@ -520,13 +635,14 @@ function assistantPage(){
   if(panel.matches('.trend'))data.visible=panel.querySelector('.hNumbers')?.innerText.trim()
   if(panel.matches('.summary'))data.count=panel.querySelectorAll('.hLines button').length
   const controls=[...panel.querySelectorAll('button:not([disabled])')].filter(el=>el.getClientRects().length&&!el.closest('.member,.pwd,.hLines,.hChart,.hBillButton,.memberState')).map(el=>el.textContent.trim()||el.getAttribute('aria-label')).filter(Boolean)
-  if(controls.length)data.controls=controls
+  if(controls.length)data.controls=controls.slice(0,12).map(label=>label.slice(0,64))
   sections.push(data)
+  if(sections.length>=14)break
  }
  const actions=pageActions()
  const bubble=$('.bubble')
- const info=JSON.stringify({actions,overlay:bubble?position(bubble):null,sections})
- return {name,info,suggestions}
+ const info=JSON.stringify({actions,view:key,name,lang:locale,object:currentObject(),overlay:bubble?position(bubble):null,sections})
+ return {name,info}
 }
 
 let current='',thread=null,allChats={items:[],folders:[]},choiceQueue=Promise.resolve(),archive=false,sending='',sentText='',floating=false
@@ -579,9 +695,9 @@ async function closeFloat(){
  if($('#start'))$('#float')?.remove()
  else if($('#float'))$('#float').innerHTML=workLauncher()
 }
-function resetChat(){openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
+function resetChat(){rolesRequest=null;meta={};backSteps=[];openedPages.clear();modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
 function chatPage(){
- if(!chatMode)chatMode=active()?'hermes':'codex'
+ if(!chatMode||!active()&&['hermes','workbench'].includes(chatMode))chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
  if(chatMode==='dot'||chatMode==='grok')return remotePage(chatMode)
  if(!active())return `<div class="chatShell"><div class="rail"><h2>${msg('ui.chats')}</h2>${chatTabs()}</div><div class="talk"><div class="welcome">${chatTabs()}<h2>${msg('ui.hermes_is_disabled')}</h2>${act('manage',msg('ui.open_settings'),'primary')}</div></div></div>`
@@ -632,8 +748,7 @@ function composer(){
  let body=turns.map((t,i)=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer,i)}</div></div>`).join('')
 
  if(waiting)body+=`<div class="mine">${esc(sentText)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
- if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2>
- ${(assistantPage()?.suggestions||[]).map(q=>act('suggest',q,'suggest',q)).join('')}</div>`:`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
+ if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2></div>`:`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
  return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" class="composer">
  <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}"></textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
@@ -643,8 +758,8 @@ function drawChat(){
  const h=$('.history');if(thread?.messages?.length)h.scrollTop=h.scrollHeight
 }
 async function openChat(){
- const seq=++chatSeq,render=generation
- const valid=()=>seq===chatSeq&&render===generation&&$('#conversation')
+ const seq=++chatSeq,conversation=$('#conversation')
+ const valid=()=>seq===chatSeq&&conversation?.isConnected
  const chats=await studio('chat-list',{persona:persona()})
  if(!valid())return
  allChats=chats
@@ -665,6 +780,7 @@ async function startChat(){
  }
 }
 async function jump(fresh=false,promote=false){
+ if(fresh)backSteps=[]
  const target=floating||fresh&&chatMode==='workbench'?'workbench':'hermes'
  const text=promote?$('.composer textarea')?.value:''
  if(floating && !promote)await closeFloat()
@@ -679,56 +795,162 @@ async function jump(fresh=false,promote=false){
  $('.composer textarea')?.focus()
 }
 function pageActions(){
- return {office:msg('hub.office'),schedule:msg('ui.schedules'),backups:msg('cal.backups'),library:msg('ui.knowledge'),lock:msg('ui.credentials'),services:msg('ui.show_services'),check:msg('ui.recheck_services'),team:msg('ui.agent_management'),settings:msg('ui.settings'),server:msg('ui.settings_server'),model:msg('ui.show_model'),channels:msg('ui.show_channels')}
+ return Object.fromEntries(workEntries().map(({target,name})=>[target,name]))
 }
 const openedPages=new Map()
+const marker=/\[\[(cogniva|navigate):([a-zA-Z][a-zA-Z0-9_-]*(?::[^\]\r\n]{1,1536})?)\]\]/g
+function destination(value){
+ const colon=value.indexOf(':')
+ const key=colon<0?value:value.slice(0,colon)
+ let id=colon<0?'':value.slice(colon+1)
+ if(id.includes('%')&&!id.includes('://'))try{id=decodeURIComponent(id)}catch{return {}}
+ const features=workFeatures()
+ const item=Object.hasOwn(features,key)?features[key]:null
+ if(id&&item?.targets&&!Object.hasOwn(item.targets,id))return {}
+ return {key,id,item}
+}
+function automaticTarget(answer){
+ const text=String(answer||'').trim(),tags=[...text.matchAll(marker)]
+ const [tag]=tags
+ return tags.length===1&&tag[1]==='navigate'&&text.endsWith(tag[0])?tag[2]:''
+}
 function assistantReply(text,index){
  if(persona()!=='workbench')return esc(text??'')
  const opened=openedPages.get(current+':'+index)
- const actions=pageActions(),buttons=new Set()
- const answer=String(text??'').replace(/\[\[(cogniva|navigate):([a-z]+)\]\]/g,(tag,mode,key)=>{
-  if(mode==='navigate'&&opened===key)return ''
-  if(!Object.hasOwn(actions,key))return tag
-  buttons.add(key);return ''
+ const buttons=new Map()
+ const answer=String(text??'').replace(marker,(tag,mode,value)=>{
+  if(opened===value)return ''
+  const {item,id}=destination(value)
+  if(!item)return msg('ui.unavailable')
+  const label=item.targets&&Object.hasOwn(item.targets,id)?item.targets[id]:item.name
+  buttons.set(value,{label,id})
+  return ''
  })
- const status=opened?`<span role="status" class="navResult">${icon('check',15)}${esc(msg('ui.page_opened',{name:actions[opened]}))}</span>`:''
- return esc(answer.replace(/\n(?:[ \t]*\n){2,}/g,'\n\n').trim())+[...buttons].map(key=>act('pageAction',actions[key],'softBtn pageAction',key)).join('')+status
+ const name=opened&&(pageActions()[opened]||destination(opened).item?.name)
+ const status=name?`<span role="status" class="navResult">${icon('check',15)}${esc(msg('ui.page_opened',{name}))}</span>`:''
+ const links=[...buttons].map(([value,{label,id}])=>{
+  const duplicate=id&&[...buttons.values()].some(b=>b.label===label&&b.id!==id)
+  return act('pageAction',esc(duplicate?label+' · '+id:label),'softBtn pageAction',value)
+ })
+ return esc(answer.replace(/\n(?:[ \t]*\n){2,}/g,'\n\n').trim())+links.join('')+status
 }
 function carryBubble(bubble){
  if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
  $('#float').replaceChildren(bubble)
- const history=bubble.querySelector('.history')
- if(history)history.scrollTop=history.scrollHeight
 }
-async function showPanel(key){
- if(!Object.hasOwn(pageActions(),key))return
- const bubble=floating?$('#float .bubble'):null
- if(!bubble&&view==='chat')await choiceQueue
- const dest=['services','check'].includes(key)?'home':key
- if(key==='model'||key==='channels'){
-  if(!active())return manage()
-  await go(key)
-  if(bubble)carryBubble(bubble)
-  return !!$('.setup')&&pendingStep===key
+let intent=0,backSteps=[],located=null
+// Any intervening user action makes an automatic instruction a manual link.
+for(const event of ['click','input','change','wheel','touchmove'])document.addEventListener(event,()=>intent++,{capture:true,passive:true})
+function currentObject(){
+ const role=$('#modelPanel')?.dataset.target
+ if(role)return {type:'model',id:role}
+ const task=$('.hDialogBody[data-task]')?.dataset.task
+ if(task)return {type:'task',id:task}
+ const member=$('.hSeat[aria-pressed=true]')?.dataset.value
+ if(member)return {type:'team',id:member}
+ if(view==='library'&&$('#assetDesk'))return Library.current()
+ if(located?.node.isConnected&&view!=='office')return located.object
+ return null
+}
+function editingPage(){
+ return !!$('dialog[open]')||[...document.querySelectorAll('main form input,.setup form input,main form textarea,.setup form textarea')].some(el=>
+  !el.closest('.composer')&&el.type!=='hidden'&&el.getClientRects().length&&
+  (['checkbox','radio'].includes(el.type)?el.checked!==el.defaultChecked:el.value!==el.defaultValue))
+}
+function pageStamp(){return JSON.stringify([generation,intent,chatMode,floating,currentObject()])}
+async function channelDestination(id,valid){
+ if(id&&!Object.hasOwn(platforms,id))return
+ const next=await api('state')
+ if(!next||!valid())return
+ state=next
+ if(!active()){await workspace();return}
+ await setupView('channels')
+ return id?document.getElementById('dot-'+id)?.closest('.service'):$('.channelList')
+}
+function rememberPage(){
+ const key=$('.setup')?pendingStep:view
+ const object=currentObject()
+ const value=object&&!['library','schedule'].includes(key)?object.type+':'+object.id:key
+ const top=scrollY,main=$('main')?.scrollTop,restore=Library.bookmark()||Planner.bookmark()
+ return {value,restore:async valid=>{
+  if(restore)await restore(valid)
+  if(!valid())return
+  if(main&&$('main'))$('main').scrollTop=main
+  window.scrollTo(0,top)
+ }}
+}
+function returnControl(){
+ const button=$('[data-x=pageBack]')
+ if(button)button.hidden=!backSteps.length
+}
+function navigationError(){
+ const box=$('.bubble .history>div')
+ if(!box)return error(Error(msg('ui.target_missing')))
+ box.querySelector('.navFailure')?.remove()
+ box.insertAdjacentHTML('beforeend',`<div role="alert" class="navFailure">${esc(msg('ui.target_missing'))}</div>`)
+ box.parentNode.scrollTop=box.parentNode.scrollHeight
+}
+async function showPanel(value,fromReply=false,back=null){
+ const {key,id,item}=destination(value)
+ if(!item||id&&!item.locate&&!item.open){navigationError();return false}
+ const ticket=++intent,start=generation
+ const valid=()=>ticket===intent
+ const keepSource=fromReply||(!back&&item.open&&$('#desk')&&view==='library')
+ const previous=keepSource?rememberPage():null
+ const fromChat=view==='chat'&&!!$('.chatShell')&&!floating&&fromReply
+ const dest=id&&item.objectPage?item.objectPage(id):item.render?key:item.parent
+ const draft=$('.composer textarea')?.value
+ await choiceQueue.catch(()=>{})
+ if(!valid()||generation!==start)return false
+ if(dest==='chat'){
+  if(floating&&(back||fromReply)){await jump(false,true);return view==='chat'&&!!$('#conversation')}
+  if(floating)await closeFloat()
+  if(view==='chat'&&$('.chatShell'))return true
  }
- if(view!==dest){
-  view=dest
-  const loading=workspace()
-  if(bubble)carryBubble(bubble)
-  await loading
- }else if(key==='check')await refresh()
- if(dest==='home'){
-  const panel=$('.dashboard .health')
-  if(!panel)return false
-  panel.scrollIntoView({block:'center',behavior:'smooth'})
-  panel.tabIndex=-1;panel.focus({preventScroll:true})
-  panel.animate([{outline:'3px solid #416cf9'},{outline:'3px solid transparent'}],{duration:2600})
+ let target
+ try{
+  if(item.open)target=await item.open(id,()=>valid()&&start===generation)
+  else{
+   if(view!==dest||!$('#desk')||id||item.select&&!item.inPlace){
+    if(dest==='office')Portal.enteringOffice(view)
+    view=dest
+    const loading=workspace(),render=generation
+    await loading
+    if(!valid()||generation!==render)return false
+   }
+   target=id?await item.locate(id,valid):item.select?await item.select():$('#desk main')
+  }
+ }catch(ex){
+  if(valid())error(ex)
+ }finally{
+  if(fromChat&&persona()==='workbench'&&!$('.chatShell')&&active()&&($('#desk')||$('.setup'))&&!$('#float .bubble')){
+   mainId=floatId=current;floating=true;archive=false
+   mountBubble();drawChat()
+   if(draft&&$('.composer textarea'))$('.composer textarea').value=draft
+  }
  }
- return view===dest&&!!$('#desk')
+ if(!valid())return false
+ if(previous&&start!==generation){
+  const backButton=$('.setup .subtle [data-x=manage]')
+  if(backButton)backButton.textContent=msg('ui.back')
+  backSteps.push(previous)
+  if(backSteps.length>10)backSteps.shift()
+ }else if(!back&&!fromReply)backSteps=[]
+ returnControl()
+ if(!target?.isConnected||target.closest('[hidden]')){navigationError();return false}
+ located=id?{node:target,object:{type:key,id}}:null
+ if(back)await back.restore(valid)
+ else if(id||item.select||item.open){
+  target.scrollIntoView({block:'center',inline:'nearest'})
+  if(target.tabIndex<0)target.tabIndex=-1
+  target.focus({preventScroll:true})
+  if(!matchMedia('(prefers-reduced-motion: reduce)').matches)target.animate([{outline:'3px solid #416cf9'},{outline:'3px solid transparent'}],{duration:2200})
+ }
+ return valid()
 }
 function mountBubble(){
  if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
- const controls=[['recentChats',icon('clock',18),'history'],['new','＋','new_chat_2'],['expand-chat','↗','open_in_chats'],['min','×','collapse']]
+ const controls=[['pageBack','←','back'],['recentChats',icon('clock',18),'history'],['new','＋','new_chat_2'],['expand-chat','↗','open_in_chats'],['min','×','collapse']]
  $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${controls.map(([k,mark])=>act(k,mark,'toggle')).join('')}</div></div>
  <section id="recentChats" hidden><h2>${msg('ui.history')}</h2>
  <div>${icon('search',16)}<input type="search" autocomplete="off" id="recentFilter" placeholder="${msg('ui.search_chats')}" aria-label="${msg('ui.search_chats')}"></div>
@@ -736,6 +958,7 @@ function mountBubble(){
  $('.bubble').querySelectorAll('.toggle').forEach((el,i)=>{
   el.title=msg('ui.'+controls[i][2]);el.setAttribute('aria-label',el.title)
  })
+ returnControl()
  const toggle=$('[data-x=recentChats]')
  toggle.setAttribute('aria-controls','recentChats')
  toggle.setAttribute('aria-expanded','false')
@@ -787,25 +1010,24 @@ async function resumeRecent(id){
  const data=await studio('chat-read',{persona:'workbench',id})
  if(!panel.isConnected||panel.hidden||seq!==chatSeq)return
  if(data.chat.archived){hideRecent(false);return toggleRecent($('[data-x=recentChats]'))}
+ backSteps=[];returnControl()
  thread=data;floatId=current=id
  hermesChoices.set(id,data.choice||{})
  hideRecent(false);drawChat();$('.composer textarea')?.focus()
 }
-async function navigateReply(key,id){
- if(!Object.hasOwn(pageActions(),key)||current!==id||persona()!=='workbench')return
- const index=thread?.messages.length-1
- if(!(index>=0))return
- const fromChat=!floating&&view==='chat'
- if(!await showPanel(key)||current!==id)return
- openedPages.set(id+':'+index,key)
- if(fromChat){
-  mainId=floatId=current;floating=true;archive=false
-  mountBubble()
- }
- if(floating)drawChat()
+async function navigateReply(value,id,index=thread?.messages.length-1){
+ if(current!==id||persona()!=='workbench'||!(index>=0))return
+ if(!await showPanel(value,true)||current!==id)return
+ openedPages.set(id+':'+index,value)
+ const row=$('.history')?.querySelectorAll('.reply>div')[index]
+ if(row&&thread?.messages[index])row.innerHTML=assistantReply(thread.messages[index].answer,index)
 }
 async function chatAction(k,id,b){
- if(k==='pageAction')return showPanel(id)
+ if(k==='pageBack'){
+  const step=backSteps.pop();returnControl()
+  return step&&showPanel(step.value,false,step)
+ }
+ if(k==='pageAction')return navigateReply(id,current,[...$('.history').querySelectorAll('.reply')].indexOf(b.closest('.reply')))
  if(k==='rail'){$('.chatShell').classList.toggle('flip');return}
  if(k==='float'){
   await choiceQueue.catch(()=>{})
@@ -816,12 +1038,6 @@ async function chatAction(k,id,b){
  if(k==='recentChats')return toggleRecent(b)
  if(k==='resumeRecent')return resumeRecent(id)
  if(k==='min')return closeFloat()
- if(k==='suggest'){$('.composer textarea').value=id;$('.composer textarea').focus();return}
- if(k==='conversation'){
-  if(floating)await closeFloat()
-  else await choiceQueue
-  view='chat';return workspace()
- }
  if(k==='expand-chat')return jump(false,true)
  if(k==='new'||k==='chat')return jump(k==='new')
  if(k==='more')return more(b,id)
@@ -842,15 +1058,23 @@ async function chatAction(k,id,b){
  }
  await openChat()
 }
-async function manage(){if(floating)await closeFloat();await latest();if(view!=='team'||!$('.setup'))view='settings';floating=false;return workspace()}
+async function manage(){
+ await latest()
+ if(backSteps.length&&$('.setup'))return chatAction('pageBack')
+ if(view!=='team'||!$('.setup'))view='settings'
+ return workspace()
+}
 async function runX(b){
  const k=b.dataset.x,id=b.dataset.v
  if(k==='refresh')return refresh()
  if(k==='manage')return manage()
  if(k==='edit'){
+   if(state.step==='home'&&$('#desk')&&Object.hasOwn(workFeatures(),id))return showPanel(id)
    if(floating)await closeFloat()
+   if(id==='install')return setupView('install')
    if(id==='choose')return go('choose')
-   if(id==='model'&&!cfg().profile)return setupView('profile')
+   if(id==='model'&&cfg().active&&!cfg().profile)return setupView('profile')
+   if(id==='model'&&state.step==='home')return showPanel(id)
    if(id==='channels'&&!cfg().model)return setupView(cfg().profile?'model':'profile')
    return go(id)
  }
@@ -858,7 +1082,8 @@ async function runX(b){
    await zoneQueue
    if($('#zone'))await api('zone',{zone:$('#zone').value})
    if(k==='skip'){if(cfg().active)await studio('disable');await api('defer',{});return load()}
-   await studio('install');await latest();return setupView('install')
+   const assistant=$('[name=assistant]:checked')?.value||'hermes'
+   await studio('install',{assistant});await latest();return setupView('install')
  }
  if(k==='disable'){
    if(!await askConfirm(msg('ui.disable_the_assistant_and_channels_settings_and')))return
@@ -867,15 +1092,26 @@ async function runX(b){
  if(k==='restart'){await studio('restart');return manage()}
  if(k==='upload')return photoDialog(id)
  if(k==='defaultPhoto'){if(id==='work')workAvatar='';else avatar='';renderPhoto(id);return}
- if(k==='role'){if(floating)await closeFloat();return chooseRole(id)}
- if(k==='roleNew')return editRole()
+ if(k==='role'){
+  modelTarget(id)
+  return chooseRole(id)
+ }
+ if(k==='roleNew')return editRole($('.roleModal'))
  if(k==='roleBack')return $('.roleModal').close()
- if(k==='reuse'||k==='resetRole'){
-  const change=k==='reuse'?{reuse:$('#reuse').value}:{reset:'1'}
-  return rolesUpdated(await studio('model',{role:modelRole,...change}))
+ if(['reuse','resetRole','followRole','saveExtract'].includes(k)){
+  const choice=$('#extractChoice')?.value
+  const change=k==='saveExtract'?(['follow','off'].includes(choice)?{mode:choice}:{mode:'fixed',reuse:choice}):
+   k==='reuse'?{reuse:$('#reuse').value}:k==='followRole'?{follow:'1'}:{reset:'1'}
+  const updated=await studio('model',{role:modelRole,...change})
+  if(b.isConnected)rolesUpdated(updated)
+  return
  }
  if(k==='signin')return signIn()
  if(k==='cancelLogin')return cancelLogin()
+ if(k==='probe-channel'){
+  b.textContent=msg('ui.checking')
+  return pollChannels()
+ }
  if(k==='bind')return bind(id)
  if(k==='cancelBind'){probeToken++;resetBind();return}
  if(k==='unlink'){
@@ -981,9 +1217,9 @@ root.addEventListener('input',e=>{
 root.addEventListener('change',async e=>{
  const f=e.target
  try{
- if(f.name==='provider'){const pending=cancelLogin();initModel(true);await pending}
- if(f.name==='url')updateRefs()
- if(f.name==='ref')showKey(f.form)
+ if(f.name==='provider'&&f.form?.dataset.form==='model'){const pending=cancelLogin();initModel(true);await pending}
+ if(f.name==='url'&&f.form?.dataset.form==='model'){f.form.key.value='';updateRefs()}
+ if(f.name==='ref'&&f.form?.dataset.form==='model')showKey(f.form)
  if(f.id==='modelList')selectModel()
  if(['hermesModel','hermesEffort','hermesSpeed'].includes(f.id))changeHermes(f.id)
  if(f.dataset.home){
@@ -997,13 +1233,13 @@ root.addEventListener('change',async e=>{
   finally{switches.forEach(i=>i.disabled=false);gateChannels()}
  }
  if(f.id==='notify'){
-  f.disabled=true
+  f.disabled=true;gateChannels()
   try{
    await studio('notify',{platform:f.value})
    cfg().notify=f.value
    $('#sendResult').hidden=true;$('#testSend').hidden=!f.value;$('#wxTip').hidden=f.value!=='weixin';gateChannels()
    $('[data-x=preview]').textContent=msg('ui.preview_and_send_a_test')
-  }catch(ex){f.value=cfg().notify||'';throw ex}finally{f.disabled=false}
+  }catch(ex){f.value=cfg().notify||'';throw ex}finally{f.disabled=false;gateChannels()}
  }
  if(f.dataset.chat){await studio('chat-move',{id:f.dataset.chat,value:f.value});await openChat()}
  }catch(ex){error(ex)}
@@ -1024,12 +1260,8 @@ root.addEventListener('submit',e=>{
    if(k==='profile')Object.assign(data,{avatar,workAvatar})
    const label=b.textContent
    if(k==='model'){
-    if(floating)await closeFloat()
     Object.assign(data,modelData(f))
-    if(savedModel(data)&&!$('#loginStep')?.textContent){
-     if(modelRole!=='main')return $('.roleModal').close()
-     return go('roles')
-    }
+    if(savedModel(data)&&!$('#loginStep')?.textContent)return $('.roleModal').close()
     b.textContent=msg('ui.verifying')
    }
    const pageId=generation
@@ -1042,24 +1274,36 @@ root.addEventListener('submit',e=>{
    if(pageId!==generation)return
    if(!updated.assistant)return load()
    Object.assign(state,updated)
-   if(k==='model'&&modelRole!=='main')return rolesUpdated(updated)
-   if(state.step==='home'&&k==='profile'&&cfg().model)return manage()
-   const next=k==='model'?'roles':'model'
-   if(state.step!=='home')state.step=next
-   return setupView(next)
+   if(k==='model')return rolesUpdated(updated)
+   if(state.step==='home'&&cfg().model)return manage()
+   if(state.step!=='home')state.step='model'
+   return setupView('model')
   }
   if(k==='bind'){
+   const label=b.textContent
+   b.textContent=msg('ui.checking')
+   f.querySelector('[role=alert]')?.remove()
    try{await studio('bind',data)}catch(err){
+    if(!f.isConnected)return
     const dot=$('#dot-'+data.platform)
     if(dot){dot.className='dot bad';dot.title=msg('ui.connection_failed');dot.setAttribute('aria-label',msg('ui.connection_failed'))}
-    throw err
-   }
-   return showChannels()
+    const problem=document.createElement('p')
+    problem.className='bad';problem.setAttribute('role','alert');problem.textContent=err.message
+    b.parentElement.before(problem)
+    return
+   }finally{b.textContent=label}
+   if(f.isConnected)return showChannels()
+   return
   }
   if(k==='folder'||k==='rename'){
    await studio('chat-'+k,{id:f.dataset.id,value:data.title,name:data.title});f.remove();return openChat()
   }
   if(k==='say'&&data.question.trim()&&!sending){
+   const origin=pageStamp()
+   if(persona()==='workbench'&&!meta.roles){
+    await ensureModelRoles()
+    if(!f.isConnected)return
+   }
    const model=$('#hermesModel')?.value||'',effort=$('#hermesEffort')?.value||'',speed=$('#hermesSpeed')?.value||'',context=persona()==='workbench'?assistantPage():null
    if(current)await choiceQueue
    else{
@@ -1071,7 +1315,7 @@ root.addEventListener('submit',e=>{
    sending=id;sentText=data.question
    drawChat()
    let reply
-   try{reply=await studio('chat-say',{id,persona:persona(),model,effort,speed,value:data.question,page:context?msg('ui.page_title_use_as_shown')+context.name+'。'+context.info:''})}
+   try{reply=await studio('chat-say',{id,persona:persona(),model,effort,speed,value:data.question,page:context?.info||''})}
    catch(ex){
     if(current===id&&$('#conversation')){
      sending=sentText=''
@@ -1082,11 +1326,11 @@ root.addEventListener('submit',e=>{
    }
    finally{sending=sentText='';if($('.composer button[type=submit]'))$('.composer button[type=submit]').disabled=false}
    if(current===id&&$('#conversation')){
-    const input=$('.composer textarea'),next=input?.value
+    const input=$('.composer textarea')
     await openChat()
-    if(current===id&&next&&$('.composer textarea'))$('.composer textarea').value=next
-    const target=context&&reply?.answer?.trim().match(/\[\[navigate:([a-z]+)\]\]$/)?.[1]
-    if(target)await navigateReply(target,id)
+    if(current===id&&input?.value&&$('.composer textarea'))$('.composer textarea').value=input.value
+    const target=context&&automaticTarget(reply?.answer)
+    if(target&&!editingPage()&&origin===pageStamp()&&thread?.messages.at(-1)?.answer===reply.answer)await navigateReply(target,id)
    }
   }
  })

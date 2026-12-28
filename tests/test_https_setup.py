@@ -1,194 +1,203 @@
-"""Offline tests. Real loopback HTTP only, fake DNS, fake tty and non-secret fixture files."""
-import contextlib
-import http.client
+"""Public installation, Unix worker and authenticated domain lifecycle, all offline."""
 import io
+import secrets
 import json
+import os
 from pathlib import Path
+import shutil
 import socket
+import subprocess
 import sys
 import tempfile
 import threading
-import types
 import unittest
-from unittest.mock import patch, Mock
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "ops"))
-import https_setup as setup
-
-HOST = "site.example"
-LOOP = "127.0.0.1"
-
-
-class TestHTTP(unittest.TestCase):
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        self.folder = Path(temp.name)
-        self.web = self.folder / "web"
-        self.tls = self.folder / "private"
-        self.web.mkdir()
-        for file, _ in setup.ASSETS.values():
-            (self.web / file).write_bytes(file.encode())
-        self.resolve = Mock(return_value={LOOP})
-        self.server = setup.Setup(LOOP, (LOOP, 0), web=self.web, tls=self.tls, resolve=self.resolve)
-        self.addCleanup(self.server.server_close)
-        thread = threading.Thread(target=self.server.serve_forever, args=(0.02,), daemon=True)
-        thread.start()
-        self.addCleanup(self.server.shutdown)
-
-    def request(self, path, data=None, expected=200, headers=None, method=None):
-        headers = dict(headers or {})
-        if isinstance(data, dict):
-            data = json.dumps(data).encode()
-            headers.setdefault("Content-Type", "application/json")
-        conn = http.client.HTTPConnection(*self.server.server_address, timeout=3)
-        with contextlib.closing(conn):
-            conn.request(method or ("GET" if data is None else "POST"), path, data, headers)
-            res = conn.getresponse()
-            body = res.read()
-            self.assertEqual(res.status, expected, body)
-            self.assertIsNone(res.getheader("Set-Cookie"))
-            self.assertIsNone(res.getheader("Access-Control-Allow-Origin"))
-            self.assertEqual(res.getheader("Cache-Control"), "no-store")
-            if path in setup.ASSETS and expected == 200:
-                self.assertEqual(res.getheader("Content-Type"), setup.ASSETS[path][1])
-                return body
-            self.assertIn("application/json", res.getheader("Content-Type"))
-            reply = json.loads(body)
-            if expected >= 400:
-                self.assertEqual(set(reply), {"error"})
-            return reply
-
-    def apply(self, name=HOST, mode="auto", expected=202):
-        return self.request("/setup/apply", dict(domain=name, mode=mode), expected)
-
-    def test_static_only(self):
-        for path, (file, _) in setup.ASSETS.items():
-            self.assertEqual(self.request(path), file.encode())
-        self.assertEqual(self.request("/setup/info"), dict(domain="", ip=LOOP, importReady=False))
-        for path in ["/login", "/api", "/.env", "/../privkey.pem", "/%2e%2e/privkey.pem",
-                     "/setup/apply", "/setup/status?id=bad", "/?url=x", "/setup/info?password=x"]:
-            self.request(path, expected=404)
-        self.request("/login", {}, 404)
-        self.request("/", method="PUT", expected=405)
-        self.request("/setup/info", headers={"Host": "attacker.example"}, expected=403)
-        self.request("/setup/apply", {"domain": HOST, "mode": "auto"}, 403,
-                     {"Origin": "http://other.example"})
-
-    def test_join_assets(self):
-        for path, (file, _) in setup.ASSETS.items():
-            source = ROOT / "web"
-            content = (source / file).read_bytes()
-            (self.web / file).write_bytes(content)
-            self.assertEqual(self.request(path), content)
-        html = (self.web / "https-setup.html").read_text(encoding="utf-8")
-        for route in ["/setup/apply", "/setup/info", "/setup/status?id=", "/mountains.webp", "/cogniva.svg"]:
-            self.assertIn(route, html)
-
-    def test_strict_input(self):
-        for name in ["127.0.0.1", "[::1]", "https://site.example", "x.example:80", "site.example/",
-                     "*.example", "bad..example", "站点.example", "a"*64+".example", "a.invalid\n",
-                     "-bad.example", "x-.example", "localhost", "x.example..", None, [], 3]:
-            self.apply(name, expected=400)
-        self.apply(mode="dns", expected=400)
-        self.request("/setup/apply", dict(domain=HOST, mode="auto", password="dummy"), 400)
-        self.request("/setup/apply", b"{}", 415)
-        self.request("/setup/apply", b"{"*1025, 413, {"Content-Type": "application/json"})
-        self.request("/setup/apply", b"{", 400, {"Content-Type": "application/json"})
-        self.resolve.assert_not_called()
-
-    def test_dns(self):
-        for value in [set(), {"192.0.2.8"}, {LOOP, "192.0.2.8"}]:
-            self.resolve.return_value = value
-            self.apply(expected=400)
-        self.resolve.return_value = {LOOP, "::1"}
-        self.assertIn("IPv6", self.apply(expected=400)["error"])
-        self.resolve.side_effect = socket.gaierror()
-        self.apply(expected=400)
-        with patch.object(socket, "getaddrinfo", return_value=[(0, 0, 0, "", (LOOP, 443))]) as lookup:
-            self.assertEqual(setup.addresses(HOST), {LOOP})
-            lookup.assert_called_once_with(HOST+".", 443, 0, socket.SOCK_STREAM)
-
-    def test_pem(self):
-        self.apply(mode="import", expected=400)
-        self.tls.mkdir()
-        self.assertTrue(self.request("/setup/info")["importReady"])
-        (self.tls / "fullchain.pem").touch()
-        self.apply(mode="import", expected=400)
-        (self.tls / "privkey.pem").touch()
-        with patch.object(Path, "read_bytes", side_effect=AssertionError("no material reads")):
-            self.assertTrue(self.apply(mode="import")["ok"])
-            self.request("/privkey.pem", expected=404)
-
-    def test_caddy(self):
-        for base in (self.tls, self.tls / "caddy"):
-            directory = base / "certificates" / setup.ISSUER / HOST
-            directory.mkdir(parents=True)
-            for suffix in (".crt", ".key"):
-                (directory / (HOST+suffix)).touch()
-            self.apply(mode="import", expected=400)
-            (directory / (HOST+".json")).touch()
-            self.apply("mismatch.example", "import", 400)
-            self.assertTrue(self.apply(mode="import")["ok"])
-            self.server.decide(False)
-
-    def test_cancel_confirm(self):
-        tty = io.StringIO()
-        first = self.apply(" Site.Example. ")
-        self.assertRegex(first["id"], "^[0-9a-f]{32}$")
-        url = "/setup/status?id="+first["id"]
-        self.assertEqual(self.request(url), {"state": "waiting"})
-        self.apply("second.example", expected=409)
-        self.assertEqual(self.server.pending[1], (HOST, "auto"))
-        answers = iter([b" \n", b"\n"])
-        prompts = []
-        def respond(prompt):
-            prompts.append(prompt)
-            return next(answers)
-        done = []
-        worker = threading.Thread(target=lambda: done.append(setup.terminal(self.server, tty, respond)), daemon=True)
-        worker.start()
-        for _ in range(25):
-            if self.request(url)["state"] == "rejected":
-                break
-        self.assertEqual(self.request(url)["state"], "rejected")
-        second = self.apply("second.example")
-        status = "/setup/status?id="+second["id"]
-        for _ in range(25):
-            if self.request(status)["state"] == "confirmed":
-                break
-        self.assertEqual(self.request(status)["state"], "confirmed")
-        worker.join(1)
-        self.assertEqual(done, [("second.example", "auto")])
-        self.assertIn("site.example", prompts[0])
-        self.assertIn("second.example", prompts[1])
-        self.assertIn("自动申请", prompts[1])
-        self.assertIn("http://127.0.0.1/", tty.getvalue())
-
-    def test_terminal_closed(self):
-        result = self.apply()
-        for raw in [b"", b"no-newline"]:
-            with self.assertRaises(EOFError):
-                setup.terminal(self.server, io.StringIO(), lambda _:raw)
-            self.assertEqual(self.request("/setup/status?id="+result["id"])["state"], "waiting")
-
-    def test_main_stdout(self):
-        flush = Mock()
-        termios = types.SimpleNamespace(tcflush=flush, TCIFLUSH=0)
-        self.tls.mkdir()
-        (self.tls / "fullchain.pem").touch()
-        (self.tls / "privkey.pem").touch()
-        self.apply(mode="import")
-        self.server.seen.set()
-        with patch.dict(sys.modules, {"termios":termios}), patch.object(sys, "argv", ["setup","--ip","8.8.8.8"]), \
-             patch.object(sys.stdin, "isatty", return_value=True), patch.object(setup, "Setup", return_value=self.server), \
-             patch("builtins.open", return_value=io.StringIO()), patch.object(setup.os, "read", return_value=b"\n"), \
-             patch.object(threading.Thread, "start"), contextlib.redirect_stdout(io.StringIO()) as output:
-            self.assertEqual(setup.main(), 0)
-            flush.assert_called_once_with(0, 0)
-            self.assertEqual(output.getvalue(), "site.example import\n")
+import https_setup as worker
+import public_site as site
+import tls_import
+import upgrade
+sys.path.insert(0, str(ROOT))
+import app
 
 
-if __name__ == "__main__":
-    unittest.main(verbosity=2)
+class Install(unittest.TestCase):
+    def test_unattended_ip(self):
+        script = (ROOT / "install.sh").read_text("utf8")
+        for token in ("read -r -p", "https_setup.py", "tls_import.py", "/run/cogniva-tls", "setup_https", "import_https"):
+            self.assertNotIn(token, script)
+        self.assertIn("export SITE_TYPE=ip", script)
+        self.assertIn("up -d --no-deps ingress certificates", script)
+        self.assertIn("COGNIVA_ORIGIN=\"https://$domain\"", script)
+        self.assertLess(script.index("path=/;"), script.index("mv -T .https-pending"))
+        self.assertLess(script.index("mv -T .https-pending"), script.index("login-info >/dev/tty"))
+        caddy = (ROOT / "Caddyfile").read_text()
+        http = caddy.split("http:// {", 1)[1].split("\n}", 1)[0]
+        self.assertIn("redir", http)
+        self.assertNotIn("reverse_proxy", http)
+        self.assertIn("profile shortlived", caddy)
+        self.assertIn("admin unix//", caddy)
+
+    @unittest.skipUnless(shutil.which("bash") and shutil.which("python3"), "Bash and python3 required")
+    def test_rate_limit_and_retry(self):
+        script = (ROOT / "install.sh").read_text("utf8")
+        functions = script[script.index("public_ip()"):script.index("main() {")]
+        fixture = dict(identifier="1.1.1.1", logger="tls.obtain",
+                       error="HTTP 429 rateLimited retry after 2099-01-01 02:00:00 UTC")
+        shell = functions + """
+set -eu
+python3(){ command python3 -X utf8 "$@"; }
+domain=1.1.1.1
+docker(){ cat; }
+public_ip <<<"$domain"
+! public_ip <<<"127.0.0.1"
+domain_ok "desk.example"
+! domain_ok "domain.invalid/path"
+certificate_limit
+"""
+        result = subprocess.run([shutil.which("bash"), "-c", shell], input=json.dumps(fixture)+"\n",
+                                capture_output=True, encoding="utf8", check=False)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("2099-01-01 02:00:00 UTC", result.stdout)
+        self.assertIn("2099-01-01 10:00:00", result.stdout)
+
+    def test_upgrade_and_resume(self):
+        for version, digest in (
+            ("v0.3.0-preview.10", "697c433a3581508df0ba3eca0216ad69b5090f1dfd01960a41b2b5e0e1661357"),
+            ("v0.3.0-preview.10-r2", "d9382850509f87143f61a67c5289fb697c6f40124b29b8d23441d3ae50dfe473")
+        ):
+            with self.subTest(version=version), tempfile.TemporaryDirectory() as folder:
+                root = Path(folder)
+                source = root / "new"
+                (source / "ops").mkdir(parents=True)
+                (source / "ops/previous.json").write_text(json.dumps({version:{}}))
+                (source / ".release").write_text("next desk.example\n")
+                (root / ".https-pending").write_text("ip\n")
+                release = root / ".release"
+                release.write_text(version + " desk.example\nbad\n")
+                with self.assertRaises(SystemExit):
+                    upgrade.apply(source, root)
+                release.write_text(version + " desk.example\n" + digest + "\n")
+                upgrade.apply(source, root)
+                self.assertEqual(release.read_text(), "next desk.example\n")
+                self.assertEqual((root / ".https-pending").read_text(), "ip\n")
+
+
+class Worker(unittest.TestCase):
+    def test_no_ip_or_inactive_export(self):
+        with patch.multiple(site, ENABLED=True, BASE="1.1.1.1"), patch.object(site, "active", return_value="desk.example"):
+            for host in ("1.1.1.1", "", "other.example"):
+                with self.assertRaisesRegex(site.Problem, "domain_invalid"):
+                    site.download(dict(domain=host))
+        for action in ("info", "export", "import", "auto"):
+            with self.assertRaisesRegex(tls_import.Problem, "domain_invalid"):
+                worker.handle(io.BytesIO(json.dumps(dict(domain="1.1.1.1", action=action)).encode()))
+
+    def test_disconnected_peer(self):
+        # The write and the file wrapper's final flush may both raise BrokenPipeError.
+        client, server = socket.socketpair()
+        client.close()
+        worker.serve_client(server)
+        client, server = socket.socketpair()
+        with client:
+            client.sendall(b'{"domain":"127.0.0.1","action":"info"}\n')
+            worker.serve_client(server)
+            self.assertEqual(json.loads(client.recv(1024))["error"], "api.domain_invalid")
+
+    def test_site_write_denied_restores_previous_import(self):
+        folder = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        (folder / "domain").write_text("desk.example")
+        (folder / "domain.new").mkdir()  # Fail the actual staging write.
+        old = worker.imported("desk.example", folder / "old")
+        client, server = socket.socketpair()
+        with patch.multiple(site, BASE="1.1.1.1", ENABLED=True, ROOT=folder), \
+             patch.multiple(worker, CUSTOM=folder, SITE=folder/"domain"), \
+             patch.object(site, "resolve", return_value={"1.1.1.1"}), \
+             patch.object(site, "verify", return_value="a"*64), \
+             patch.object(site, "socket") as transport, \
+             patch.object(worker, "managed", return_value=(b"chain", b"key", False)), \
+             patch.object(worker, "reload_caddy") as reload, patch.object(worker, "expiry", return_value=123):
+            worker.persist(*old)
+            thread = threading.Thread(target=worker.serve_client, args=(server,))
+            thread.start()
+            with client:
+                transport.socket.return_value.__enter__.return_value.makefile = client.makefile
+                with self.assertRaisesRegex(site.Problem, "domain_tls"):
+                    site.apply("next.example", dict(mode="auto"))
+            thread.join(5)
+            self.assertFalse(thread.is_alive())
+            self.assertEqual(site.active(), "desk.example")
+            self.assertEqual(worker.current(), old)
+            reload.assert_called_with(*old)
+
+    @unittest.skipUnless(os.name == "posix", "Linux Unix socket")
+    def test_socket_exchange_and_trusted_digest(self):
+        with tempfile.TemporaryDirectory() as folder, socket.socket(socket.AF_UNIX) as listener:
+            path = Path(folder) / "domain.sock"
+            listener.bind(str(path))
+            listener.listen()
+            listener.settimeout(4)
+            def accept():
+                conn, _ = listener.accept()
+                worker.serve_client(conn)
+            with patch.multiple(site, API=path, BASE="1.1.1.1", ENABLED=True, ROOT=Path(folder)), \
+                 patch.object(site, "resolve", return_value={"1.1.1.1"}), \
+                 patch.object(site, "verify", return_value="a"*64), \
+                 patch.object(worker, "CUSTOM", Path(folder)), \
+                 patch.object(worker, "managed", return_value=(b"chain", b"key", False)) as managed, \
+                 patch.object(worker, "expiry", return_value=123):
+                thread = threading.Thread(target=accept)
+                thread.start()
+                res = site.apply("desk.example", dict(mode="auto"))
+                thread.join(5)
+                managed.assert_called_once_with("desk.example", "a"*64)
+                self.assertEqual(res["certificate"], {"manual":False, "expires":123})
+                self.assertEqual(site.active(), "desk.example")
+
+class Web(unittest.TestCase):
+    def test_login_password_site_and_zone_resume(self):
+        root = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(app, STATE=root, ORIGIN="https://1.1.1.1"))
+        self.enterContext(patch.multiple(site, ROOT=root, BASE="1.1.1.1", ENABLED=True, API=root/"api.sock"))
+        self.enterContext(patch.object(site, "resolve", return_value={"1.1.1.1"}))
+        def exchange(name, action, **kwargs):
+            if action == "auto":site.publish(name)
+            return {"manual":False,"expires":123}
+        self.enterContext(patch.object(site, "exchange", side_effect=exchange))
+        if not app.ZONES:
+            self.enterContext(patch.multiple(app, ZONES=["UTC"], ZoneInfo=lambda name: name))
+        initial, new = secrets.token_urlsafe(), secrets.token_urlsafe()
+        app.initialize(initial)
+        cookie = ""
+        def request(path, expected=200, **form):
+            nonlocal cookie
+            data = json.dumps(form).encode()
+            env = dict(REQUEST_METHOD="POST", PATH_INFO="/api/"+path, HTTP_COOKIE=cookie,
+                       CONTENT_TYPE="application/json", HTTP_HOST="1.1.1.1", HTTP_ORIGIN=app.ORIGIN,
+                       CONTENT_LENGTH=str(len(data)), HTTP_X_COGNIVA="1")
+            env["wsgi.input"] = io.BytesIO(data)
+            def start(status, headers):
+                nonlocal cookie
+                self.assertEqual(int(status.split()[0]), expected)
+                self.assertEqual(dict(headers)["Cache-Control"], "no-store")
+                if "Set-Cookie" in dict(headers):
+                    value = dict(headers)["Set-Cookie"]
+                    self.assertIn("Secure", value)
+                    cookie = value.split(";")[0]
+            return json.loads(b"".join(app.app(env, start)))
+        request("site/export", 401)
+        request("login", username="admin", password=initial)
+        request("site", 403, domain="desk.example")
+        request("site/export", 403)
+        request("password", new=new, confirm=new)
+        self.assertEqual(request("site", domain="desk.example", mode="auto")["domain"], "desk.example")
+        request("site/export", 400, domain="1.1.1.1")
+        request("zone", zone="UTC")
+        request("logout")
+        request("login", username="admin", password=new)
+        with app.connect() as db:
+            row = db.execute("SELECT zone,step FROM owner").fetchone()
+            self.assertEqual(tuple(row), ("UTC", "choose"))
+        self.assertEqual(site.active(), "desk.example")

@@ -308,3 +308,15 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 
 .quoteHandle{position:fixed;z-index:10000;font-size:13px;line-height:1.35;font-weight:550;display:flex;align-items:center;gap:6px;max-width:min(260px,calc(100vw - 16px));padding:8px 13px;border:1px solid #294ad4;border-radius:10px;background:#3058ea;color:#fff;box-shadow:0 5px 18px #182e6740}
 .quoteHandle:is(:hover,:focus-visible){background:#2447ce;color:#fff}
+
+.assistantChoice{cursor:pointer}
+.assistantChoice:hover{border-color:#9eb6ed}
+.assistantChoice:has(:checked){background:#f5f8ff;border-color:var(--blue)}
+.assistantChoice input{width:18px;height:18px;min-height:0;margin:0;padding:0;flex:none;accent-color:var(--blue)}
+#modelPanel h2{margin:18px 0 6px}
+#modelPanel summary{padding-block:8px}
+#modelPanel small{overflow-wrap:anywhere}
+#modelPanel .actions:empty{display:none}
+#modelPanel .actions>:only-child{margin-left:auto}
+#modelPanel .modelWarning{color:#9b490e}
+.roleModal .pickModel>small{margin-top:12px}

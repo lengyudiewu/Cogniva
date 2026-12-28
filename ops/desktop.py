@@ -331,6 +331,17 @@ def settle(db,jid):
         import delivery
         delivery.finish(db,'codex-'+jid,j["answer"])
     db.commit()
+    if j["origin"] in ("web","hermes") and j["terminal"]=="done" and j["kind"]=="send":
+        import archive,autolearn
+        cfg=autolearn.snapshot(db)
+        if cfg.get("autoLearning") and (j["created"] or 0)>=cfg.get("learningSince",float("inf")):
+            # Never fetch device history or duplicate an authorized transcript feed.
+            feed=db.execute("SELECT feed FROM desktop WHERE slot=1 AND fingerprint=?",(j["device"],)).fetchone()
+            if feed and not (feed[0] and feed[0]==archive.active_generation()) and not db.execute(
+                    "SELECT 1 FROM followups WHERE job=? AND kind='steer' AND state='accepted'",(jid,)).fetchone():
+                autolearn.submit(db,autolearn.ticket(cfg),"owner","outcome",
+                                 "Codex · "+(j["number"] or jid),j["prompt"],j["answer"])
+                db.commit()
     return {"ack":jid}
 
 def permissions(f,roots):

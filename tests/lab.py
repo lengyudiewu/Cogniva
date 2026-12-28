@@ -84,6 +84,24 @@ class Lab(BaseHTTPRequestHandler):
                     result="青岚 · 原文 73\n---\n## 雨量与风向\n\n模拟雨量为 73 毫米，来源是隔离样例。" if "EDITION-73" in prompt else "Lab result 73"
                     args={"run":run.group(1),"issue":issue.group(1),"answer":result}
                     d["choices"][0].update(message=dict(role="assistant",content=None,tool_calls=[dict(index=0,id="call_test",type="function",function=dict(name=finish,arguments=json.dumps(args)))]),finish_reason="tool_calls")
+            if tools and "WORKSPACE-REPORT-73" in prompt_text:
+                # A reply is possible only if the actual tool returned an edition URI and a sender receipt.
+                import re
+                replies=[str(m["content"]) for m in data["messages"] if m["role"]=="tool"]
+                answer=" ".join(replies).replace("\\","")
+                doc=re.search(r"viking://resources/library/edition-[a-f0-9]{32}\.md",answer)
+                raw=next((n for n in tools if n.endswith("workspace_status")),None)
+                name=raw or "mcp__workspace__workspace_status"
+                args={"topic":"report"}
+                steps=[("tool_search",{"queries":["workspace_status"]}),("tool_describe",{"names":[name]}),
+                       ("tool_call",{"calls":[{"name":name,"arguments":args}]})]
+                if doc and re.search(r'"state"\s*:\s*"sent"',answer):
+                    d["choices"][0]["message"]["content"]="Sender accepted. [[cogniva:report:"+doc.group()+"]]"
+                elif len(replies)<3:
+                    fn,params=(name,args) if raw else steps[len(replies)]
+                    call=dict(index=0,id="call_workspace_"+str(len(replies)),type="function",
+                              function=dict(name=fn,arguments=json.dumps(params)))
+                    d["choices"][0].update(message=dict(role="assistant",content=None,tool_calls=[call]),finish_reason="tool_calls")
             if tools and "PLAN-FROM-CHAT-73" in prompt_text:
                 i=sum(m.get("role")=="tool" for m in data["messages"])
                 job={"action":"create","name":"每周复盘 · 隔离对话","prompt":"Summarize the fictional lab exercise.",
@@ -97,6 +115,40 @@ class Lab(BaseHTTPRequestHandler):
                     name,args=actions[i]
                     tool_call=dict(index=0,id="call_plan_"+str(i),type="function",function=dict(name=name,arguments=json.dumps(args)))
                     d["choices"][0].update(message=dict(role="assistant",content=None,tool_calls=[tool_call]),finish_reason="tool_calls")
+            # Synthetic correction only. No stored answers, direct OV writes or fabricated recall.
+            if "CVFIX-" in prompt_text or "CVASK-" in prompt_text or "CVCHECK-" in prompt_text:
+                import re
+                probe=re.search(r"CVASK-([a-f0-9]{10})",prompt_text)
+                rules=list(re.finditer(r"CVFIX-([a-f0-9]{10}).{0,160}?NET-([a-f0-9]{12})",prompt_text,re.S))
+                rule=next((m for m in reversed(rules) if not probe or m[1]==probe[1]),None)
+                stage=next((x for x in ("experiences","trajectories","cases") if "sdk.create_"+x+"(" in prompt_text),None)
+                reply="sdk.commit()"
+                if stage and rule and not probe:
+                    batch,stamp=rule.groups()
+                    label="quote_"+batch
+                    key="CVFIX-"+batch+" NET-"+stamp
+                    fact="纸箱报价按净重，先扣除包装重量。"+key
+                    if stage=="cases":
+                        fields=dict(case_name=label,task_signature="纸箱报价 "+batch,input="{}",rubric="{}",evidence=fact)
+                    elif stage=="trajectories":
+                        fields=dict(trajectory_name=label,outcome="success",related_case_ids=[],
+                                    task_query="纸箱报价 "+batch,retrieval_anchor="纸箱报价 "+batch,content=fact)
+                    else:
+                        fields=dict(experience_name=label,reasoning="The owner corrected the weight basis for this fixture.",
+                                    content="# 纸箱报价 "+batch+"\n\n## Situation\n纸箱报价 "+batch+"\n\n## Procedure\n"+fact)
+                    if re.search(r"sdk\.create_"+stage+r"\([^)]*\buser\s*:",prompt_text):fields["user"]="workbench"
+                    args=", ".join(k+"="+repr(v) for k,v in fields.items())
+                    reply="sdk.create_"+stage+"("+args+")\nsdk.commit()"
+                    print("AUTO-LAB",stage,batch,flush=True)
+                elif not stage and "sdk.commit(" not in prompt_text and "memory extraction and maintenance" not in prompt_text:
+                    if probe:
+                        reply="GROSS"
+                        if rule and rule[1]==probe[1] and "知衍经验" in prompt_text:
+                            reply="NET-"+rule[2]
+                    elif "CVCHECK-" in prompt_text:reply="CONTROL-ACK"
+                    elif rule:reply="CORRECTION-ACK"
+                    else:reply="CONTROL-ACK"
+                d["choices"][0]["message"]["content"]=reply
             if data.get("stream"):
                 d["choices"][0]["delta"]=d["choices"][0].pop("message")
                 d["object"]="chat.completion.chunk"
@@ -140,4 +192,4 @@ class Lab(BaseHTTPRequestHandler):
         self.send_response(200);self.send_header("Content-Type","application/json");self.end_headers()
         self.wfile.write(json.dumps(d).encode())
     do_GET=do_POST
-ThreadingHTTPServer(("0.0.0.0",8111),Lab).serve_forever()
+if __name__=="__main__":ThreadingHTTPServer(("0.0.0.0",8111),Lab).serve_forever()

@@ -355,8 +355,16 @@ window.Portal=(()=>{
   const parent=chain.ids.length?'task-back':chain.list?'tasks-back':''
   const body=dialog(t('record'),busy(),'hMedium',parent)
   body.trail={list:chain.list,ids:[...chain.ids,id]}
-  const task=await call('task',{id})
-  if(!body.isConnected)return
+  let task
+  try{
+   task=await call('task',{id})
+   if(!body.isConnected)return
+   if(task.id!==id)throw Error(msg('ui.target_missing'))
+  }catch(e){
+   if(body.isConnected)body.textContent=msg('ui.target_missing')
+   throw e
+  }
+  body.dataset.task=id
   const creator=task.creator||personLabel(task.src)||(task.src?t('unlinked'):t('ownerTask'))
   const handler=task.assignee||personLabel(task.agent)||(task.agent?t('unlinked'):task.owner?t('ownerTask'):t('actorUnknown'))
   const kin=task.ancestor?'<h3>'+t('parent')+'</h3>'+line(task.ancestor):''
@@ -385,6 +393,7 @@ window.Portal=(()=>{
    })
   }
   children({items:task.children,more:task.more},1,10)
+  return body
  }
 
  function office(){
@@ -571,9 +580,9 @@ window.Portal=(()=>{
   holder.setAttribute('aria-pressed',String(stars))
   modal.querySelector('.hSearchInput input').placeholder=t(stars?'findSaved':'searchTip')
   searchMap=[]
-  const quick=['home','chat','team','office','library','lock','settings','schedule','backups'].map((target,i)=>({
-    target,name:[msg('ui.home'),t('conversation'),'Agent',t('office'),t('knowledge'),t('credentials'),msg('ui.settings'),msg('ui.schedules'),msg('cal.backups')][i]
-  })).filter(it=>it.name.toLowerCase().includes(q.toLowerCase()))
+  if(!stars)await ensureModelRoles()
+  if(id!==searchSeq||!box.isConnected)return
+  const quick=workEntries().filter(it=>it.name.toLowerCase().includes(q.toLowerCase()))
   let info={}
   if(stars){
    box.innerHTML=busy()
@@ -582,7 +591,7 @@ window.Portal=(()=>{
          library:lists[0].value?.total,lock:lists[1].value?.total}
    if(lists[0].status==='rejected')info.missing.push('OpenViking')
    if(lists[1].status==='rejected')info.missing.push('OpenBao')
-  }else if(q)info=await call('search',{q})
+  }else if(q)info=await call('search',{q}).catch(()=>({missing:[t('search')]}))
   if(id!==searchSeq||!box.isConnected)return
   const more=(type,items)=>stars&&info[type]>items.length?act('all-saved',t('allSaved',{n:info[type]}),'forward',type,'hShowAll'):''
   const group=(type,items,label,glyph)=>!items?.length?'':`<h3>${t(label)}${more(type,items)}</h3>${items.map(r=>{
@@ -597,28 +606,18 @@ window.Portal=(()=>{
    empty(t('nothing'),'search'))+(info.missing?.length?`<small>${t('partial')} · ${s(info.missing.join(' · '))}</small>`:'')
  }
  async function navigate(dest){
-  if(floating)await closeFloat();else await choiceQueue
+  if(dest!=='chat')return showPanel(dest)
   view=dest;await workspace()
  }
  async function openFound(index){
   const {type,r}=searchMap[index]
   close()
-  if(type==='go')return navigate(r.target)
-  if(type==='people'){
-   officeFrom=view==='team'?'team':'home'
-   await navigate('office')
-   if(view==='office'&&dash?.people.some(p=>p.id===r.id)){
-    focus=r.id;viewTab='mine';feed()
-    const seat=$('.hSeat[aria-pressed=true]')
-    seat?.scrollIntoView({block:'nearest',inline:'center'})
-    if(innerWidth<880)$('#hActivity')?.scrollIntoView({block:'start'})
-   }
-   return
-  }
-  if(type==='tasks')return detail(r.id)
+  if(type==='go')return showPanel(r.target)
+  if(type==='people')return showPanel('team:'+r.id)
+  if(type==='tasks')return showPanel('task:'+r.id)
   if(type==='library'||type==='lock'){
-   await navigate(type)
-   return Library.locate(r)
+   if(await navigate(type))return Library.locate(r)
+   return
   }
   if(floating)await closeFloat();else await choiceQueue
   if(type==='chats'){
@@ -642,7 +641,7 @@ window.Portal=(()=>{
    case 'close':return close()
    case 'refresh':return refresh()
    case 'return':return navigate(officeFrom)
-   case 'office':officeFrom=view==='team'?'team':'home';return navigate('office')
+   case 'office':return navigate('office')
    case 'usage':return breakdown()
    case 'breakdown':return breakdown(false)
    case 'group':group=v;modal.querySelector('.hDialogBody').innerHTML=bills(expanded.rows,expanded);return
@@ -661,14 +660,8 @@ window.Portal=(()=>{
     close();await navigate('library')
     if(view==='library')await Library.fromMember(v)
     return
-   case 'briefing':
-    close();await navigate('library')
-    if(view==='library')await Library.output('briefing')
-    return
-   case 'readEdition':
-    close();await navigate('library')
-    if(view==='library')await Library.locate({uri:v,role:'owner',kind:'report'})
-    return
+   case 'briefing':close();return showPanel('report')
+   case 'readEdition':close();return showPanel('report:'+v)
    case 'tasks':filter=v;taskDay=b.dataset.day||'';owner='';return listTasks(true)
    case 'tasks-back':return listTasks()
    case 'task-back':{
@@ -764,5 +757,21 @@ window.Portal=(()=>{
   motion=matchMedia('(prefers-reduced-motion: reduce)').matches
   await refresh()
  }
- return {detail,activity,teamLog,dashboard,office,searchButton,officeBtn,profileBtn,limit,members,mount,refresh,leave}
+ function enteringOffice(source){
+  officeFrom=source==='team'?'team':'home'
+ }
+ function member(id){
+  if(!dash?.people.some(p=>p.id===id))return null
+  focus=id;viewTab='mine';feed()
+  const seat=$('.hSeat[aria-pressed=true]')
+  if(seat?.dataset.value!==id)return null
+  seat.scrollIntoView({block:'nearest',inline:'center'})
+  return innerWidth<880?$('#hActivity'):seat
+ }
+ async function tasks(){
+  filter=taskDay=owner=''
+  await listTasks(true)
+  return $('#hList')
+ }
+ return {enteringOffice,tasks,member,detail,activity,teamLog,dashboard,office,searchButton,officeBtn,profileBtn,limit,members,mount,refresh,leave}
 })()

@@ -132,6 +132,10 @@ def workbench_key():
     import hmac
     return hmac.digest(read("internal.json").encode(),b"cogniva-workbench","sha256").hex()
 
+def status_key(profile_key):
+    import hmac
+    return hmac.digest(profile_key.encode(),b"cogniva-read-status","sha256").hex()
+
 def chat_routes(cfg):
     # Stable aliases distinguish equal model names with different credentials.
     import hashlib

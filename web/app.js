@@ -125,7 +125,7 @@ async function api(name,payload){
  }
  if(res.ok&&['state','session','activity','idle'].includes(name))scheduleExpiry(data)
  if(!res.ok){
-  throw Error(data.error||msg('ui.action_failed_try_again'))
+  throw Object.assign(Error(data.error||msg('ui.action_failed_try_again')),{code:data.code})
  }
  return data
 }
@@ -141,7 +141,10 @@ function page(html,title){
  window.Planner?.leave()
  closeDial()
  generation++;document.title=title+' · 知衍 Cogniva'
+ if(floating&&!active())resetChat()
+ const bubble=floating&&active()&&state.step==='home'&&$('#float .bubble')
  root.innerHTML=html
+ if(bubble&&!$('.chatShell')&&($('#desk')||$('.setup')))carryBubble(bubble)
  window.scrollTo(0,0)
 }
 const morningSky=`<div class="atmosphere" aria-hidden="true">
@@ -169,10 +172,16 @@ const lakeLight=`<svg class="reflection" aria-hidden="true" xmlns="http://www.w3
  </g>
  <g fill="url(#sparkle)"><circle class="spark" cx="632" cy="1098" r="34"/><circle class="spark s2" cx="556" cy="1154" r="19"/><circle class="spark s3" cx="319" cy="1228" r="13"/></g>
 </svg>`
+function setupSteps(step){
+ const short=step>=3&&!cfg().active
+ const labels=['assistant','profile','model','channels','members','check']
+ return '<div class="steps">'+labels.map((key,i)=>short&&[1,3].includes(i)?'':
+  `<span class="${i<step?'active':''}">${msg('ui.'+key)}</span>`).join('')+'</div>'
+}
 function frame(content,title,step,scenic=true){
  page(`<div id="start" class="${scenic?'scenic':''}">${scenic?morningSky:''}<div class="wrap"><div class="art">${brand}${scenic?lakeLight:''}</div>
  <div class="flow ${step?'':'login'}">${step?`<div class="row subtle">${msg('ui.setup')}${logout}</div>`:''}
- ${step?'':languagePicker(true)}<div class="main">${step?`<div class="steps">${[msg('ui.assistant'),msg('ui.profile'),msg('ui.model'),msg('ui.aux_short'),msg('ui.channels'),msg('ui.members'),msg('ui.check')].map((name,i)=>`<span class="${i<(step>=4?step+1:step)?'active':''}">${name}</span>`).join('')}</div>`:''}
+ ${step?'':languagePicker(true)}<div class="main">${step?setupSteps(step):''}
  <h1>${title}</h1>${content}<p id="error" role="alert" hidden></p></div>
  <small>知衍 Cogniva</small></div></div></div>`,title)
 }
@@ -243,58 +252,166 @@ function domainFields(){
  return `<label for="domain">${msg('ui.site_domain')}</label>
  <input id="domain" name="domain" autocomplete="off" autocapitalize="none" inputmode="url" maxlength="253" placeholder="cogniva.example.org" value="${esc(s.domain)}">
  <small class="siteHint">${ipSite(s)?msg('ui.site_hint',{address:esc(s.address)}):msg('ui.site_existing',{address:esc(s.domain||s.address)})}</small>
+ <div id="certOptions" ${s.domain?'':'hidden'}>
+ <label for="certMode">${msg('ui.cert_mode')}</label>
+ <select id="certMode">${s.domain?`<option value="keep">${msg('ui.cert_keep')}</option>`:''}
+ <option value="auto">${msg('ui.cert_auto')}</option><option value="import">${msg('ui.cert_import')}</option></select>
+ <div id="certImport" hidden><label for="certFiles">${msg('ui.cert_files')}</label>
+ <input id="certFiles" type="file" multiple>
+ <small class="siteHint">${msg('ui.cert_hint')}</small><div id="certList"></div>
+ <div id="certLocked" hidden><label for="certPassword">${msg('ui.cert_password')}</label>
+ <input id="certPassword" type="password" autocomplete="new-password"></div></div></div>
  <div role="status" id="siteStatus" hidden></div>`
 }
 function siteButton(){
- if($('#siteAction'))$('#siteAction').textContent=msg($('#domain').value.trim()?'ui.apply_and_open':'ui.use_ip')
+ const field=$('#domain')
+ if(!field||!$('#certMode'))return
+ const name=field.value.trim().toLowerCase(),mode=$('#certMode')
+ $('#certOptions').hidden=!name
+ const keep=mode.querySelector('[value=keep]')
+ if(keep){
+  const wasDisabled=keep.disabled
+  keep.disabled=name!==state.site.domain
+  if(wasDisabled&&!keep.disabled)mode.value='keep'
+  if(keep.disabled&&mode.value==='keep')mode.value='auto'
+ }
+ $('#certImport').hidden=mode.value!=='import'
+ if($('#siteAction'))$('#siteAction').textContent=msg(name?'ui.cert_continue':'ui.use_ip')
 }
+function renderCertFiles(form){
+ const list=$('#certList')
+ list.replaceChildren()
+ for(const file of form.certFilesSelected||[]){
+  const button=document.createElement('button')
+  button.type='button';button.className='link';button.textContent=msg('ui.cert_remove',{file:form.certFilesSelected.indexOf(file)+1})
+  const label=document.createElement('span');label.textContent=file.name
+  button.onclick=()=>{form.certFilesSelected=form.certFilesSelected.filter(f=>f!==file);renderCertFiles(form)}
+  list.append(label,button,document.createElement('br'))
+ }
+}
+root.addEventListener('input',e=>{if(e.target.id==='domain')siteButton()})
+root.addEventListener('change',e=>{
+ const el=e.target
+ if(el.id==='certMode')siteButton()
+ if(el.id==='certFiles'){
+  const form=el.form
+  form.certFilesSelected=[...(form.certFilesSelected||[]),...el.files]
+  el.value=''
+  renderCertFiles(form)
+ }
+ if(el.id==='certFormat'){
+  $('#certLinks').replaceChildren()
+  $('#exportLocked').hidden=!['pfx','p12'].includes(el.value)
+  $('#privateHint').hidden=['crt','cer'].includes(el.value)
+ }
+})
 function siteSetup(){
  frame(`<form id="siteSetup">${zonePicker()}${domainFields()}
  <div class="row actions"><button type="button" class="exitInitial" data-act="out">${msg('ui.sign_out')}</button>
  <button class="primary" type="submit"><span id="siteAction"></span> ${icon('arrow',16)}</button></div></form>`,msg('ui.site_setup'))
- $('#domain').oninput=siteButton;siteButton()
+ siteButton()
  clock()
+}
+function certPanel(){
+ const {domain,certificate}=state.site
+ if(!domain)return ''
+ const date=certificate&&new Date(certificate.expires*1000).toLocaleString(locale,{timeZone:state.zone||local,timeZoneName:'short'})
+ return `<p class="siteHint">${esc(domain)} · ${certificate?msg(certificate.manual?'ui.cert_manual':'ui.cert_managed',{date:esc(date)}):msg('api.cert_unavailable')}</p>
+ <details class="change"><summary>${msg('ui.cert_export')}</summary>
+ <form id="certExport"><label for="certFormat">${msg('ui.cert_format')}</label>
+ <select id="certFormat"><option value="pem">${msg('ui.cert_reinstall')}</option>
+ <option value="pair">${msg('ui.cert_pair')}</option><option value="crt">${msg('ui.cert_public')} (.crt)</option>
+ <option value="cer">${msg('ui.cert_public')} (.cer)</option><optgroup label="${msg('ui.cert_other')}"><option value="pfx">PFX</option><option value="p12">P12</option></optgroup></select>
+ <div id="exportLocked" hidden><label for="exportPassword">${msg('ui.cert_optional')}</label><input id="exportPassword" type="password" autocomplete="new-password"></div>
+ <div id="privateHint"><small class="siteHint">${msg('ui.cert_private')}</small></div>
+ <button type="submit" class="primary">${msg('ui.cert_export')}</button><div id="certLinks"></div></form></details>`
+}
+async function exportCert(form){
+ const picker=$('#certFormat'),key=$('#exportPassword'),links=$('#certLinks')
+ const format=picker.value,domain=state.site.domain
+ const password=$('#exportLocked').hidden?'':key.value
+ links.replaceChildren()
+ picker.disabled=key.disabled=true
+ let files
+ try{
+  const result=await api('site/export',{domain,format,password})
+  if(!form.isConnected||picker.value!==format||state.site.domain!==domain)return
+  files=result.files
+  key.value=''
+ }finally{picker.disabled=key.disabled=false}
+ for(const [ext,content] of Object.entries(files)){
+  const link=document.createElement('a')
+  link.download=domain+'.'+ext;link.textContent=link.download
+  link.href='data:application/octet-stream;base64,'+content
+  if(format==='pair')links.append(link,document.createElement('br'))
+  else link.click()
+ }
 }
 function sitePanel(){
  if(!state.site)return ''
  return `<section class="panel"><h2>${msg('ui.site_address')}</h2><p class="muted">${esc(location.origin)}</p>
  <form id="siteSettings">${domainFields()}
  <small class="siteHint">${msg('ui.site_reconnect')}</small>
- <button type="submit" class="primary">${msg('ui.site_apply')}</button></form></section>`
+ <button type="submit" class="primary">${msg('ui.site_apply')}</button></form>${certPanel()}</section>`
+}
+async function certPayload(form,domain){
+ const mode=$('#certMode').value
+ if(mode!=='import')return {domain,mode}
+ const selected=form.certFilesSelected||[]
+ if(!selected.length||selected.length>12||selected.some(f=>f.size>262144)||selected.reduce((n,f)=>n+f.size,0)>1048576)throw Error(msg('api.cert_format'))
+ const files=await Promise.all(selected.map(async file=>{
+  const bytes=new Uint8Array(await file.arrayBuffer())
+  let raw=''
+  for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
+  return btoa(raw)
+ }))
+ return {domain,mode,files:JSON.stringify(files),password:form.querySelector('#certPassword').value}
 }
 async function bindSite(form){
  const setup=form.id==='siteSetup',input=$('#domain'),name=input.value.trim().toLowerCase()
- const zone=$('#zone')?.value
- const status=$('#siteStatus')
- const picker=$('#language');if(picker)picker.disabled=true
- input.disabled=true
- if(setup)$('#zone').disabled=true
+ const zone=$('#zone')?.value,status=$('#siteStatus')
+ const fields=[...form.querySelectorAll('input,select,button:not([type=submit])'),$('#language')].filter(Boolean)
+ fields.forEach(el=>el.disabled=true)
  try{
   if(!name&&!setup)throw Error(msg('api.domain_invalid'))
   if(name){
    status.hidden=false;status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
-   const site=await api('site',{domain:name})
+   const payload=await certPayload(form,name)
+   if(!form.isConnected)return
+   const site=await api('site',payload)
    if(!form.isConnected)return
    state.site=site
   }
-  if(setup){await api('zone',{zone});state.zone=zone}
-  if(name&&name!==location.hostname){
+  if(setup){
+   await api('zone',{zone})
+   if(!form.isConnected)return
+   state.zone=zone
+   return choose()
+  }
+  if(name!==location.hostname){
    status.hidden=false;status.textContent=msg('ui.site_open')
    location.replace('https://'+state.site.domain+'/')
-  }else if(setup){choose()}
-  else status.textContent=msg('ui.site_ready')
- }catch(e){status.hidden=true;throw e}
- finally{if(picker)picker.disabled=false;input.disabled=false;if(setup&&$('#zone'))$('#zone').disabled=false}
+  }else{
+   form.closest('section').outerHTML=sitePanel()
+   $('#siteStatus').hidden=false;$('#siteStatus').textContent=msg('ui.site_ready')
+  }
+ }catch(e){
+  if(!form.isConnected)return
+  status.hidden=false;status.textContent=e.message
+  if(e.code==='api.cert_password')$('#certLocked').hidden=false
+ }finally{
+  fields.forEach(el=>el.disabled=false)
+  if(form.isConnected&&!$('#certLocked').hidden)$('#certPassword').focus()
+ }
 }
 function choose(){
  const site=state.site
- if(site&&!state.zone&&!site.domain&&ipSite(site))return siteSetup()
+ if(site&&!state.zone)return siteSetup()
  const pickZone=!site||!state.zone
- frame(`${site?.domain?'<p class="muted">'+esc(location.origin)+'</p>':''}
+ frame(`${site?.domain?'<p class="muted">'+esc('https://'+site.domain)+'</p>':''}
  <p class="lead">${msg(pickZone?'ui.choose_your_time_zone_and_whether_to':'ui.site_choose_assistant')}</p>${pickZone?zonePicker():''}
- <h3>${msg('ui.server_assistant')}</h3>${assistantCard()}
- ${vectorRow()}
- <div class="row actions"><button class="link" data-x="skip">${msg('ui.skip_for_now')}</button><button data-x="install" class="primary">${msg('ui.enable_hermes')} ${icon('arrow',16)}</button></div>`,msg('ui.set_up_your_workspace'),1)
+ ${assistantCard()}
+ <div class="row actions">${act('skip',msg('ui.skip_for_now'))}${act('install',msg('ui.next')+icon('arrow',16),'primary')}</div>`,msg('ui.choose_assistant'),1)
  clock()
 }
 const channelFailed=mode=>['failed','disconnected','error','stopped'].includes(mode)
@@ -311,6 +428,14 @@ function serviceRows(data={}){
 }
 async function check(refreshing=false){
  const seq=++generation
+ try{await checkServices(seq,refreshing)}
+ catch(e){
+  if(seq!==generation||!$('#checkText'))return
+  $('#checkText').textContent=e.message
+ }
+}
+async function checkServices(seq,refreshing){
+ if($('#returnChannel'))$('#returnChannel').hidden=true
  if($('#finish'))$('#finish').disabled=true
  if(!refreshing){$('#services').innerHTML=serviceRows();$('#checkText').textContent=msg('ui.checking_services')}
  const result=await api('checks')
@@ -318,12 +443,12 @@ async function check(refreshing=false){
  const pending=result.assistant===false
  const s=pending?await studio('status'):null
  if(seq!==generation||!$('#services'))return
- const channels=Object.keys(cfg().channels||{})
+ const channels=cfg().active?Object.keys(cfg().channels||{}):[]
  const display={...result}
  if(pending)display.assistant=s.online?true:s.failed?false:null
  for(const k of channels)display['channel.'+k]=!pending||s.live?.[k]==='connected'?true:channelFailed(s.live?.[k])?false:null
  $('#services').innerHTML=serviceRows(display)
- let device,request,cloudReady=false
+ let device,request
  if($('#finish')){
   const validZone=state.zones.includes(state.zone)
   result.timezone=validZone
@@ -345,11 +470,10 @@ async function check(refreshing=false){
   }
   const clouds=await Promise.all(Object.keys(providers).map(detect))
   if(seq!==generation||!$('#finish'))return
-  cloudReady=clouds.some(item=>item.phase==='ready')
   clouds.forEach((item,i)=>{
    if(['local','new','disabled'].includes(item.phase))return
    const k=Object.keys(providers)[i]
-   const note=item.phase!=='ready'?msg('join.pending'):k==='dot'?msg(item.offerDotTools?'join.offered':'join.dotReady'):msg('join.botReady')
+   const note=item.phase!=='ready'?esc(item.reason||msg('join.pending'))+deskButton('members',msg('join.resume'),'link',k):k==='dot'?msg(item.offerDotTools?'join.offered':'join.dotReady'):msg('join.botReady')
    member(esc(item.name||providers[k].name),cloudPill(item.phase),note,item.agent)
   })
   if(rows.querySelector('[data-receipt]')){
@@ -363,9 +487,7 @@ async function check(refreshing=false){
  $('#checkText').textContent=passed?'':msg('ui.some_services_are_not_ready_retry_later')
  if($('#finish')){
   $('#finish').disabled=!passed
-  const choice=$('#reportSetup')
-  choice.hidden=!(passed&&active()&&(device?.online&&device.allProjects&&device.team||cloudReady))
-  if(choice.hidden)choice.querySelector('input').checked=false
+  $('#returnChannel').hidden=!pending||!channels.length
  }
  if(pending){
   const waiting=channels.filter(k=>s.live?.[k]!=='connected').map(k=>platforms[k]||k)
@@ -397,28 +519,63 @@ async function checkReceipts(button){
  }catch(e){if(button.isConnected){button.disabled=false;error(e)}}
 }
 function verify(){
- frame(`<p class="lead" id="checkText">${msg('ui.checking_your_workspace_and_services')}</p>
+ frame(`<p class="lead" id="checkText" role="status">${msg('ui.checking_your_workspace_and_services')}</p>
  <div id="services">${serviceRows()}</div>
  <small class="joinNote">${msg('join.noSend')}</small>
- <label id="reportSetup" hidden><input type="checkbox">${msg('cal.setupEdition')}</label>
- <div class="row retry"><button data-act="retry" class="link">${msg('ui.check_again')}</button></div>
+ <div class="row retry"><button id="returnChannel" class="link" data-desk="channels" hidden>${msg('ui.manage_channels')}</button><button data-act="retry" class="link">${msg('ui.check_again')}</button></div>
  <div class="row actions"><button class="link" data-desk="members">${msg('ui.back')}</button><button id="finish" class="primary" data-act="finish" disabled>${msg('ui.enter_workspace')} ${icon('arrow',16)}</button></div>`,msg('ui.check_settings'),6)
  return check()
 }
 function overview(){return Portal.dashboard()}
 function settings(){
- return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs"><button data-act="settings" aria-pressed="${view==='settings'}">${msg('ui.profile_assistant')}</button><button data-act="server" aria-pressed="${view==='server'}">${msg('ui.server')}</button><button data-act="backups" aria-pressed="${view==='backups'}">${msg('cal.backups')}</button></div>`+
+ return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs">${Object.entries(workFeatures()).filter(([,f])=>f.tab).map(([k,f])=>`<button data-act="${k}" aria-pressed="${view===k}">${esc(f.tab)}</button>`).join('')}</div>`+
  (view==='backups'?Planner.page():view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
- `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}${vectorRow()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
+ `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
  ${studioSettings()}`)
 }
+// Render, mount and expose each destination from the same definition.
+// Child actions use the parent page's ordinary read and selection paths.
+function workFeatures(){
+ const hub=()=>{memberPage=0;connectionState=null;return Portal.mount()}
+ const service=()=>$('.dashboard .health')
+ const memberPlatform=id=>id==='hermes'||id==='codex'||Object.hasOwn(providers,id)
+ const memberTarget=id=>memberPlatform(id)?
+  (id==='hermes'?$('#hrHealth'):id==='codex'?$('#cxBinding'):$('[data-platform="'+id+'"]'))?.closest('.memberBox'):Portal.member(id)
+ const features={
+  home:{name:msg('ui.home'),nav:true,render:overview,mount:hub},
+  chat:{name:msg('ui.chats'),nav:true,render:chatPage,mount:mountChat},
+  team:{name:'Agent',nav:true,render:teamPage,mount:syncDesk,objectPage:id=>memberPlatform(id)?'team':'office',locate:memberTarget},
+  schedule:{name:msg('ui.schedules'),nav:true,render:Planner.page,mount:Planner.mount,locate:Planner.locate},
+  library:{name:msg('ui.knowledge'),nav:true,render:Library.page,mount:Library.mount,locate:Library.documentAt},
+  lock:{name:msg('ui.credentials'),nav:true,render:Library.page,mount:Library.mount},
+  office:{name:msg('hub.office'),parent:'home',render:Portal.office,mount:hub},
+  settings:{name:msg('ui.settings'),tab:msg('ui.profile_assistant'),render:settings,mount:mountSettings},
+  server:{name:msg('ui.settings_server'),tab:msg('ui.server'),render:settings,mount:check},
+  backups:{name:msg('cal.backups'),tab:msg('cal.backups'),render:settings,mount:Planner.mount},
+  services:{name:msg('ui.show_services'),parent:'home',select:service},
+  check:{name:msg('ui.recheck_services'),parent:'home',select:service},
+  task:{name:msg('hub.tasks'),parent:'home',select:()=>Portal.tasks(),locate:id=>Portal.detail(id)},
+  report:{name:msg('lib.briefing'),parent:'library',select:Library.reports,locate:Library.reportAt},
+  model:{name:msg('ui.model_settings'),open:openModelSettings,targets:modelTargets()},
+  learning:{name:msg('lib.learning'),parent:'library',select:Library.jobs,inPlace:true},
+  channels:{name:msg('ui.channels_2'),enabled:!!active(),open:channelDestination}
+ }
+ return Object.fromEntries(Object.entries(features).filter(([,item])=>item.enabled!==false))
+}
+function workEntries(){
+ return Object.entries(workFeatures()).flatMap(([target,{name,targets}])=>[
+  {target,name},...Object.entries(targets||{}).map(([id,name])=>({target:target+':'+id,name}))
+ ])
+}
 function workspace(){
- const choices={home:msg('ui.home'),chat:msg('ui.chats'),team:'Agent',schedule:msg('ui.schedules'),library:msg('ui.knowledge'),lock:msg('ui.credentials')}
- const nav=Object.entries(choices).map(([k,v])=>`<button title="${v}" ${k==='team'?'data-act="team"':k==='home'?'data-act="home"':k==='chat'?'data-x="conversation"':'data-act="'+k+'"'} class="nav ${k===view||k==='home'&&view==='office'?'selected':''}">${icon(k)}<span>${v}</span></button>`).join('')
+ const features=workFeatures()
+ if(!features[view]?.render)view='home'
+ const item=features[view]
+ const nav=Object.entries(features).filter(([,f])=>f.nav).map(([k,f])=>`<button title="${esc(f.name)}" data-act="${k}" class="nav ${k===view||k===item.parent?'selected':''}">${icon(f.icon||k)}<span>${esc(f.name)}</span></button>`).join('')
  page(`<div id="desk" class="${state.collapsed?'compact':''}"><button class="veil" data-act="menu" aria-label="${msg('ui.close_menu')}"></button><aside><div class="row">${brand}<button class="toggle" data-act="collapse" aria-label="${msg('ui.toggle_navigation')}">${icon('collapse')}</button></div>
- <nav>${Portal.searchButton()}${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${msg('ui.settings')}</button>${logout}</div>
+ <nav>${Portal.searchButton()}${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${esc(features.settings.name)}</button>${logout}</div>
  <button aria-expanded="false" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
- <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${view==='home'?overview():view==='office'?Portal.office():view==='schedule'?Planner.page():view==='chat'?chatPage():view==='team'?teamPage():['library','lock'].includes(view)?Library.page():settings()}</main></div>`,view==='home'?msg('ui.overview'):view==='office'?msg('hub.office'):view==='chat'?msg('ui.chats'):view==='team'?'Agent':choices[view]||msg('ui.settings'))
+ <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}</main></div>`,item.name)
  clock()
  return mounted()
 }
@@ -432,6 +589,7 @@ async function load(){
  if(['install','profile','model','roles','channels'].includes(state.step))return setupView(state.step)
  if(state.step==='choose')return choose()
  if(state.step==='check')return enrollment()
+ if(state.step==='verify')return verify()
  return workspace()
 }
 async function perform(button,fn){
@@ -450,6 +608,7 @@ root.onsubmit=e=>{
  if(e.target.dataset.form)return
  const data=Object.fromEntries(new FormData(e.target))
  perform(e.target.querySelector('[type=submit]'),async()=>{
+  if(e.target.id==='certExport')return exportCert(e.target)
   if(['siteSetup','siteSettings'].includes(e.target.id))return bindSite(e.target)
   if(e.target.id==='auth'){await api('login',data);await load()}
   else{
@@ -493,7 +652,7 @@ root.onclick=e=>{
  perform(b,async()=>{
   await zoneQueue
   if(act==='out'){await choiceQueue;await api('logout',{});login();return}
-  if(['home','team','settings','server','schedule','backups','library','lock'].includes(act)){if(floating)await closeFloat();else await choiceQueue;view=act;await workspace();return}
+  if(Object.hasOwn(workFeatures(),act))return showPanel(act)
   if(act==='collapse'){
    if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return
@@ -501,11 +660,9 @@ root.onclick=e=>{
   if(act==='back'&&cfg().active)return go('channels')
   if(act==='retry'){await check();return}
   if(act==='defer')await api('zone',{zone:$('#zone').value})
-  const report=act==='finish'&&$('#reportSetup:not([hidden]) input:checked')
   await api(act,{})
-  if(report)view='schedule'
+  if(act==='finish')view='home'
   await load()
-  if(report&&view==='schedule'&&$('#planner'))Planner.openReport()
  })
 }
 function closeMenu(){if($('#popup')){$('#popup').hidden=true;$('[data-act=account]').setAttribute('aria-expanded','false')}}
@@ -525,12 +682,22 @@ function askConfirm(title,detail='',label=msg('ui.confirm')){
 }
 const secretAttrs=`type="${CSS.supports('-webkit-text-security','disc')?'text':'password'}" class="secretField" autocomplete="new-password" spellcheck="false" autocapitalize="off" data-1p-ignore data-lpignore="true" data-bwignore`
 
-// The same control is available before assistant setup and in Settings.
+// Embedding changes stay separate from extraction and chat credentials.
 const vText=(key,args)=>msg('vector.'+key,args)
 const vectorPending=s=>['queued','prepare','index','verify','starting'].includes(s.stage)
 const vectorApi=(action,args={})=>api('knowledge/vector',{action,...args})
 function vectorRow(){
- return `<div class="vectorRow"><span><b>${vText('title')}</b><small>${vText('hint')}</small></span><button type="button" class="aBtn" data-vector-open>${icon('sliders',16)} ${vText('setup')}</button></div>`
+ return `<div class="roleItem" data-model-role="search"><div><b>${vText('title')}</b><small id="vectorStatus" role="status">${msg('ui.checking_2')}</small></div><button type="button" class="softBtn" data-vector-open>${vText('setup')}</button></div>`
+}
+async function refreshVector(){
+ const status=$('#vectorStatus')
+ if(!status)return
+ try{
+  const s=await vectorApi('status')
+  if(!status.isConnected)return
+  status.textContent=[s.local?vText('local'):s.model,s.stage==='ready'?'':vText(s.stage)].filter(Boolean).join(' · ')
+  if(vectorPending(s))setTimeout(()=>{if(status.isConnected)refreshVector()},2400)
+ }catch(e){status.textContent=e.message}
 }
 document.addEventListener('click',e=>{
  if(!e.target.closest('[data-vector-open]'))return
@@ -541,7 +708,7 @@ document.addEventListener('click',e=>{
  const body=box.querySelector('.aModalBody'),alert=box.querySelector('.aError')
  let timer
  box.querySelector('header button').onclick=()=>box.close()
- box.onclose=()=>{clearTimeout(timer);box.remove()}
+ box.onclose=()=>{clearTimeout(timer);box.remove();refreshVector()}
  document.body.append(box)
  box.showModal()
  function fail(e){

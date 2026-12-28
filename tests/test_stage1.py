@@ -143,9 +143,12 @@ class AccountTests(unittest.TestCase):
         app.initialize(secrets.token_urlsafe(20))
         self.call("logout",{})
         self.login()
-        self.assertEqual(self.call("state")["step"],"check")
+        self.assertEqual(self.call("state")["step"],"model")
         self.assertEqual(self.call("state")["zone"],"Asia/Seoul")
+        self.call("studio/go",{"step":"check"})
         self.call("back",{})
+        self.assertEqual(self.call("state")["step"],"model")
+        self.call("studio/go",{"step":"choose"})
         self.assertEqual(self.call("state")["step"],"choose")
 
     def test_expiry_and_logout(self):
@@ -159,6 +162,30 @@ class AccountTests(unittest.TestCase):
             db.execute("UPDATE sessions SET expires=0")
         self.call("zone",{"zone":"UTC"},401)
 
+    def test_review_survives_login_and_returns_to_enrollment(self):
+        self.login()
+        with app.connect() as db:
+            db.execute("UPDATE owner SET zone='UTC',step='model'")
+        self.call("studio/go",{"step":"verify"},400)
+        self.call("studio/go",{"step":"check"})
+        self.call("studio/go",{"step":"verify"})
+        self.call("logout",{})
+        self.login()
+        self.assertEqual(self.call("state")["step"],"verify")
+        with patch.object(app,"probe",return_value=False):
+            self.call("finish",{},409)
+        self.assertEqual(self.call("state")["step"],"verify")
+        self.call("studio/go",{"step":"check"})
+        self.assertEqual(self.call("state")["step"],"check")
+        self.call("back",{})
+        self.assertEqual(self.call("state")["step"],"model")
+        self.call("studio/go",{"step":"check"})
+        self.call("studio/go",{"step":"verify"})
+        with patch.object(app,"probe",return_value=True):
+            self.assertEqual(self.call("finish",{})["step"],"home")
+        self.call("studio/go",{"step":"verify"},400)
+        self.assertEqual(self.call("state")["step"],"home")
+
     def test_checks_and_order(self):
         self.login()
         self.call("defer",{},409)
@@ -166,6 +193,10 @@ class AccountTests(unittest.TestCase):
         self.call("zone",{"zone":"UTC"})
         self.call("finish",{},409)
         self.call("defer",{})
+        self.assertEqual(self.call("state")["step"],"model")
+        self.call("finish",{},409)
+        self.call("studio/go",{"step":"channels"},400)
+        self.call("studio/go",{"step":"check"})
         with patch.object(app,"probe",return_value=False):
             self.call("finish",{},409)
         self.assertEqual(self.call("state")["step"],"check")

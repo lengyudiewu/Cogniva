@@ -1,6 +1,6 @@
 services:
   ingress:
-    labels: {"io.cogniva.release": "preview.10-r2"}
+    labels: {"io.cogniva.release": "preview.11"}
     image: caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
     networks: [edge]
     restart: unless-stopped
@@ -14,6 +14,24 @@ services:
     ports:
       - "80:80"
       - "443:443"
+  certificates:
+    image: python:3.13-slim-bookworm@sha256:e7eb637a371cde6969075753238611dfda78dc9eeea4b5790708ebf4f1addee7
+    network_mode: none
+    restart: unless-stopped
+    read_only: true
+    security_opt: ["no-new-privileges:true"]
+    cap_drop: [ALL]
+    cap_add: [CHOWN, DAC_OVERRIDE]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m,mode=1777"]
+    environment:
+      SITE_DOMAIN: ${SITE_DOMAIN:?missing domain}
+    volumes:
+      - ./ops:/app/ops:ro
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - tls:/data
+      - certificate-api:/certificate-api
+      - site:/site:ro
+    command: ["python", "-B", "/app/ops/https_setup.py"]
 volumes:
   tls: {}
   caddy_config: {}

@@ -14,7 +14,10 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .pwd{position:relative}.pwd input{padding-right:48px}.pwd button{position:absolute;right:5px;top:5px;width:36px;color:var(--secondary)}
 .siteHint{margin:9px 0 18px;line-height:1.6;overflow-wrap:anywhere}
 #siteStatus{font-size:14px;margin:16px 0;color:var(--blue)}
-#siteSettings{max-width:560px}
+#siteSettings,#certExport{max-width:560px}
+#certList button,#certLinks{overflow-wrap:anywhere;max-width:100%}
+#certOptions{margin-bottom:18px}
+#certExport button,#certLinks{margin-top:12px}
 #siteSettings button{margin-top:6px}
 #siteSetup .row{flex-wrap:wrap}
 .exitInitial{border:1px solid var(--line);padding:0 18px;min-height:44px;color:var(--secondary)}
@@ -44,8 +47,6 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .option{border:1px solid var(--line);display:flex;align-items:center;gap:13px;border-radius:12px;padding:16px;margin:11px 0}
 .tile,.tag{background:#edf3ff;color:#365ed6;border-radius:10px;display:grid;place-items:center;flex:none}
 .tile{width:43px;height:43px}.tag{margin-left:auto;font-size:12px;padding:3px 8px;color:var(--secondary);background:#f1f4fa}
-#reportSetup:not([hidden]){display:flex;align-items:center;gap:10px;font-weight:500;cursor:pointer}
-#reportSetup input{width:17px;height:17px;min-height:0;margin:0;accent-color:var(--blue);flex-shrink:0}
 .actions{margin-top:28px}.actions .link{color:var(--secondary)}.retry{margin-top:12px;flex-wrap:wrap}
 #services{border:1px solid var(--line);border-radius:12px;padding:0 18px}
 .service{display:flex;align-items:center;justify-content:space-between;gap:10px;min-height:53px;font-size:14px}

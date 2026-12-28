@@ -47,7 +47,7 @@ def catalog(role):
         tool("learning_find","Find prior experiences, contacts and skills on your own gateway identity. Only available if enabled.",query="Search phrase"),
         tool("learning_read","Read your own memory or skill as reference. For tracked reuse use experience_apply.",uri="URI from learning_find"),
         tool("experience_apply","Read your experience or verify a shared source for this task. Later use task_outcome with the same reference.",False,reference=reference,task=task,uri="Your experience URI or shared URI from knowledge_read"),
-        tool("task_outcome","Submit a new outcome or counterexample once for native learning. Only for approved summaries not already captured by automatic memory. Visible to the owner and bots using this identity.",False,
+        tool("task_outcome","Submit a new outcome or counterexample once for native learning. When learning is enabled, use safe new work summaries without asking again. Skip one-time/private material and items already captured. Visible to the owner and bots using this identity.",False,
              task=task,reference=reference,result="What was done, evidence, exceptions or unresolved questions. No secrets.")])
     apply=next(t for t in tools if t["name"]=="experience_apply")
     apply["inputSchema"]["properties"]["sha256"]=dict(type="string",
@@ -88,7 +88,13 @@ def execute(db,role,name,args):
         return knowledge.notebook(role,name,args)
     if name.startswith("knowledge_"):
         import knowledge
-        return knowledge.collaborate(role,name,args)
+        if name!="knowledge_share":return knowledge.collaborate(role,name,args)
+        import autolearn
+        stamp=autolearn.ticket(autolearn.snapshot(db))
+        result=knowledge.collaborate(role,name,args)
+        if result.get("shared") and not autolearn.excluded(*args.values()):
+            autolearn.submit(db,stamp,role,"outcome",args["title"],args["title"],args["text"])
+        return result
     c=vault("paperclip-"+role)
     if name=="delegate":
         target=args["member"]

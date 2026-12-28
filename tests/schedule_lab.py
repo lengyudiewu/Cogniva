@@ -164,6 +164,13 @@ def run():
     expected=hashlib.sha256("青岚 · 原文 73".encode()).hexdigest()
     until(lambda:fake("wx-history")["sent"].count(expected)==1,65)
     print("PASS owner schedule to Paperclip, original brief to test inbox and full article to OpenViking")
+    until(lambda:wait_for(job=uid).get("delivery")=="sent")
+    chat=send("studio/chat-new",persona="workbench")
+    result=send("studio/chat-say",id=chat["id"],persona="workbench",value="WORKSPACE-REPORT-73",
+                page=json.dumps(dict(view="home",actions=dict(report="Reports"))))
+    assert "[[cogniva:report:"+record["document"]+"]]" in result["answer"]
+    assert send("plans/receipts",kind="agent")["total"]==1 and fake("wx-history")["sent"].count(expected)==1
+    print("PASS workbench chat -> Hermes MCP -> matching report link, no duplicate issue or push")
     fake("wx-expire")
     with app.connect() as db:
         sample=["青岚第一份"]

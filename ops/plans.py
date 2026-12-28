@@ -31,6 +31,10 @@ def schema(db):
         name TEXT NOT NULL, state TEXT NOT NULL, kind TEXT NOT NULL, route TEXT, payload TEXT,
         issue TEXT, document TEXT, notices TEXT, detail TEXT, created INTEGER NOT NULL,
         bytes INTEGER, checksum TEXT)""")
+    # A failed run loses its route. Keep the issue date even after a plan edit or removal.
+    # NULL predates this evidence, empty string denotes a non-edition.
+    if not any(r[1]=="edition_day" for r in db.execute("PRAGMA table_info(occurrences)")):
+        db.execute("ALTER TABLE occurrences ADD COLUMN edition_day TEXT")
     db.execute("CREATE INDEX IF NOT EXISTS occur_job ON occurrences(job,created DESC)")
     db.execute("CREATE INDEX IF NOT EXISTS occur_state ON occurrences(state,created)")
     db.execute("CREATE INDEX IF NOT EXISTS occur_issue ON occurrences(issue) WHERE document IS NOT NULL")
@@ -205,9 +209,13 @@ def enqueue(db,uid,name,route,job=None,execution=None,instant=None,prompt=None):
     now=int(time.time())
     if route["kind"]=="agent":
         route=dict(route,destination=delivery.address(db),zone=zone(db),author=portal.identities(db)[0].get(route["agent"],"agent"))
+        route["learningEpoch"]=studio.config(db).get("autoLearning")
+    instant=instant or portal.utc(now)
+    edition_day=(dt.datetime.fromtimestamp(portal.decode(instant),ZoneInfo(route["zone"])).date().isoformat()
+                 if route.get("edition") else "")
     inserted=db.execute("""INSERT OR IGNORE INTO occurrences
-        (id,job,execution,instant,name,state,kind,route,payload,created) VALUES(?,?,?,?,?,'queued',?,?,?,?)""",
-        (uid,job,execution,instant or portal.utc(now),name,route["kind"],json.dumps(route),prompt,now)).rowcount
+        (id,job,execution,instant,name,state,kind,route,payload,created,edition_day) VALUES(?,?,?,?,?,'queued',?,?,?,?,?)""",
+        (uid,job,execution,instant,name,route["kind"],json.dumps(route),prompt,now,edition_day)).rowcount
     db.commit()
     if inserted:WORK[route['kind']].set()
     return bool(inserted)
@@ -344,6 +352,7 @@ def collect(db,r,c=None):
     if issue["agent"]!=assignee:
         raise studio.Issue("api.plan_member")
     body=next((m["body"] for m in issue["messages"] if m["agent"]==assignee),"")
+    full_answer=body
     result=issue["status"]
     uri=None
     if result=="done":
@@ -396,6 +405,13 @@ def collect(db,r,c=None):
                   payload=CASE WHEN ? THEN payload ELSE NULL END WHERE id=?""",
                (result,uri,notice,detail,json.dumps(route) if waiting else None,waiting,r["id"]))
     db.commit()
+    if result=="done" and route.get("learningEpoch"):
+        import autolearn
+        stamp=autolearn.ticket(studio.config(db))
+        if route["learningEpoch"]==stamp[0]:
+            autolearn.submit(db,stamp,"owner","scheduledWork",r["name"]+" · "+r["issue"],
+                             r["payload"] or r["name"],full_answer)
+            db.commit()
 
 def failure(db,row,reason,ambiguous=False):
     db.rollback()
