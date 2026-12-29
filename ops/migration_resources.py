@@ -119,9 +119,7 @@ def read_manifest(bundle):
     for row in rules.values():
         field, value, target = row["field"], row["value"], row["target"]
         valid(integer(target, 0) and (target == 0 or target in groups))
-        valid(checked_name(value, 120) and (field == "name"
-              or field == "source" and value in resources.SOURCES
-              or field == "type" and value in resources.TYPES.keys() | {"other"}))
+        valid(checked_name(value, 120) and resources.valid_rule(field, value))
     digests = set()
     for row in files.values():
         valid(integer(row["size"]) and row["size"] <= resources.MAX_FILE and integer(row["created"], 0))

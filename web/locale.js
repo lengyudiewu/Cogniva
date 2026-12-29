@@ -44,7 +44,8 @@ document.addEventListener('change',async e=>{
  document.documentElement.lang=locale
  for(const refresh of translations)refresh()
  clockZone=null
- const setup=$('#siteSetup'),files=setup?.certFilesSelected,locked=$('#certLocked')?.hidden
+ const siteForm=$('#siteSetup')||$('#siteSettings'),files=siteForm?.certDocuments,locked=$('#certLocked')?.hidden
+ const certOpen=$('#certDialog')?.open,certIssue=siteForm?.certIssue
  const protocol=$('#siteHttps')?.checked
  const folded=$('#assistantOptions:not([open]) form')
  const choices=folded&&new FormData(folded)
@@ -53,6 +54,7 @@ document.addEventListener('change',async e=>{
  if($('#auth'))login()
  else if($('#initialPassword'))firstPassword()
  else if($('#siteSetup'))siteSetup()
+ else if($('#siteSettings'))workspace()
  else if($('#pwdForm'))workspace()
  for(const [id,value] of values){const f=document.getElementById(id);if(f)f.value=value}
  if(choices){
@@ -62,11 +64,17 @@ document.addEventListener('change',async e=>{
    next.onchange?.()
   }
  }
- if(setup&&$('#siteSetup')){
+ const nextSiteForm=$('#siteSetup')||$('#siteSettings')
+ if(siteForm&&nextSiteForm){
   $('#siteHttps').checked=protocol
-  $('#siteSetup').certFilesSelected=files
+  nextSiteForm.certDocuments=files
   $('#certLocked').hidden=locked
-  renderCertFiles($('#siteSetup'))
+  renderCertFiles(nextSiteForm)
+  if(certIssue){
+   nextSiteForm.certIssue=certIssue
+   certificateMessage(nextSiteForm,msg(certIssue))
+  }
+  if(certOpen&&!$('#certDialog').open)showCertDialog(nextSiteForm)
  }
  siteButton()
  if(opened)$('#pwdForm').closest('details').open=true

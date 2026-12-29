@@ -12,6 +12,19 @@
 .setup{gap:18px;padding-top:23px;padding-bottom:23px}
 .setup .lead{margin-bottom:18px}.setup .steps{margin-bottom:18px}
 .setup .actions{margin-top:19px}.setup .identity .portrait{width:56px;height:56px}
+#studioSettingsDialog{box-sizing:border-box;width:min(620px,calc(100vw - 28px));max-height:calc(100svh - 30px);padding:0;
+ border:1px solid var(--line);border-radius:18px;color:var(--ink,#132744);background:#fff;overflow:hidden}
+#studioSettingsDialog[open]{display:flex;flex-direction:column}
+#studioSettingsDialog::backdrop{background:#0d224766}
+#studioSettingsDialog>header{padding:16px 22px;border-bottom:1px solid var(--line);flex:none}
+#studioSettingsTitle{margin:0;font-size:19px}
+.studioSettingsBody{padding:18px 22px;overflow:auto;scrollbar-width:thin;scrollbar-color:#c8d4e6 transparent;min-height:0}
+.studioSettingsBody .lead{margin-bottom:16px}
+.studioSettingsBody .actions{margin-top:19px}
+.studioSettingsBody .channelActions{justify-content:flex-end}
+@media(max-width:640px){
+ #studioSettingsDialog>header,.studioSettingsBody{padding-inline:16px}
+}
 #assistantOptions small{margin-top:6px}
 #assistantOptions .row{flex-wrap:wrap}
 #assistantOptions .primary{margin-top:0}
@@ -143,6 +156,7 @@ img.customAvatar:is(.cxMark,.providerMark){border-radius:50%;object-fit:cover;ba
 @keyframes breathe{50%{opacity:.55;box-shadow:0 0 0 5px #f4b94730}}
 @media(prefers-reduced-motion:reduce){.dot.wait{animation:none}}
 .authBox,#loginStep:not(:empty){padding:12px 15px;border-radius:12px;background:#f5f8ff;font-size:14px;line-height:1.6;margin-top:12px}
+div.authBox:has(+ #loginStep a){display:none}
 div.authBox{display:flex;align-items:center;justify-content:space-between;gap:12px}
 #loginStep a{color:var(--blue)}.studioForm select{overflow:hidden;text-overflow:ellipsis}
 @media(max-width:480px){.cropper{padding:17px}.cropper .row:last-child{gap:12px}.channelList .service{gap:5px}.channelList button+button{margin-left:10px}.setup .identity{gap:9px}}
@@ -264,15 +278,23 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 #roles small,.homeTargets small{display:block;font-weight:400;font-size:13px;line-height:1.6;color:var(--secondary);margin:0 0 10px;overflow-wrap:anywhere}
 .roleItem,.homeTargets label{display:flex;align-items:center;justify-content:space-between;gap:12px;border-top:1px solid var(--line);padding:11px 0;margin:0;font-size:14px}
 .roleItem>div{min-width:0}.roleItem small{margin:2px 0 0!important}.roleItem .softBtn{flex:none}
+.roleItem .modelMainAction{background:#edf3ff;color:#254fce;border-color:#b9ccfb}
+.roleItem .modelMainAction:hover{background:#e2ecff}
 .homeTargets{padding-top:14px}.homeTargets>small{margin-top:4px}
 .homeTargets input[type=checkbox]{appearance:none;width:40px;height:23px;min-height:0;border:0;margin:0;background:#a7b5cb;border-radius:16px;cursor:pointer;padding:3px;transition:background .15s}
 .homeTargets input:before{content:'';display:block;background:white;width:17px;height:17px;border-radius:50%;transition:transform .15s}
 .homeTargets input:checked{background:var(--blue)}.homeTargets input:checked:before{transform:translateX(17px)}
 .homeTargets input:disabled{opacity:.55;cursor:wait}.resetRole{margin-top:16px}
 
-.roleModal{width:min(480px,94vw);max-height:90dvh;overflow:auto;padding:24px;border:1px solid var(--line);border-radius:19px;color:inherit;box-shadow:0 16px 70px #1223512b}
-.roleModal::backdrop{background:#162c4e4d}.roleModal h2{font-size:19px;margin:0;text-wrap:balance}
-.roleModal .row{gap:10px;flex-wrap:wrap}.roleModal>.row{flex-wrap:nowrap;align-items:flex-start}.roleModal>.row .toggle{flex:none}.pickModel>.row,.roleModal .actions{margin-top:18px}
+:is(.roleModal,.modelDialog){width:min(480px,94vw);max-height:90dvh;overflow:auto;padding:24px;border:1px solid var(--line);border-radius:19px;color:inherit;box-shadow:0 16px 70px #1223512b}
+:is(.roleModal,.modelDialog)::backdrop{background:#162c4e4d}:is(.roleModal,.modelDialog) h2{font-size:19px;margin:0;text-wrap:balance}
+:is(.roleModal,.modelDialog) .row{gap:10px;flex-wrap:wrap}
+:is(.roleModal,.modelDialog)>.row{flex-wrap:nowrap;align-items:center}
+:is(.roleModal,.modelDialog)>.row .toggle{flex:none}
+.pickModel>.row,.modelDialog .actions{margin-top:18px}
+.modelDialog .actions{justify-content:flex-end}
+.modelDialog .modelError{margin:12px 0 0;color:#a7312f;font-size:14px}
+.modelDialog{scrollbar-width:thin;scrollbar-color:#b8c8e2 transparent}
 .pickModel select{width:100%;min-width:0;text-overflow:ellipsis}.roleModal .resetRole{width:100%}
 #roles .roleItem:first-child{border-top:0}#sendResult{color:#087850}
 .setup .steps,.steps{gap:6px;flex-wrap:wrap}.steps span{min-width:fit-content;font-size:12px}
@@ -287,17 +309,20 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .workPortrait.customPhoto .portrait{filter:none}
 .personaFields{margin:18px 0}
 .personaFields textarea{resize:none}
-.personaFields+.personaFields{border-top:1px solid #e1e9f5;padding-top:16px}
-.workCustomization[open] summary svg{transform:rotate(180deg)}
+.personaTabs{display:flex;gap:18px;margin:18px 0 0;border-bottom:1px solid var(--line)}
+.personaTabs [role=tab]{padding:2px 3px 0;border-radius:0;border-bottom:2px solid transparent;color:var(--secondary);font-size:14px;font-weight:550}
+.personaTabs [role=tab]:is(:hover,[aria-selected=true]){color:var(--blue)}
+.personaTabs [role=tab][aria-selected=true]{border-color:currentColor}
 .personaRow{display:grid;grid-template-columns:48px minmax(0,1fr);gap:14px;align-items:end}
 .personaRow label{margin:0;min-width:0}
 .photoSlot{display:flex;align-items:center;height:44px}
 .photoSlot .portrait{width:46px;height:46px;object-fit:cover}
-.photoEdit{position:absolute;inset:0;display:grid;place-items:center;border-radius:50%;color:white;background:#142a58b8;opacity:0;pointer-events:none}
+.photoEdit{position:absolute;inset:auto -2px -2px auto;display:grid;place-items:center;width:18px;height:18px;border:1px solid white;border-radius:50%;color:#3654a0;background:#edf3ff;box-shadow:0 1px 3px #18336c21;opacity:0;pointer-events:none}
 .avatarButton:is(:hover,:focus-visible) .photoEdit{opacity:1}
-@media(hover:none),(any-pointer:coarse){
- .photoEdit{inset:auto auto -2px -2px;width:21px;height:21px;background:var(--blue);box-shadow:0 0 0 2px white;opacity:1}
- .photoEdit svg{width:14px;height:14px}
+.avatarButton:is(:hover,:focus-visible) .workPortrait i{visibility:hidden}
+@media(hover:none),(pointer:coarse){
+ .photoEdit{opacity:.86}
+ .avatarButton .workPortrait i{visibility:hidden}
 }
 #roles{position:relative;max-height:clamp(216px,calc(92svh - 410px),440px);overflow-y:auto;overscroll-behavior:contain;scrollbar-gutter:stable;scrollbar-width:thin;scrollbar-color:#b8c8e2 transparent}
 #roles .roleItem{scroll-margin-block:8px}
@@ -311,14 +336,17 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .bubble>.row>div:last-child{display:flex;align-items:center}
 .bubble .toggle[aria-expanded=true]{background:#e0eafe;color:#2a56da}
 #recentChats{border:0;background:none;display:flex;flex-direction:column;flex:1;min-height:0;padding:18px 0 0}
-#recentChats h2{font-size:16px;margin:0 0 12px}
-#recentChats>div:first-of-type{position:relative}
-#recentChats>div>svg{position:absolute;left:12px;top:12px;color:var(--secondary)}
+#recentChats>header{margin-bottom:8px}
+#recentChats h2{font-size:16px;margin:0}
+#recentChats [data-x=closeRecent]{width:auto}
+.recentSearch{position:relative}
+.recentSearch>svg{position:absolute;left:12px;top:12px;color:var(--secondary)}
 #recentFilter{font-size:14px;min-height:40px;padding:8px 10px 8px 36px}
 #recentItems{margin-top:12px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#c8d4e6 transparent;overscroll-behavior:contain;color:var(--secondary);font-size:13px}
 #recentItems p{text-align:center;margin-top:24px}
-#recentItems button{display:block;padding:9px 12px;width:100%;margin-bottom:3px;text-align:left;color:#23395a;border-radius:12px}
-#recentItems button:hover{background:#f2f5fa}
+#recentItems [data-x=resumeRecent]{display:block;padding:9px 12px;width:100%;margin-bottom:3px;text-align:left;color:#23395a;border-radius:12px}
+#recentItems [data-x=resumeRecent]:hover{background:#f2f5fa}
+#recentItems [data-x=retryRecent]{display:flex;margin-inline:auto}
 #recentItems button[aria-current=true]{background:#e6eeff;color:#224cc9}
 #recentItems button:focus-visible{outline-offset:-2px}
 #recentItems button>span,#recentItems small{display:flex;align-items:center;gap:8px}

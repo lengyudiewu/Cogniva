@@ -417,3 +417,23 @@ class Access(unittest.TestCase):
                 self.request(url,cookie=self.login(url))
             self.request("http://localhost:9000@wrong.test",expected=403)
             self.request(PLAIN,expected=403)
+
+    def test_cloud_pairing_availability_follows_cloud_entry(self):
+        import cloud
+
+        def capability(url):
+            return self.request(url, "state", cookie=self.login(url))[0]
+
+        with patch.object(cloud, "ORIGIN", "https://paperclip.example"):
+            site.initial_http()
+            self.assertFalse(capability(PLAIN)["cloudPairingAvailable"])
+            site.publish(DOMAIN)
+            self.assertTrue(capability(DESK)["cloudPairingAvailable"])
+        local = "http://localhost:9000"
+        with patch.multiple(site, ENABLED=False, ORIGIN=""), patch.object(app, "ORIGIN", ""):
+            for origin, expected in (("", False), ("http://localhost:3100", False),
+                                     ("https://paperclip.example", True)):
+                with self.subTest(origin=origin), patch.object(cloud, "ORIGIN", origin):
+                    state = capability(local)
+                    self.assertIsNone(state["site"])
+                    self.assertIs(state["cloudPairingAvailable"], expected)

@@ -254,6 +254,9 @@ def reveal(d):
 
 def handle(db,action,d):
     index(db)
+    if action=="retention":
+        import retention
+        return retention.settings(db,"cabinet",d)
     if action=="list":
         if db.execute("SELECT 1 FROM cabinet_pending LIMIT 1").fetchone():
             with MUTATIONS:reconcile(db,Store())

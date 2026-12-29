@@ -250,8 +250,10 @@ window.Resources=(()=>{
   S.page=Math.min(S.page,max)
   const visible=rows.slice((S.page-1)*PAGE_SIZE,S.page*PAGE_SIZE)
   navigation(S)
-  $res('[data-r=upload]',S.host).hidden=trash
-  $res('.rHeading',S.host).innerHTML=`<div class="rRow"><h2>${safe(group?groupLabel(S,scope):t(scope))}</h2><span class="rMuted">${t('count',{n:rows.length})}</span>${group&&scope?b('group-edit','editGroup','compose','aIcon',scope):''}</div>`
+  const uploadButton=$res('[data-r=upload]',S.host)
+  uploadButton.hidden=trash
+  uploadButton.disabled=S.loading||!!S.failure
+  $res('.rHeading',S.host).innerHTML=`<div class="rRow"><h2>${safe(group?groupLabel(S,scope):t(scope))}</h2><span class="rMuted">${t('count',{n:rows.length})}</span>${trash?b('retention','retention','settings','aIcon'):''}${group&&scope?b('group-edit','editGroup','compose','aIcon',scope):''}</div>`
   tagFilter(S,rows.length)
   const bar=$res('.rScope',S.host)
   bar.classList.toggle('rBulk',!!S.selected.size)
@@ -475,11 +477,11 @@ window.Resources=(()=>{
 
  function upload(S){
   let pending=[]
-  const contextual=typeof S.scope==='number'&&S.scope>0
-  const group=contextual?S.scope:-1
+  const byRule=S.rules.some(rule=>rule.field!=='source'||rule.value==='upload')
+  const group=typeof S.scope==='number'?S.scope:byRule?-1:0
   const el=show(S,t('upload'),`<input type="file" multiple hidden><button type="button" class="rDrop">${icon('resourceUpload',29)}<span>${t('drop')}</span></button>
-   <div class="rUploadList" aria-live="polite"></div><label><span>${t('group')} ${fieldHelp('resourceGroupHelp',t('uploadHelp'))}</span>
-   <select name="group">${option(-1,t('automatic'),group)}${groupOptions(S,group)}</select></label>`,
+   <div class="rUploadList" aria-live="polite"></div><label><span>${t('group')} ${byRule?fieldHelp('resourceGroupHelp',t('uploadHelp')):''}</span>
+   <select name="group">${byRule?option(-1,t('automatic'),group):''}${groupOptions(S,group)}</select></label>`,
    {save:'upload',submit:async(v,d)=>{
     let n=0,reused=0
     const chosen=Number(v.get('group'))
@@ -487,24 +489,21 @@ window.Resources=(()=>{
      if(current!==S||!d.open)return
      if(row.complete||row.invalid)continue
      row.error=''
-     row.progress=row.saved?100:null
-     row.stage=row.saved?'saving':'uploading'
-     row.status=t(row.saved?'saving':'sending')
+     row.progress=null
+     row.stage='uploading'
+     row.status=t('sending')
      render()
      try{
-      if(!row.saved){
-       row.saved=await ResourceAPI.upload(row.file,percent=>{
-        if(current!==S||!d.open)return
-        row.progress=percent
-        row.stage=percent>=100?'saving':'uploading'
-        row.status=percent>=100?t('saving'):''
-        paintRow(row,list.children[pending.indexOf(row)])
-       })
-      }
-      if(chosen>=0&&!row.saved.reused)await ResourceAPI.call('move',{ids:[row.saved.id],group:chosen})
+      const saved=await ResourceAPI.upload(row.file,percent=>{
+       if(current!==S||!d.open)return
+       row.progress=percent
+       row.stage=percent>=100?'saving':'uploading'
+       row.status=percent>=100?t('saving'):''
+       paintRow(row,list.children[pending.indexOf(row)])
+      },'upload',chosen)
       row.complete=true
-      row.status=t(row.saved.reused?'reused':'uploaded')
-      if(row.saved.reused)reused++
+      row.status=t(saved.reused?'reused':'uploadSuccess')
+      if(saved.reused)reused++
       else n++
      }catch(e){row.error=e.message;row.stage='failed'}
      render()
@@ -523,14 +522,14 @@ window.Resources=(()=>{
    ResourceUI.updateProgress(art,row.progress,row.complete?'done':row.stage||'idle')
    const status=$res('.rUploadStatus',node)
    status.classList.toggle('rInvalid',Boolean(row.error))
-   const label=row.error||row.status||size(row.file.size)
+   const label=row.error||row.status||(row.stage==='uploading'?size(row.file.size):t('pendingUpload')+' · '+size(row.file.size))
    if(status.textContent!==label)status.textContent=label
   }
   function render(){
    list.innerHTML=pending.map((row,i)=>`<div class="rUploadLine">
     <div class="rUploadArt ${row.preview?'rProgressImage':'rProgressFile'}">${row.preview?'':icon('doc',22)}${ResourceUI.progress()}</div>
     <span class="rFill"><b class="rCut">${safe(row.file.name)}</b><span class="rMuted rUploadStatus"></span></span>
-    ${row.complete||el.pending?'':b('remove-upload','remove','close','aIcon',i)}</div>`).join('')
+    ${row.complete||el.pending?'':b('remove-upload','removeFromUpload','close','aIcon',i)}</div>`).join('')
    pending.forEach((row,i)=>paintRow(row,list.children[i]))
    $res('[type=submit]',el).disabled=el.pending||!pending.some(row=>!row.invalid&&!row.complete)
    $res('[name=group]',el).disabled=el.pending
@@ -577,6 +576,7 @@ window.Resources=(()=>{
   const file=S.items.find(f=>f.id===id)
   if(S.menu&&action!=='folders'&&action!=='scope'){S.menu=false;navigation(S)}
   switch(action){
+   case 'retention':return trashSettings('resources',button)
    case 'folders':S.menu=!S.menu;navigation(S);break
    case 'scope':chooseGroup(S,Number.isFinite(id)?id:value);break
    case 'tag-mode':S.tagMode=value;reset(S);break

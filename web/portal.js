@@ -10,7 +10,7 @@ window.Portal=(()=>{
  const cost=(g,k='fee')=>g.unpriced&&!g.priced&&!g[k]?'—':(g.estimated?'≈':'')+money(g[k])
  const count=n=>new Intl.NumberFormat(locale).format(n)
  const short=n=>new Intl.NumberFormat(locale,{notation:n>=100000?'compact':'standard',maximumFractionDigits:1}).format(n)
- const date=(v,full=false)=>!v?'':new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'numeric',day:'numeric',...(full?{hour:'2-digit',minute:'2-digit'}:{})}).format(new Date(v))
+ const date=(v,full=false)=>!v?'':new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'numeric',day:'numeric',...(full?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{})}).format(new Date(v))
  const dayLabel=d=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',month:'numeric',day:'numeric'}).format(new Date(d+'T12:00:00Z'))
  const status=k=>Object.hasOwn(languagePacks[locale].messages,'hub.'+k)?t(k):t('unknown')
  const empty=(text,mark='book',extra='')=>`<div class="empty">${icon(mark,22)}<span>${s(text)}</span>${extra}</div>`
@@ -20,11 +20,11 @@ window.Portal=(()=>{
  let dash=null,bill=null,layout=defaults(),draft=null,seq=0,timer=0,billTimer=0,roomResize=null,focus='',viewTab='all',dragSource='',pendingSwap=false
  let modal=null,seen=[],cursors='',hasEarlier=false,profileTab='observations',speaker='',profileMissing=false
  let searchMap=[],typingTimer,taskPage=1,taskSize=10,taskDay='',filter='',owner='',rateDays=7,group='model',searchSeq=0,officeFrom='home'
- let motion=false,billError=null,healthSeq=0,billSeq=0,saving=false
+ let motion=false,billError=null,homeError=null,healthSeq=0,billSeq=0,saving=false
  const dirty=()=>!!draft&&(modal?.querySelector('form')?.panelChanged?.()||draft.cards.join()!==layout.cards.join()||draft.cards.some(k=>
   (draft.sizes[k]||'auto')!==(layout.sizes[k]||'auto')||(draft.counts[k]||4)!==(layout.counts[k]||4)))
  function customize(){
-  if(!dash||!$('.hDash')||saving||$('.hDash .trend [data-hub=refresh]'))return null
+  if(!dash||!$('.hDash')||saving||homeError)return null
   draft??=structuredClone(layout)
   renderHome()
   return $('.hHead [data-hub=save]')
@@ -50,7 +50,7 @@ window.Portal=(()=>{
  function leave(){
   close();seq++;healthSeq++;billSeq++;saving=pendingSwap=false;clearTimeout(timer);clearTimeout(billTimer);clearTimeout(typingTimer)
   PixelOffice.stop();roomResize?.disconnect();roomResize=null
-  draft=null;dash=null;bill=null;billError=null;layout=defaults();seen=[];searchMap=[];cursors='';focus='';dragSource=''
+  draft=null;dash=null;bill=null;billError=homeError=null;layout=defaults();seen=[];searchMap=[];cursors='';focus='';dragSource=''
  }
  function dialog(title,body,cls='',prev=''){
   close()
@@ -79,9 +79,23 @@ window.Portal=(()=>{
    task:m.phase==='reconnect'?msg('ui.site_pending'):m.description,platform:({codex:'本地',dot:'Dots',grok:'Grok Bot',hermes:'Hermes'})[m.role]}))
  }
  function dashboard(){
-  return `<div class="head hHead"><h1>${msg('ui.overview')}</h1><div class="hubControls">${officeBtn()}${act('edit',t('custom'),'grid4','','','disabled')}</div></div>
+  return `<div class="head hHead"><h1 tabindex="-1">${msg('ui.overview')}</h1><div class="hubControls">${officeBtn()}${act('edit',t('custom'),'grid4','','','disabled')}</div></div>
+   <div class="hHomeAlert hAlert" hidden><span role="alert"></span>${act('refresh',t('retry'),'refresh')}</div>
    <div class="grid dashboard hDash">${healthCard()}<section class="trend">${busy()}</section>${teamCard()}<section class="usage hCost">${busy()}</section>
     <section class="summary" data-card="results"><h2>${t('results')}</h2>${busy()}</section><section class="summary" data-card="attention"><h2>${t('attention')}</h2>${busy()}</section></div>`
+ }
+ function showHomeError(e){
+  homeError=e
+  const box=$('.hHomeAlert')
+  const retryFocused=box.contains(document.activeElement)
+  const message=box.querySelector('[role=alert]')
+  const label=e?[t(dash?'homeStale':'homeUnavailable'),e.message].filter(Boolean).join(' '):''
+  if(message.textContent!==label)message.textContent=label
+  box.hidden=!e
+  $('.hDash').classList.toggle('hInitialFailure',!!e&&!dash)
+  const edit=$('.hHead [data-hub=edit]')
+  if(edit)edit.disabled=!!e||!dash
+  if(!e&&retryFocused) $('.hHead h1').focus()
  }
  function chart(m){
   const label=t('trend')
@@ -282,7 +296,7 @@ window.Portal=(()=>{
     officeBtn()+act('edit',t('custom'),'grid4'))
   host.oncontextmenu=e=>{
    const c=e.target.closest('[data-card]')
-   if(!c||!dash||saving||$('.hDash .trend [data-hub=refresh]'))return
+   if(!c||!dash||saving||homeError)return
    e.preventDefault()
    if(!draft){draft=structuredClone(layout);renderHome()}
    editPanel(c.dataset.card)
@@ -396,8 +410,8 @@ window.Portal=(()=>{
   return `<fieldset class="hPlan"><div class="hFields">
    <label>${t('label')}<input name="label" maxlength="48" required autocomplete="off" value="${s(p.label)}"></label>
    <label>${t('monthly')}<input name="fee" required type="number" min=".01" max="9999999" step=".01" value="${s(p.fee)}"></label>
-   <label>${t('begin')}<input name="start" required type="date" value="${s(p.start||expanded.days.at(-1).slice(0,8)+'01')}"></label>
-   <label>${t('end')}<input name="end" type="date" value="${s(p.end)}"></label></div>
+   ${DateTimeField.field('date','start',t('begin'),p.start||expanded.days.at(-1).slice(0,8)+'01',{required:true,zone:state.zone})}
+   ${DateTimeField.field('date','end',t('end'),p.end,{zone:state.zone})}</div>
    <div class="hSplit"><b>${t('include')}</b>${sym('removePlan',t('remove'),'trash')}</div>
    <div class="hChecks">${['hermes','workbench','codex','dot','grok','knowledge'].map(k=>`<label><input name="member" type="checkbox" value="${k}" ${p.members?.includes(k)?'checked':''}>${t(k)}</label>`).join('')}</div></fieldset>`
  }
@@ -701,6 +715,9 @@ window.Portal=(()=>{
    <div class="hProfileList ${profileTab==='timeline'?'hTimeline':''}">${list.map(row).join('')||empty(t('emptyProfile'),'owner')}</div>
    ${hasEarlier?act('earlier-records',t('load'),'history','','hCentered'):''}`
  }
+ function resumeProfile(){
+  dialog(t('portrait'),'','hProfile');paintProfile()
+ }
  function correction(index){
   const original=seen[index]
   const body=dialog(t('edit'),`<form class="hEditor">
@@ -709,9 +726,18 @@ window.Portal=(()=>{
     <p class="hNotice">${t('preserve')}</p>
     <div class="hubControls">${act('resume',t('cancel'))}<button class="aBtn isBlue" type="submit">${t('save')}</button></div>
     </form>`,'hMedium','resume')
+  const origin=body.closest('dialog')
+  origin.onclick=null
+  origin.querySelector('[data-hub=close]').dataset.hub='resume'
+  protectDraft(origin,'[data-hub=resume]','textarea',resumeProfile)
+  origin.addEventListener('cancel',event=>{
+   if(event.defaultPrevented)return
+   event.preventDefault()
+   resumeProfile()
+  })
   body.querySelector('form').onsubmit=async e=>{
    e.preventDefault();e.stopPropagation()
-   const origin=body.closest('dialog'),form=e.target
+   const form=e.target
    const current=()=>origin===modal&&origin.open&&body.isConnected
    if(form.inert)return
    form.inert=true;origin.querySelector('.hAlert').hidden=true
@@ -893,7 +919,7 @@ window.Portal=(()=>{
    case 'profile':return profile()
    case 'profile-tab':profileTab=v;return paintProfile()
    case 'correct':return correction(+v)
-   case 'resume':dialog(t('portrait'),'','hProfile');return paintProfile()
+   case 'resume':return resumeProfile()
    case 'earlier-records':return earlier()
    case 'search':return search()
    case 'saved':return results(modal.querySelector('input').value.trim(),b.getAttribute('aria-pressed')!=='true')
@@ -965,24 +991,23 @@ window.Portal=(()=>{
    const paused=data.layout.paused
    const updated=!dash||dash.layout.paused!==paused||JSON.stringify(dash.people)!==JSON.stringify(data.people)
    if(!dash||dash.layout.paused!==paused)motion=paused||(!dash&&motion)
-   const repaint=!dash||!!$('.hDash .trend [data-hub=refresh]')||updated||
+   const repaint=!dash||updated||
     ['days','missing','partial','metrics','layout'].some(k=>JSON.stringify(dash[k])!==JSON.stringify(data[k]))
    dash=data;layout=data.layout
    if(currentView==='office'){
     if(focus&&!data.people.some(p=>p.id===focus))focus=''
     officeDraw(updated)
-   }else if(repaint)renderHome()
+   }else{
+    if(repaint)renderHome()
+    showHomeError(null)
+   }
   }catch(e){
    if(alive()&&!draft&&!pendingSwap){
-    const show=fail(e)
     if(currentView==='office'){
      const box=$('#hActivity')
-     box.previous='';box.innerHTML=show
+     box.previous='';box.innerHTML=fail(e)
      if(!dash)$('#hScene').replaceChildren()
-    }else{
-     for(const card of document.querySelectorAll('.hDash .trend,.hDash .summary,.hDash .team'))card.innerHTML=show
-     $('.hHead [data-hub=edit]').disabled=true
-    }
+    }else showHomeError(e)
    }
   }finally{
    await loading

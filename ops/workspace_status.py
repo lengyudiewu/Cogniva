@@ -281,15 +281,19 @@ def schedule(db,cfg,uid,*,page=1,cursor=""):
         jobs=clock(db,uid,False)
         result.update(jobs=jobs[(page-1)*20:page*20],page=page,more=len(jobs)>page*20)
         if jobs and uid:
-            history=plans.control("history",id=uid,cursor=cursor)
-            result["runs"]=[pick(row,"status","claimed_at","finished_at","scheduled_instant")
-                            for row in history["items"][:20]]
+            history=plans.job_history(db,uid,cursor)
+            result["runs"]=[]
+            for row in history["items"][:20]:
+                run=pick(row,"status","claimed_at","finished_at","scheduled_instant")
+                if row.get("receipt"):run["target"]=dict(action="schedule",id="receipt:"+row["receipt"])
+                result["runs"].append(run)
             if history.get("more") and result["runs"]:result["cursor"]=result["runs"][-1]["claimed_at"]
     except UNAVAILABLE:result["cronIncomplete"]=True
     if page==1 and (not uid or uid.startswith("compile:")):
         try:
-            result["compile"]=[pick(row,"id","state","next","last") for row in synthesis.schedules(viking.Client())
-                               if not uid or uid==row["id"]]
+            items,partial=plans.compile_jobs(include_activity=False)
+            result["compile"]=[pick(row,"id","state","next","last") for row in items if not uid or uid==row["id"]]
+            if partial:result["compileIncomplete"]=True
         except UNAVAILABLE:result["compileUnavailable"]=True
     return result
 

@@ -6,8 +6,8 @@ case "${COGNIVA_LANG:-${LC_ALL:-${LANG:-}}}" in
     *) lang=zh ;;
 esac
 export COGNIVA_LANG=$lang LC_ALL=C.UTF-8
-version=v0.3.0-preview.15
-checksum=04247b820d7d40f9876486181bcdba349cd12e07a8c555e45bcb8779d06b5d44
+version=v0.3.0-preview.16
+checksum=9d5f91818731af69da57997704cee7143a3af34aaf281750c7d64aca32996f5f
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= watcher= label= hint= failed=1
@@ -374,7 +374,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖' 'Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.14 || $prior == v0.3.0-preview.13 || $prior == v0.3.0-preview.12 || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配' 'Check the installed version.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.15 || $prior == v0.3.0-preview.14 || $prior == v0.3.0-preview.13 || $prior == v0.3.0-preview.12 || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配' 'Check the installed version.'
     fi
     umask 077
     log=$(mktemp /var/log/cogniva-install.XXXXXXXX)
@@ -464,7 +464,7 @@ main() {
             [[ -z $volumes ]] || die '检测到已有数据卷，请先恢复原目录' 'Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        boot_source=archive boot_phase=$(msg 下载中 Download) quiet archive_download --connect-timeout 15 --max-time 900 --speed-limit 1024 --speed-time 60 --retry-max-time 1800 --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r15.tar.gz" -o "$archive"
+        boot_source=archive boot_phase=$(msg 下载中 Download) quiet archive_download --connect-timeout 15 --max-time 900 --speed-limit 1024 --speed-time 60 --retry-max-time 1800 --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r16.tar.gz" -o "$archive"
         printf '%s  %s\n' "$checksum" "$archive" >"$work/checksum"
         boot_phase=$(msg 校验中 Check) quiet sha256sum --check --status "$work/checksum" || die '安装包校验未通过' 'Checksum mismatch.'
         mkdir -m 700 "$work/app"

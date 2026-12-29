@@ -8,8 +8,10 @@ translations.push(()=>{labels={assigning:msg('ui.assigning'),queued:msg('ui.wait
 const ongoing=t=>!['done','failed','stopped'].includes(t.state)
 const shortPath=x=>x.split(/[\\/]/).filter(Boolean).pop()||x
 const cxMark='<img class="cxMark" src="/codex.png" alt="">'
-const cxTime=t=>new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit'})
+const cxTime=t=>new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,month:'numeric',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
 const memberRestricted=()=>!!state.site&&!siteSecure(state.site)
+// Managed site status is refreshed in place when the address changes.
+const cloudMembersRestricted=()=>state.site?memberRestricted():state.cloudPairingAvailable===false
 // Inspect existing identities only. Never open a pairing guide or change the selected bot here.
 async function linkedMembers(){
  const found=[],epoch=sessionEpoch
@@ -83,7 +85,8 @@ function restrictedCard(k){
  return `<div class="memberHead httpsMember" aria-disabled="true">${pc?cxMark:memberMark(k)}<div><h2>${pc?msg('ui.local_codex'):providers[k].name}</h2></div></div>`
 }
 function restrictedNotice(){
- return memberRestricted()?`<div class="memberLimit"><span>${msg('api.member_https')}</span>${deskButton('https',msg('join.configureHttps'),'softBtn')}</div>`:''
+ if(memberRestricted())return `<div class="memberLimit"><span>${msg('api.member_https')}</span>${deskButton('https',msg('join.configureHttps'),'softBtn')}</div>`
+ return cloudMembersRestricted()?`<div class="memberLimit"><span>${msg('api.paperclip_url')}</span></div>`:''
 }
 function connectPane(){return '<div class="localBox" id="cxBinding"></div>'}
 function enrollment(){
@@ -106,7 +109,8 @@ const refreshControl=()=>deskButton('refresh',refreshMark+msg('ui.check_again'),
 const livePill=(status,kind='')=>`<span class="connPill ${kind}" role="status">${status}</span>`
 function chatTabs(){
  const choices={hermes:[portrait(),cfg().profile?.name||msg('ui.personal')],workbench:[workPortrait(),cfg().workName||msg('ui.role_workbench')],codex:[memberPicture('codex'),'Codex'],dot:[memberPicture('dot'),'Dots'],grok:[memberPicture('grok'),'Grok Bot']}
- if(memberRestricted()&&active()){delete choices.codex;delete choices.dot;delete choices.grok}
+ if(memberRestricted()&&active())delete choices.codex
+ if(cloudMembersRestricted()){delete choices.dot;delete choices.grok}
  if(!active()){delete choices.hermes;delete choices.workbench}
  const item=k=>choices[k][0]+'<span>'+esc(choices[k][1])+'</span>'
  return `<details class="agentMenu"><summary aria-label="${msg('ui.chat_with')}">${item(choices[chatMode]?chatMode:active()?'hermes':'codex')}${icon('expand',16)}</summary>
@@ -228,9 +232,10 @@ function renderBinding(s){
  }
  if(d||p)waitingForPC=false
  const stamp=d?.reconnect?livePill(msg('ui.site_pending'),'pending'):d?(d.online?livePill(msg('ui.connected'),'good'):livePill(msg('ui.offline_2'),'bad')):p?livePill(msg('ui.pending'),'pending'):waitingForPC?livePill(msg('ui.waiting_for_computer_2'),'pending'):livePill(msg('ui.not_connected'))
- const control=d?.reconnect?deskButton('forget',msg('ui.disconnect_2'),'softBtn bad',d.code):d?(team?deskButton('manage',msg('ui.manage'),'softBtn'):d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')+deskButton('forget',msg('ui.disconnect_2'),'softBtn',d.code)):p?deskButton('approve',msg('ui.confirm_connection'),'primary',p.code):deskButton('guide',msg(team?'ui.instructions':waitingForPC?'join.resume':'ui.connect'),'softBtn accent')
+ const control=d?.reconnect?deskButton('forget',msg('ui.disconnect_2'),'softBtn bad',d.code):d?(team?deskButton('manage',msg('ui.manage'),'softBtn'):d.online?'':deskButton('guide',msg('guide.reconnect_pc'),'softBtn')+deskButton('forget',msg('ui.disconnect_2'),'softBtn',d.code)):p?deskButton('approve',msg('ui.confirm_connection'),'primary',p.code):deskButton('guide',msg(waitingForPC?'join.resume':'ui.connect'),'softBtn accent')
  const busy=cxCurrent()
- const info=team?`<div class="memberState"><small>${msg('ui.computer_2')}</small><b>${esc(d?.machine||p?.machine||msg('ui.disconnected'))}</b><small>${msg('ui.activity')}</small><b>${!d?msg('ui.pending_2'):!d.online?msg('ui.offline'):busy?msg('ui.in_progress'):d.threads.some(t=>t.status==='active')?msg('ui.working'):msg('ui.idle')}${d?' · '+d.projects.length+msg('ui.projects_2')+d.threads.length+msg('ui.chats_2'):''}</b></div>`:''
+ const pcActivity=team&&d?`<small>${msg('ui.activity')}</small><b>${!d.online?msg('ui.offline'):busy?msg('ui.in_progress'):d.threads.some(t=>t.status==='active')?msg('ui.working'):msg('ui.idle')} · ${d.projects.length}${msg('ui.projects_2')}${d.threads.length}${msg('ui.chats_2')}</b>`:''
+ const info=team?`<div class="memberState"><small>${msg('ui.computer_2')}</small><b>${esc(d?.machine||p?.machine||msg('ui.disconnected'))}</b>${pcActivity}</div>`:''
  const html=`<div class="memberHead">${d?.avatarId?memberPicture('codex',d.avatarId,true):cxMark}<div><h2>${msg('ui.local_codex')}</h2><small>${team?'Codex · Windows':esc(d?.machine||msg('ui.windows_computer'))}</small></div>${stamp}</div>
  ${info}${team&&d?'<small>'+msg('ui.default_model')+' · '+esc(d.defaultModel||s.defaultModel||msg('ui.local_default'))+'</small>':''}${p&&!d?`<p>${esc(p.machine)} · ${msg('ui.id')} <b>${esc(p.code)}</b></p><p>${pcScope(p)}</p>`:d?`<small class="joinNote">${pcScope(d)}</small>${waitingDevice(p)}`:!state.desktopHash?`<small class="joinNote bad">${msg('ui.codex_connector_missing_check_installation')}</small>`:''}
  ${d?.reconnect?reconnectHelp('codex',d):''}
@@ -520,7 +525,7 @@ async function memberTarget(id,valid=()=>true){
  const [k,agent,...extra]=id.split(':')
  const card=$('[data-platform="'+k+'"]')
  if(!card||extra.length)return null
- if(agent===undefined||memberRestricted())return card
+ if(agent===undefined||cloudMembersRestricted())return card
  if(!/^[a-z0-9_-]{1,100}$/i.test(agent))return null
  const current=memberContext()
  if(current?.id===id)return current.phase==='error'?null:$('#cloudGuide')
@@ -555,19 +560,19 @@ function cloudPill(phase){
  return livePill(memberPhase[phase]||msg('ui.pending'),phase==='ready'?'good':['error','expired','rejected','recovery'].includes(phase)?'bad':['local','new','disabled'].includes(phase)?'':'pending')
 }
 function cloudCard(k,s,full){
- if(memberRestricted())return restrictedCard(k)
+ if(cloudMembersRestricted())return restrictedCard(k)
  const p=providers[k],ready=s.phase==='ready'
  return `<div class="memberHead">${ready&&s.agent?memberPicture(k,k+':'+s.agent,true):memberMark(k)}<div><h2>${p.name}</h2><small>${esc(s.name||p.host)+(s.shared?' · '+msg('guide.unified'):'')}</small></div>${cloudPill(s.phase)}</div>
- ${full?`<div class="memberState"><small>${msg('ui.environment')}</small><b>${p.host} ${msg('ui.cloud')}</b><small>${msg('ui.activity')}</small><b>${ready?s.busy?msg('ui.working'):msg('ui.idle'):msg(s.phase==='reconnect'?'ui.site_pending':'ui.pending_2')}</b></div>`:''}
+ ${full?`<div class="memberState"><small>${msg('ui.environment')}</small><b>${p.host} ${msg('ui.cloud')}</b>${ready?`<small>${msg('ui.activity')}</small><b>${msg(s.busy?'ui.working':'ui.idle')}</b>`:''}</div>`:''}
  ${botPicker(s)}
  ${s.phase==='reconnect'?reconnectHelp(k,s):''}
  ${s.phase==='error'&&s.reason?'<small role="alert">'+esc(s.reason)+'</small>':''}
  ${!full&&s.phase==='subscribe'&&s.subscribed?'<small>'+msg('join.subscribed')+'</small>':''}
- <div class="memberActions">${k==='grok'&&s.agent&&ready?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready||s.phase==='reconnect'?msg('ui.connection_details'):msg(s.hasGuide||s.binding?'join.resume':full?'ui.instructions':'ui.connect'),(ready||s.phase==='reconnect')&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
+ <div class="memberActions">${k==='grok'&&s.agent&&ready?deskButton('add-bot',icon('compose',15)+msg('ui.grok_add'),'softBtn',k):''}${deskButton('probe',refreshMark+msg('ui.check_again'),'softBtn',k)}${deskButton('cloud',ready||s.phase==='reconnect'?msg('ui.connection_details'):msg(s.hasGuide||s.binding?'join.resume':'ui.connect'),(ready||s.phase==='reconnect')&&full?'softBtn':'softBtn accent',k)}${full&&ready?deskButton('to-'+k,icon('chat',16)+msg('ui.chats'),'softBtn accent'):''}</div>`
 }
 function detect(k){return detectCloud(k,()=>true)}
 async function detectCloud(k,valid,expected=''){
- if(memberRestricted())return {phase:'local'}
+ if(cloudMembersRestricted())return {phase:'local'}
  const epoch=sessionEpoch,page=generation
  const node=document.querySelector('[data-platform="'+k+'"]')
  const serial=node?(node.readSeq=(node.readSeq||0)+1):0
@@ -952,7 +957,7 @@ async function openCloud(k,action,live,expected){
   body=`<p>${msg(k==='grok'?'guide.stepsGrok':'guide.stepsDot')}</p><textarea aria-label="${msg('ui.instructions')}" readonly rows="4" hidden>${esc(prompt)}</textarea>
   ${k==='grok'?'<small>'+msg('guide.grokAccount')+'</small>':''}
   <details><summary>${msg('guide.manualFallback')}</summary><div class="codeRow"><code>${esc(s.code)}</code>${deskButton('copy-code',msg('guide.code'),'softBtn',k)}</div>
-  <small>${msg('ui.expires')} ${esc(new Date(s.expires).toLocaleString(locale,{timeZone:state.zone}))}</small>
+  <small>${msg('ui.expires')} ${esc(new Date(s.expires).toLocaleString(locale,{timeZone:state.zone,hourCycle:'h23'}))}</small>
   </details>`
   next=button('cloud-copy',msg(k==='grok'?'gw.onboard':'ui.copy_instructions'))
  }else if(['new','pairing','disabled'].includes(s.phase)){
@@ -1037,7 +1042,7 @@ async function syncDesk(pcOnly=false){
  if(!binding)return
  const due=$('.enrollGrid')?Date.now()-cloudAt>5000:!binding.innerHTML||Date.now()-cloudAt>15000
  if(!pcOnly&&!$('#cxBoard')&&!$('#cxDialog[open]')&&due)loadMembers()
- if(view==='team'&&(!binding.innerHTML||Date.now()-healthAt>30000))assistantHealth()
+ if(!pcOnly&&view==='team'&&(!binding.innerHTML||Date.now()-healthAt>30000))assistantHealth()
  const seq=++latestDesk
  if(memberRestricted()){
   if(!binding.querySelector('.httpsMember'))binding.innerHTML=restrictedCard('codex')
@@ -1061,7 +1066,7 @@ async function syncDesk(pcOnly=false){
   if($('.enrollGrid')){
    delete binding.dataset.last
    binding.innerHTML=`<b>${msg('ui.local_codex')}</b><p role="alert">${esc(e.message)}</p>${deskButton('probe-pc',msg('ui.check_again'),'softBtn')}`
-   return
+   return {phase:'error'}
   }
   if(!opening)throw e
   opening.innerHTML=`<div class="cxReadError" role="alert"><span>${esc(e.message)}</span>${deskButton('retry-list',refreshMark+msg('ui.check_again'),'softBtn')}</div>`
@@ -1189,10 +1194,9 @@ root.addEventListener('click',async e=>{
   const initial=b.innerHTML
   b.disabled=true;b.innerHTML=refreshMark+msg('ui.checking')
   try{
-   await Promise.all([syncDesk(),assistantHealth(),loadMembers()])
-   if(b.isConnected)b.innerHTML=icon('check',16)+msg('ui.checked')
+   await Promise.all([syncDesk(true),assistantHealth(),loadMembers()])
   }finally{
-   setTimeout(()=>{b.innerHTML=initial;b.disabled=false},1300)
+   b.innerHTML=initial;b.disabled=false
   }
   return
  }
@@ -1488,10 +1492,14 @@ async function pairPage(id,prior=null){
   const items=(await api('members/pending',{})).items
   if(!current())return
   if(!items.length||items.some(item=>item.kind!=='dot'&&item.kind!=='grok'))throw Error()
+  function pendingLabel(item){
+   const kind=item.kind==='dot'?'Dots':'Grok Bot',label=memberLabel(items,item)
+   return !label||kind===label?kind:kind+' · '+label
+  }
   const client=`<b>${esc(req.clientName)}</b><p>${esc(req.clientOrigin||req.redirectOrigin)}</p>
    ${req.clientOrigin&&req.clientOrigin!==req.redirectOrigin?`<small>${msg('guide.callback')} ${esc(req.redirectOrigin)}</small>`:''}`
-  frame(`${client}<label>${msg('ui.connect_members')}<select id="pendingAgent">${items.length>1||prior?`<option value="" disabled selected>— ${msg('ui.connect_members')} —</option>`:''}${items.map((item,i)=>`<option value="${i}">${item.kind==='dot'?'Dots':'Grok Bot'} · ${esc(memberLabel(items,item))}</option>`).join('')}</select></label>
-   <div id="grantPreview"></div><div class="row actions">${actions}<button class="primary" id="grantApprove" disabled>${msg('guide.allow')}</button></div>`,label)
+  frame(`${client}<label>${msg('ui.connect_members')}<select id="pendingAgent">${items.length>1||prior?`<option value="" disabled selected>— ${msg('ui.connect_members')} —</option>`:''}${items.map((item,i)=>`<option value="${i}">${esc(pendingLabel(item))}</option>`).join('')}</select></label>
+   <div id="grantPreview" role="region" aria-label="${label}"></div><div class="row actions">${actions}<button class="primary" id="grantApprove" disabled>${msg('guide.allow')}</button></div>`,label)
   page=generation
   const select=$('#pendingAgent'),preview=$('#grantPreview'),approve=$('#grantApprove')
   wire()
@@ -1524,6 +1532,8 @@ async function pairPage(id,prior=null){
     if(!(remaining(guide)>0)||info.agent?.id!==row.agent||info.providerKind!==provider)throw Error()
     preview.innerHTML=`<p><b>${esc(info.company.name)} · ${esc(info.agent.name)}</b></p>
     <p>${esc(info.permissions)}</p><small>${esc(info.accessDuration)}</small>`
+    preview.scrollTop=0
+    preview.tabIndex=preview.scrollHeight>preview.clientHeight?0:-1
     grant=guide;approve.disabled=false;$('#manualPair').hidden=true
     timer=setTimeout(invalid,remaining(guide))
    }catch{if(n===seq)invalid()}

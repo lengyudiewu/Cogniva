@@ -2,7 +2,7 @@
 window.ResourceAPI=(()=>{
  const call=(action,data={})=>api('resources/'+action,data)
  const url=(id,download=false)=>'/api/resources/'+id+(download?'?download=1':'')
- function upload(file,onProgress,source){
+ function upload(file,onProgress,source,group){
   return new Promise((resolve,reject)=>{
    if(!file.size||file.size>32*1024*1024)return reject(Error(msg('ui.asset_size')))
    const xhr=new XMLHttpRequest()
@@ -12,6 +12,7 @@ window.ResourceAPI=(()=>{
    xhr.setRequestHeader('Content-Type','application/octet-stream')
    xhr.setRequestHeader('X-Cogniva','1')
    if(source==='avatar')xhr.setRequestHeader('X-Resource-Source',source)
+   if(Number.isInteger(group)&&group>=0)xhr.setRequestHeader('X-Resource-Group',String(group))
    xhr.setRequestHeader('X-File-Name',encodeURIComponent(file.name))
    xhr.upload.onprogress=e=>{if(e.lengthComputable)onProgress?.(Math.floor(e.loaded*100/e.total),e.loaded)}
    xhr.upload.onload=()=>onProgress?.(100,file.size)
@@ -180,12 +181,9 @@ window.ResourceAPI=(()=>{
       if(dialog.open)update(entry,percent,percent===100?'saving':'uploading',percent===100?t('saving'):size(loaded)+' / '+size(file.size))
      },avatar?'avatar':undefined)
      if(!dialog.open)break
-      const original=items.find(f=>f.id===saved.id)
-     if(original)items=items.map(f=>f===original?{...f,gone:false}:f)
-     else{
-      items=[{id:saved.id,name:file.name,bytes:file.size,type:validImage?'image':'other',
-       group:0,created:Math.floor(Date.now()/1000),tags:[]},...items]
-     }
+     const original=items.find(f=>f.id===saved.id)
+     if(original)items=items.map(f=>f===original?{...f,...saved,gone:false}:f)
+     else items=[{...saved,bytes:file.size,created:Math.floor(Date.now()/1000),tags:[]},...items]
      if(chosen===null)chosen=saved.id
      search.value='';group.value=''
      if(type)type.value=''
@@ -212,7 +210,7 @@ window.ResourceAPI=(()=>{
      ${ResourceUI.progress()}</div><div class="assetMeta">
      <strong title="${esc(file.name)}">${esc(file.name)}</strong><small></small>
      <div class="assetActions" hidden><button type="button" class="link">${t('retry')}</button>
-     <button type="button" class="link">${t('remove')}</button></div></div>`
+     <button type="button" class="link" title="${esc(t('removeFromUpload'))}" aria-label="${esc(t('removeFromUpload'))}">${t('remove')}</button></div></div>`
     const art=row.querySelector('.assetPreview')
     const entry={row,file,art,status:row.querySelector('small'),actions:row.querySelector('.assetActions'),source:''}
     const [retry,remove]=entry.actions.querySelectorAll('button')

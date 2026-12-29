@@ -201,8 +201,11 @@ function fixture(scene){
    fail.add('portal/home');fail.add('checks');fail.add('portal/usage')
    await Portal.refresh()
    assert(!document.querySelector('#health .good,.hDash .hWait,.hBillButton'),'failed refresh')
+   assert(!get('.hHomeAlert').hidden&&get('.hHomeAlert').textContent.includes(msg('hub.homeStale')),'show previous activity as stale')
+   get('[data-day="2026-11-09"]')
    assert(get('#health').textContent.includes('Paperclip')&&get('#health').textContent.includes('OpenBao'),'services remain identifiable on failure')
    fail.clear();await Portal.refresh();get('#health .good');get('.hBillButton')
+   assert(get('.hHomeAlert').hidden,'clear stale status after recovery')
    for(const [name,open] of [['pending',()=>Portal.pending()],['approval',()=>Portal.approval('app')],['task',()=>Portal.detail('task')]]){
     fail.add('portal/'+name)
     const body=await open()
@@ -219,7 +222,8 @@ function fixture(scene){
     await click('[data-hub=profile]');await click('[data-hub=correct]')
     get('dialog textarea').value='New opinion';await click('.hEditor button[type=submit]')
    }
-   await correct();await click('[data-hub=close]');await Portal.detail('task')
+   await correct();await click('.hDialogTop [data-hub=resume]:last-child')
+   await click('.confirmBox [value=yes]');await Portal.detail('task')
    releaseCorrection(false);await pause()
    assert(get('dialog .hAlert').hidden,'unrelated task must not receive correction error')
    await click('[data-hub=close]')

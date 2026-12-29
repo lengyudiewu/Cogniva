@@ -116,6 +116,19 @@ def native_answer(job_id,run_id):
     return _archive_answer(raw)
 
 class ExpiredOnce(ValueError):pass
+class InvalidCron(ValueError):pass
+
+
+def parse_timing(jobs, req, timezone=None):
+    if not req.get("custom_cron"):
+        return jobs.parse_schedule(req["expression"],timezone=timezone)
+    try:
+        schedule=jobs.parse_schedule(req["expression"],timezone=timezone)
+        if schedule.get("kind")!="cron" or not jobs.compute_next_run(schedule,timezone=timezone):
+            raise InvalidCron()
+        return schedule
+    except ValueError:
+        raise InvalidCron() from None
 
 def one(req):
     from cron import jobs, executions
@@ -138,6 +151,7 @@ def one(req):
         if existing:
             if not req.get("retry") or len(existing)!=1:raise PermissionError()
             return job(existing[0])
+        if req.get("custom_cron"):parse_timing(jobs,req)
         path=write_script(req["ref"])
         try:
             new=jobs.create_job(req["prompt"],req["expression"],name=req["name"],deliver="local",
@@ -192,7 +206,7 @@ def one(req):
         if not row.get("enabled") or row.get("manual_run_at"):raise BlockingIOError()
         row=jobs.trigger_job(ident)
     elif op=="edit":
-        changes=dict(schedule=jobs.parse_schedule(req["expression"],timezone=row.get("timezone")))
+        changes=dict(schedule=parse_timing(jobs,req,row.get("timezone")))
         if ref(row):
             if req.get("ref")!=ref(row):raise ValueError()
             changes.update(name=req["name"],prompt=req["prompt"])
@@ -208,6 +222,7 @@ def respond(line):
     except BlockingIOError:answer={"error":"api.plan_busy"}
     except LookupError:answer={"error":"api.plan_missing"}
     except ExpiredOnce:answer={"error":"api.plan_expired_once"}
+    except InvalidCron:answer={"error":"api.plan_cron"}
     except (ValueError,TypeError):answer={"error":"api.plan_input"}
     except (OSError,sqlite3.Error):answer={"error":"api.plan_native"}
     print(json.dumps(answer),flush=True)

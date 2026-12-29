@@ -63,7 +63,7 @@
 .calDanger{background:#b73b35;color:white}
 .calForm>label,.calForm section>label,.calForm legend,.calForm .calDuo label{margin:15px 0 0}
 .calForm .calDuo label,.calForm [data-repeat]>label{margin-top:15px}
-.calForm input[type=time],.calForm select{height:42px}
+.calForm [data-dt=time] input,.calForm select{height:42px}
 .calForm fieldset{border:0;padding:0;min-width:0;margin:16px 0 0}
 .calForm legend{font-size:14px;font-weight:600;margin:0 0 8px;padding:0}
 .calForm input:not([type=radio],[type=checkbox]),.calForm textarea,.calForm select{width:100%;min-height:41px;margin-top:7px;font-size:14px;line-height:1.55;font-weight:400;padding:9px 12px;color:#162d4a}
@@ -86,7 +86,11 @@
 .calForm .calTypes{grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
 .calForm .calTypes span{padding:5px;text-align:center;font-size:14px;line-height:1.25}
 .calForm .calTypes svg{flex-shrink:0}
-.calDuo:has(label[hidden]){grid-template-columns:1fr}
+.calDuo:has(>[hidden]){grid-template-columns:1fr}
+.calForm .dateTimeField{margin-top:15px}
+.calForm .dateTimeField label{margin:0}
+.calForm .calCron{font-family:ui-monospace,monospace}
+.calForm #cron-example,.calForm #cron-zone{display:block;margin-top:5px}
 @media(max-width:520px){.calForm .calTypes span{flex-direction:column;min-height:72px}}
 #planner [hidden],.calDialog [hidden]{display:none!important}
 @container calendar (max-width:940px){

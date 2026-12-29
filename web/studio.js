@@ -6,7 +6,7 @@ const active=()=>cfg().active&&cfg().profile&&cfg().model
 let platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'),telegram:'Telegram'}
 translations.push(()=>{platforms={weixin:msg('ui.wechat'),feishu:msg('ui.feishu'),telegram:'Telegram'}})
 const act=(x,label,cls='link',value='')=>`<button type="button" class="${cls}" data-x="${x}" data-v="${esc(value)}">${label}</button>`
-const field=(label,k,v='',ph='',type='text',required=true)=>`<label>${label}<input ${type==='password'?secretAttrs:`type="${type}" autocomplete="off"`} name="${k}"  value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''}></label>`
+const field=(label,k,v='',ph='',type='text',required=true,maxLength='')=>`<label>${label}<input ${type==='password'?secretAttrs:`type="${type}" autocomplete="off"`} name="${k}"  value="${esc(v)}" placeholder="${esc(ph)}" ${required?'required':''} ${maxLength?`maxlength="${maxLength}"`:''}></label>`
 const portrait=(p=cfg().profile)=>`<img class="portrait" alt="" src="${esc(p?.avatar||'/hermes.png')}">`
 const workPortrait=(src=cfg().workAvatar)=>`<span class="workPortrait${src?' customPhoto':''}">${portrait({avatar:src})}<i>${icon('settings',12)}</i></span>`
 const workLauncher=()=>`<button type="button" class="orb" data-x="float" aria-label="${esc(cfg().workName||msg('ui.role_workbench'))}">${workPortrait()}</button>`
@@ -45,7 +45,7 @@ function memberTile(item){
  const status=item.assistant&&!item.status?("<span id=\"connection\" class=\"state wait\">"+msg('ui.checking')+"</span>"):
    `<span class="state ${item.status==='offline'?'bad':item.status==='busy'?'doing':item.status==='idle'?'idle':''}">${({busy:msg('ui.working'),idle:msg('ui.idle'),paused:msg('hub.paused'),waiting:msg('hub.waiting'),offline:msg('ui.offline')})[item.status]||msg('ui.unknown')}</span>`
  const content=`${photo}<span class="memberInfo">
- <span class="memberName"><b title="${name}">${name}</b><small>${platform}</small></span>
+ <span class="memberName"><b title="${name}">${name}</b>${platform&&platform!==name?`<small>${platform}</small>`:''}</span>
  <span class="memberDetail" title="${detail}">${detail}</span></span>${status}`
  const row=item.assistant
   ?`<button class="memberLine" type="button" data-x="chat" title="${msg('ui.open_chat')}" aria-label="${msg('ui.open_named_chat',{name})}">${content}</button>`
@@ -267,15 +267,17 @@ async function setupView(which,role='',valid=()=>true,nextState=state){
  const titles={profile:msg(wizard?'ui.meet_your_assistant':'ui.profile'),model:wizard?msg('ui.model_settings'):workFeatures().model?.name,channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
  const tip={profile:msg(wizard?'ui.workspace_default':'ui.shared_address'),model:cfg().active&&cfg().model?'':msg(cfg().active?'ui.models_tip':'ui.knowledge_tip'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
  const body={profile:profileForm,model:modelPanel,channels:channelForm,install:progressForm}[which]()
- page(`<div id="start" class="scenic">${morningSky}<div class="wrap"><div class="art">${brand}${lakeLight}</div><div class="flow setup">
- <div class="row subtle">${wizard?msg('ui.setup'):msg(which==='model'?'ui.settings':'ui.set_up_assistant_2')}${wizard?logout:act('manage',msg(view==='team'?'ui.back_to_agent':'ui.back_to_settings'))}</div>
- <div class="main">${wizard?setupSteps(['install','profile','model','channels'].indexOf(which)+1):''}
- <h1>${titles[which]}</h1><p class="lead" ${tip[which]?'':'hidden'}>${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
- </div></div></div>`,titles[which])
- const actions=$('.setup .actions')
- if(actions)actions.before($('#error'))
+ if(!wizard)showStudioSettings(titles[which],tip[which],body)
+ else{
+  page(`<div id="start" class="scenic">${morningSky}<div class="wrap"><div class="art">${brand}${lakeLight}</div><div class="flow setup">
+  <div class="row subtle">${msg('ui.setup')}${logout}</div>
+  <div class="main">${setupSteps(['install','profile','model','channels'].indexOf(which)+1)}
+  <h1>${titles[which]}</h1><p class="lead" ${tip[which]?'':'hidden'}>${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
+  </div></div></div>`,titles[which])
+  $('.setup .actions')?.before($('#error'))
+ }
  if(which==='install')return progress()
- if(which==='profile'){renderPhoto('personal');renderPhoto('work');$('[name=call]').maxLength=50}
+ if(which==='profile')initProfileForm()
  if(which==='model'){
   refreshModels()
   return modelTarget(role)
@@ -285,6 +287,50 @@ async function setupView(which,role='',valid=()=>true,nextState=state){
   $('#authPanel').bindings={...cfg().bindings}
   return pollChannels()
  }
+}
+function showStudioSettings(title,tip,html){
+ let dialog=$('#studioSettingsDialog')
+ const alert=$('#error')
+ if(!dialog){
+  dialog=document.createElement('dialog')
+  dialog.id='studioSettingsDialog'
+  dialog.dataset.studioSettings=''
+  dialog.setAttribute('aria-labelledby','studioSettingsTitle')
+  dialog.oncancel=e=>{e.preventDefault();closeStudioSettings().catch(error)}
+  dialog.onclose=()=>removeStudioSettings(dialog)
+  root.append(dialog)
+ }
+ alert?.remove()
+ dialog.innerHTML=`<header class="row"><h2 id="studioSettingsTitle">${esc(title)}</h2>
+ <button type="button" class="toggle" data-x="closeStudioSettings" aria-label="${msg('ui.close')}">${icon('close',18)}</button></header>
+ <div class="studioSettingsBody"><p class="lead" ${tip?'':'hidden'}>${esc(tip)}</p>${html}</div>`
+ if(alert){
+  alert.hidden=true
+  const content=dialog.querySelector('.studioSettingsBody')
+  const actions=content.querySelector('.actions')
+  if(actions)actions.before(alert)
+  else content.append(alert)
+ }
+ if(!dialog.open)dialog.showModal()
+ else dialog.querySelector('[data-x=closeStudioSettings]').focus()
+}
+function removeStudioSettings(dialog){
+ if(!dialog.isConnected||dialog.open)return
+ const note=dialog.querySelector('#error')
+ if(note){
+  note.hidden=true
+  $('#desk main>.mobile')?.after(note)
+ }
+ dialog.dispatchEvent(new Event('studio-settings-closed'))
+ dialog.remove()
+}
+async function closeStudioSettings(){
+ const dialog=$('#studioSettingsDialog')
+ if(!dialog?.open||$('#authPanel')?.dataset.busy)return
+ if(dirtyForms(dialog.querySelectorAll('form'))&&!await canLeave())return
+ if(!dialog.open)return
+ dialog.close()
+ removeStudioSettings(dialog)
 }
 function progressForm(){return `<div id="installStatus"></div><div class="row actions">${act('disable',msg('ui.skip_for_now'))}</div>`}
 async function progress(){
@@ -311,11 +357,14 @@ async function go(step){
  await studio('go',{step});return load()
 }
 function formEnd(prev,label){
- return `<div class="row actions">${state.step!=='home'?act('edit',msg('ui.back'),'link',prev):act('manage',msg('ui.cancel'))}<button class="primary" type="submit">${label}</button></div>`
+ return `<div class="row actions">${state.step!=='home'?act('edit',msg('ui.back'),'link',prev):act('closeStudioSettings',msg('ui.cancel'))}<button class="primary" type="submit">${label}</button></div>`
+}
+function editableAvatar(picture){
+ return `${picture}<span class="photoEdit" aria-hidden="true">${icon('compose',12)}</span>`
 }
 function avatarButton(id,picture){
  const name=id==='personal'?msg('ui.personal'):id==='work'?msg('ui.role_workbench'):id.split(':')[0]
- return `<button type="button" class="avatarButton" data-x="chooseAvatar" data-v="${esc(id)}" aria-label="${esc(name)} · ${msg('ui.profile_picture')}" title="${msg('ui.profile_picture')}">${picture}</button>`
+ return `<button type="button" class="avatarButton" data-x="chooseAvatar" data-v="${esc(id)}" aria-label="${esc(name)} · ${msg('ui.profile_picture')}">${editableAvatar(picture)}</button>`
 }
 function memberPicture(kind,id,editable=false){
  const key=id||(kind==='grok'&&grokAgent?'grok:'+grokAgent:state?.avatarIds?.[kind])
@@ -326,8 +375,8 @@ function memberPicture(kind,id,editable=false){
 function renderPhoto(who){
  const work=who==='work',src=work?workAvatar:avatar
  const slot=$('#photo-'+who),picture=work?workPortrait(src):portrait({avatar:src})
- if(!slot.firstElementChild)slot.innerHTML=avatarButton(who,'')
- slot.firstElementChild.innerHTML=picture+'<span class="photoEdit">'+icon('compose',20)+'</span>'
+ if(!slot.firstElementChild)slot.innerHTML=avatarButton(who,picture)
+ else slot.firstElementChild.innerHTML=editableAvatar(picture)
 }
 let draftPhotos={}
 function profileForm(){
@@ -335,20 +384,51 @@ function profileForm(){
  const p=cfg().profile||{}
  avatar=p.avatar||''
  workAvatar=cfg().workAvatar||''
- const section=(who,title,key,value,styleKey,style,hint)=>`<div role="group" class="personaFields" aria-label="${msg(title)}">
+ const section=(who,key,value,styleKey,style,hint)=>`<div role="tabpanel" class="personaFields" id="profilePanel-${who}" aria-labelledby="profileTab-${who}" ${who==='work'?'hidden':''}>
   <div class="personaRow">
    <div class="photoSlot" id="photo-${who}"></div>
-   <label>${msg(title)}<input name="${key}" autocomplete="off" maxlength="28" value="${esc(value)}" placeholder="${msg('ui.name_your_assistant')}" ${key==='name'?'required':''}></label>
+   <label>${msg('ui.assistant_name')}<input name="${key}" autocomplete="off" maxlength="28" value="${esc(value)}" placeholder="${msg('ui.name_your_assistant')}" ${key==='name'?'required':''}></label>
   </div>
   <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="${styleKey}" rows="3" maxlength="1600" placeholder="${esc(msg(hint))}">${esc(style)}</textarea></label>
  </div>`
- const personal=section('personal','ui.personal','name',p.name||'Hermes','style',p.style,'ui.for_example_start_with_the_answer_and')
- const work=section('work','ui.role_workbench','workName',cfg().workName??msg('ui.role_workbench'),'workStyle',cfg().workStyle,'ui.workspace_default')
+ const personal=section('personal','name',p.name||'Hermes','style',p.style,'ui.for_example_start_with_the_answer_and')
+ const work=section('work','workName',cfg().workName??msg('ui.role_workbench'),'workStyle',cfg().workStyle,'ui.workspace_default')
  return `<form autocomplete="off" data-form="profile" class="studioForm">
  ${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
- ${personal}
- ${state.step==='home'?work:`<details class="workCustomization"><summary>${msg('ui.customize_workspace')}${icon('expand',16)}</summary>${work}</details>`}
+ <div class="personaTabs" role="tablist" aria-label="${esc(msg('ui.assistant_personalization'))}">
+  <button type="button" role="tab" id="profileTab-personal" aria-controls="profilePanel-personal" aria-selected="true">${msg('ui.personal')}</button>
+  <button type="button" role="tab" id="profileTab-work" aria-controls="profilePanel-work" aria-selected="false" tabindex="-1">${msg('ui.role_workbench')}</button>
+ </div>
+ ${personal}${work}
  ${formEnd('choose',state.step==='home'&&cfg().model?msg('ui.save'):msg('ui.next'))}</form>`
+}
+function initProfileForm(){
+ renderPhoto('personal');renderPhoto('work')
+ const form=$('[data-form=profile]')
+ form.elements.call.maxLength=50
+ const tabs=[...form.querySelectorAll('[role=tab]')]
+ const select=tab=>{
+  for(const button of tabs){
+   const active=button===tab
+   button.tabIndex=active?0:-1
+   button.setAttribute('aria-selected',String(active))
+   document.getElementById(button.getAttribute('aria-controls')).hidden=!active
+  }
+ }
+ for(const [i,tab] of tabs.entries()){
+  tab.onclick=()=>select(tab)
+  tab.onkeydown=e=>{
+   if(!['ArrowLeft','ArrowRight','Home','End'].includes(e.key))return
+   e.preventDefault()
+   const next=tabs[e.key==='Home'?0:e.key==='End'?tabs.length-1:(i+1)%tabs.length]
+   select(next)
+   next.focus()
+  }
+ }
+ form.addEventListener('invalid',e=>{
+  const panel=e.target.closest('[role=tabpanel]')
+  if(panel?.hidden)select(tabs.find(tab=>tab.getAttribute('aria-controls')===panel.id))
+ },true)
 }
 let loginNonce=''
 function providerEntry(p){return meta.catalog?.[p]}
@@ -404,7 +484,7 @@ function modelPanel(){
   const status=follow?msg('ui.follow_main')+' · '+(a.model?.id||msg('ui.not_configured')):
    m?(main?'':msg('ui.fixed_model')+' · ')+providerName(m.provider)+' · '+m.id:
    msg(main?'ui.not_configured':k==='fallback'?'ui.no_backup_model':'ui.native_auto')
-  const action=act('role',msg(m?'ui.role_change':'ui.role_set'),main&&!m?'primary':'softBtn',k)
+  const action=act('role',msg(m?'ui.role_change':'ui.role_set'),main?'softBtn modelMainAction':'softBtn',k)
   return `<div class="roleItem" data-model-role="${esc(k)}"><div><b>${targets[k]}</b><small>${esc(status)}</small></div>${action}</div>`
  }
  const extra=Object.keys(targets).filter(k=>!['main','workbench','search','extract'].includes(k))
@@ -412,7 +492,7 @@ function modelPanel(){
  <h2>${msg('ui.assistant_group')}</h2>${extra.length?act('modelRoles',msg('ui.model_roles'),'softBtn'):''}</div>
  ${item('main')}${targets.workbench?item('workbench'):''}${extra.length?`<template id="extraModelRoles">${extra.map(item).join('')}</template>`:''}`:''
  const back=wizard?act('edit',msg('ui.back'),'link',a.active?'profile':'choose'):''
- const next=wizard?act('edit',msg('ui.next'),'primary',a.active?'channels':'check'):act('manage',msg('ui.done'),'primary')
+ const next=wizard?act('edit',msg('ui.next'),'primary',a.active?'channels':'check'):act('closeStudioSettings',msg('ui.done'),'primary')
  const usage=!wizard&&typeof Portal.usageSummary==='function'?`<section class="modelUsage"><div class="row"><b>${msg('ui.usage_week')}</b>${act('viewUsage',msg('ui.usage_open'))}</div><div id="usageSummary" role="status">${msg('ui.checking_2')}</div></section>`:''
  return `<div id="modelPanel">${usage}${hermes}<h2>${msg('ui.knowledge_group')}</h2>${vectorRow()}
  <div class="roleItem" data-model-role="extract"><div><b>${targets.extract}</b><small id="extractStatus" role="status">${msg('ui.checking_2')}</small></div>
@@ -454,19 +534,26 @@ async function refreshModels(){
   if(!status.isConnected)return
   status.dataset.mode=info.mode
   const mode=info.mode==='follow'&&cfg().active?'ui.follow_main':info.mode==='fixed'?'ui.fixed_model':'ui.not_configured'
-  const note=info.incompatible?'ui.extraction_incompatible':info.paused&&mode!=='ui.not_configured'?'ui.extraction_paused':''
-  status.textContent=[msg(mode),info.modelId,note&&msg(note)].filter(Boolean).join(' · ')
+  const note=info.incompatible?extractionWarning():info.paused&&mode!=='ui.not_configured'?msg('ui.extraction_paused'):''
+  status.textContent=info.incompatible?note:[msg(mode),info.modelId,note].filter(Boolean).join(' · ')
   status.classList.toggle('modelWarning',!!note)
   status.closest('.roleItem').querySelector('button').textContent=msg(info.model?'ui.role_change':'ui.role_set')
  }catch(e){status.textContent=e.message}
 }
+function extractionWarning(){
+ const signedIn=providerEntry(cfg().model?.native)?.mode==='device'
+ return msg(signedIn?'ui.extraction_subscription':'ui.extraction_incompatible')
+}
+function modelDialogMarkup(heading,title,close,contents){
+ return `<div class="row modelDialogHeader"><h2 id="${heading}">${title}</h2>${close}</div>
+ <div class="pickModel">${contents}</div>`
+}
 function roleDialog(role,html){
  $('.roleModal:not([open])')?.onclose()
  const d=document.createElement('dialog')
- d.className='roleModal'
+ d.className='roleModal modelDialog'
  d.setAttribute('aria-labelledby','modelDialogTitle')
- d.innerHTML=`<div class="row"><h2 id="modelDialogTitle">${roleLabel(role)}</h2>${act('roleBack','×','toggle')}</div>
- <div class="pickModel">${html}</div>`
+ d.innerHTML=modelDialogMarkup('modelDialogTitle',role==='main'?msg('ui.main_model_short'):roleLabel(role),act('roleBack','×','toggle'),html)
  d.querySelector('[data-x=roleBack]').setAttribute('aria-label',msg('ui.close'))
  root.append(d);modelRole=role
  d.append($('#error'))
@@ -491,7 +578,7 @@ async function chooseRole(role){
   if(info.mode==='follow'&&!info.canFollow&&cfg().active)options.unshift(['follow',msg('ui.follow_main')+' · '+msg(info.incompatible?'ui.extraction_unavailable':'ui.not_configured')])
   const d=roleDialog(role,`<label>${msg('ui.extraction_model')}<select id="extractChoice">${options.map(([k,v])=>
    `<option value="${esc(k)}" ${k===selected?'selected':''}>${esc(v)}</option>`).join('')}</select></label>
-   ${info.incompatible?`<small>${msg('ui.extraction_incompatible')}</small>`:''}
+   ${info.incompatible?`<small>${extractionWarning()}</small>`:''}
    <small>${msg('ui.extraction_note')}</small>
    <div class="row">${act('roleNew',msg('ui.configure_new'),'softBtn')}${act('saveExtract',msg('ui.save'),'primary')}</div>`)
   const select=d.querySelector('select')
@@ -592,7 +679,8 @@ async function saveModel(button,data){
 function rolesUpdated(updated){
  Object.assign(state,updated)
  const role=modelRole,offset=$('#roles')?.scrollTop
- if(cfg().active&&cfg().model)$('.setup .lead').hidden=true
+ const lead=$('.setup .lead,#studioSettingsDialog .lead')
+ if(lead&&cfg().active&&cfg().model)lead.hidden=true
  const d=$('.roleModal:not(.auxModels)')
  if(d){d.close();d.onclose()}
  const group=$('.auxModels')
@@ -610,6 +698,9 @@ function modelData(f){
  if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
  return {...data,role:modelRole,...(modelRole==='extract'?{mode:'fixed'}:{})}
 }
+const modelEndpointField=name=>field(msg('ui.model_endpoint'),name,'','https://api.example.com/v1','url',false)
+const modelIdField=(name,maxLength='')=>field(msg('ui.model_id'),name,'',msg('ui.enter_model_id'),'text',false,maxLength)
+const modelKeyField=name=>field(msg('ui.api_key'),name,'','','password',false)
 function modelForm(){
  const native=modelRole==='extract'?[]:Object.entries(meta.catalog||{})
  const groups=[[msg('ui.sign_in_2'),'device'],[msg('ui.api_key'),'key'],[msg('ui.external_setup_required'),'external']]
@@ -621,12 +712,12 @@ function modelForm(){
  return `<form autocomplete="off" data-form="model" class="studioForm">
  <small>${msg(modelRole==='extract'?'ui.extraction_note':'ui.model_test')}</small>
  <label>${msg('ui.provider')}<select name="provider">${list}<optgroup label="${msg('ui.compatible_endpoint')}">${compatible.map(k=>`<option value="${esc(k)}">${esc(providerName(k))}${Object.values(cfg().refs||{}).some(r=>r.url===meta.providers[k])?msg('ui.saved_endpoint'):''}</option>`).join('')}<option value="自定义">${msg('ui.custom')}</option></optgroup></select></label>
- <div id="endpoint">${field(msg('ui.openai_compatible_base_url'),'url','','https://…/v1','url',false)}</div>
+ <div id="endpoint">${modelEndpointField('url')}</div>
  <label id="listed">${msg('ui.model')}<select id="modelList"></select></label>
- <div id="manual">${field(msg('ui.model_id'),'model','',msg('ui.enter_model_id'))}</div>
+ <div id="manual">${modelIdField('model')}</div>
  <div id="accountAccess"></div>
- <div id="refPicker"></div><div id="addKey">${field(msg('ui.credential_name_optional'),'label','',msg('ui.personal_account'),'text',false)}
- ${field(msg('ui.api_key'),'key','',msg('ui.only_for_this_provider'),'password',false)}</div>
+ <div id="refPicker"></div><div id="addKey">${modelKeyField('key')}
+ ${field(msg('ui.credential_name_optional'),'label','',msg('ui.personal_account'),'text',false)}</div>
  <div id="compatiblePicker"></div><div id="removeRef"></div><div class="row actions">${act('roleBack',msg('ui.cancel'),'softBtn')}<button type="submit" class="primary">${msg('ui.verify_and_save')}</button></div></form>`
 }
 function initModel(changed=false){
@@ -666,6 +757,7 @@ function initModel(changed=false){
 function selectModel(){
  const input=$('[name=model]'),list=$('#modelList')
  input.disabled=$('#manual').hidden=!!list.value
+ input.required=!input.disabled
 }
 function updateRefs(){
  const f=$('form[data-form=model]'),p=f.provider.value
@@ -734,7 +826,17 @@ async function signIn(){
   if(!box.isConnected)return cancelLogin()
   let result
   try{result=await studio('device-status',{nonce:r.nonce})}
-  catch(e){submit.disabled=false;throw e}
+  catch{
+   if(loginNonce!==r.nonce||!box.isConnected)return
+   const message=document.createElement('div'),retry=document.createElement('button')
+   retry.type='button'
+   retry.className='link'
+   retry.textContent=msg('ui.check_again')
+   retry.addEventListener('click',()=>{message.remove();poll().catch(error)},{once:true})
+   message.append(msg('ui.authorization_check_failed'),' ',retry)
+   box.append(message)
+   return
+  }
   if(loginNonce!==r.nonce)return
   if(result.state==='pending')return setTimeout(()=>poll().catch(error),2000)
   loginNonce=''
@@ -753,7 +855,7 @@ function channelForm(){
  ${opts.map(k=>`<label>${platforms[k]}<input type="checkbox" role="switch" data-home="${k}" ${cfg().homes?.[k]?'checked':''}></label>`).join('')}</section>`:''}
  <label ${opts.length?'':'hidden'}>${msg('ui.send_notifications_to')}<select id="notify"><option value="">${msg('ui.web_only')}</option>${opts.map(k=>`<option value="${k}" ${cfg().notify===k?'selected':''}>${platforms[k]}</option>`).join('')}</select></label>
  <div id="testSend" ${cfg().notify?'':'hidden'}><small id="sendResult" role="status" hidden></small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
- <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',state.step==='home'?msg('ui.done'):msg(opts.length?'ui.connect_members':'join.web'),'primary')}</div>`
+ <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',msg(state.step==='home'?'ui.done':'ui.next'),'primary')}</div>`
 }
 const bindingFor=platform=>$('#authPanel')?.bindings?.[platform]||''
 function gateChannels(){
@@ -1004,7 +1106,7 @@ function assistantPage(){
  const bubble=$('.bubble')
  const reference=topicSelection.get($('.composer'))
  const object=reference?.object||currentObject(),{previous,feedback}=guides.get(current)||{}
- const descriptions=httpSite()?{server:msg('ui.http_guidance')}:undefined
+ const descriptions=httpSite()?{server:msg('ui.http_guidance')}:cloudMembersRestricted()?{team:msg('api.paperclip_url')}:undefined
  const info=JSON.stringify({actions,descriptions,view:key,name,lang:locale,object,previous,feedback,overlay:bubble?position(bubble):null,sections})
  return {name,info,object,reference}
 }
@@ -1161,7 +1263,7 @@ function groupRows(){
  }
  syncRail()
 }
-function dateStr(t){return new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,hour12:false})}
+function dateStr(t){return new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,hourCycle:'h23'})}
 function syncRail(){
  const open=!!$('.chatShell .rail')?.getClientRects().length
  for(const b of document.querySelectorAll('.chatShell [data-x=rail]')){
@@ -1190,7 +1292,7 @@ function composer(){
 
  if(thread?.unconfirmed)body+='<div class="mine">'+esc(thread.unconfirmed)+'</div>'
  if(waiting)body+=`<div class="mine">${esc(sentText)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
- if(!body)body=floating?`<div class="welcome">${chatPortrait()}<h2>${msg('ui.hi_im')}${esc(chatName())}</h2></div>`:`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
+ if(!body&&!floating)body=`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
  return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" data-id="${esc(current)}" class="composer">
  <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}"></textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
@@ -1281,12 +1383,12 @@ async function jump(fresh=false,promote=false,confirmed=false){
  if(box?.isConnected)box.querySelector('.composer textarea')?.focus()
 }
 function lockedMember(key,id){
- if(key!=='team'||!id||!httpSite())return false
+ if(key!=='team'||!id)return false
  const platform=id.split(':',1)[0]
- return platform==='codex'||Object.hasOwn(providers,platform)
+ return platform==='codex'?memberRestricted():Object.hasOwn(providers,platform)&&cloudMembersRestricted()
 }
 function pageActions(){
- return Object.fromEntries(workEntries().filter(({target})=>!lockedMember(...target.split(':'))).map(({target,name})=>[target,name]))
+ return Object.fromEntries(workEntries().map(({target,name})=>[target,name]))
 }
 // Session-local references only. No form values, transcripts or provider responses.
 const guides=new Map(),topicSelection=new WeakMap()
@@ -1432,19 +1534,22 @@ function currentObject(){
  if(located?.node.isConnected&&view!=='office'&&!located.node.closest('dialog:not([open])'))return located.object
  return null
 }
-function unsavedPage(){
- if(window.Portal?.dirty?.())return true
- return [...document.querySelectorAll('main form,.setup form')].some(form=>{
+function dirtyForms(forms){
+ return [...forms].some(form=>{
   if(form.matches('.composer,#aSearch,[role=search]'))return false
   if(form.dataset.form==='profile'&&(avatar!==(cfg().profile?.avatar||'')||workAvatar!==(cfg().workAvatar||'')))return true
   return [...form.elements].some(el=>{
    if(el.matches('button,[type=hidden],[type=submit],[type=search]'))return false
+   if(el.matches('input[type=file][data-staged]'))return true
    if(el.matches('select'))return [...el.options].some(o=>o.defaultSelected)?
     [...el.options].some(o=>o.defaultSelected!==o.selected):el.selectedIndex>0
    return el.matches('[type=checkbox],[type=radio]')?el.checked!==el.defaultChecked:
     el.matches('input,textarea')&&el.value!==el.defaultValue
   })
  })
+}
+function unsavedPage(){
+ return !!window.Portal?.dirty?.()||dirtyForms(document.querySelectorAll('main form,.setup form,#studioSettingsDialog form'))
 }
 function editingPage(){return !!$('dialog[open]')||unsavedPage()}
 async function canLeave(){
@@ -1539,9 +1644,9 @@ async function showPanel(value,fromReply=false,back=null){
   if(backButton)backButton.textContent=msg('ui.back')
   backSteps.push(previous)
   if(backSteps.length>10)backSteps.shift()
- }else if(!back&&!fromReply)backSteps=[]
+ }else if(!back&&!fromReply&&!item.open)backSteps=[]
  returnControl()
- const modal=$('dialog:modal')
+ const modal=target?.closest('dialog:modal')||$('dialog:modal')
  // A native detail dialog owns its read error and retry. Never invent a missing item on top.
  if(!target&&modal&&modal!==priorModal&&['pending','approval','task'].includes(key))
   target=modal.querySelector('[data-hub=retry]')?.closest('.hDialogBody')
@@ -1563,8 +1668,8 @@ function mountBubble(){
  if(!$('#float'))root.insertAdjacentHTML('beforeend','<div id="float"></div>')
  const controls=[['pageBack','←','back'],['recentChats',icon('clock',18),'history'],['new','＋','new_chat_2'],['expand-chat','↗','open_in_chats'],['min','×','collapse']]
  $('#float').innerHTML=`<div class="bubble"><div class="row">${heading()}<div>${controls.map(([k,mark])=>act(k,mark,'toggle')).join('')}</div></div>
- <section id="recentChats" hidden><h2>${msg('ui.history')}</h2>
- <div>${icon('search',16)}<input type="search" autocomplete="off" id="recentFilter" placeholder="${msg('ui.search_chats')}" aria-label="${msg('ui.search_chats')}"></div>
+ <section id="recentChats" hidden><header class="row"><h2>${msg('ui.history')}</h2>${act('closeRecent',msg('ui.back_to_chats'),'link')}</header>
+ <div class="recentSearch">${icon('search',16)}<input type="search" autocomplete="off" id="recentFilter" placeholder="${msg('ui.search_chats')}" aria-label="${msg('ui.search_chats')}"></div>
  <div id="recentItems" aria-live="polite"></div></section><div id="conversation"></div></div>`
  $('.bubble').querySelectorAll('.toggle').forEach((el,i)=>{
   el.title=msg('ui.'+controls[i][2]);el.setAttribute('aria-label',el.title)
@@ -1583,11 +1688,11 @@ function hideRecent(focus=true){
  $('#recentChats').hidden=true
  $('[data-x=recentChats]').setAttribute('aria-expanded','false')
  $('#conversation').hidden=false
- if(focus)$('.composer textarea')?.focus()
+ if(focus)$('[data-x=recentChats]')?.focus()
 }
 function renderRecent(items){
  const query=$('#recentFilter').value.trim().toLowerCase()
- const fmt=new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hour12:false})
+ const fmt=new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
  $('#recentItems').innerHTML=items.filter(c=>!c.archived&&
    [c.title,c.folder].some(v=>(v||'').toLowerCase().includes(query))).map(c=>{
   const active=c.id===current
@@ -1613,7 +1718,10 @@ async function toggleRecent(b){
   if(!panel.isConnected||panel.hidden)return
   input.oninput=()=>renderRecent(items)
   renderRecent(items)
- }catch(e){if(panel.isConnected)hideRecent();throw e}
+ }catch(e){
+  if(!panel.isConnected||panel.hidden)return
+  $('#recentItems').innerHTML=`<p role="alert">${esc(e.message)}</p>${act('retryRecent',msg('ui.check_again'),'softBtn')}`
+ }
 }
 async function resumeRecent(id){
  if(current===id)return hideRecent()
@@ -1672,6 +1780,11 @@ async function chatAction(k,id,b){
  }
  if(k==='pageAction')return navigateReply(id,current,[...$('.history').querySelectorAll('.reply')].indexOf(b.closest('.reply')))
  if(k==='rail'){$('.chatShell').classList.toggle('flip');syncRail();return}
+ if(k==='closeRecent')return hideRecent()
+ if(k==='retryRecent'){
+  hideRecent(false)
+  return toggleRecent($('[data-x=recentChats]'))
+ }
  if(k==='returnSending'){
   if(!id||id!==sending)return
   if(persona()===sendingPersona)return openChat(id)
@@ -1744,6 +1857,7 @@ async function runX(b){
  if(k==='viewUsage')return Portal.usage()
  if(k==='modelRoles')return openAuxModels()
  if(k==='listCompatible')return listCompatible(b)
+ if(k==='closeStudioSettings')return closeStudioSettings()
  if(k==='cancelKey'){
   const f=b.closest('form')
   f.ref.value=f.lastRef
@@ -1754,7 +1868,7 @@ async function runX(b){
  if(k==='manage')return manage()
  if(k==='edit'){
    if(state.step==='home'&&!['install','profile','choose'].includes(id))return showPanel(id)
-   if(floating)await closeFloat()
+   if(floating&&state.step!=='home')await closeFloat()
    if(id==='install')return setupView('install')
    if(id==='choose')return go('choose')
    if(id==='model'&&cfg().active&&!cfg().profile)return setupView('profile')
@@ -1836,7 +1950,7 @@ async function runX(b){
    }finally{delete b.dataset.pending}
   })
  }
- if(k==='done')return state.step==='home'?manage():go('check')
+ if(k==='done')return state.step==='home'?closeStudioSettings():go('check')
  return chatAction(k,id,b)
 }
 function photoDialog(who){
@@ -1977,7 +2091,7 @@ function photoDialog(who){
     else if(who==='work')cfg().workAvatar=src
     else (state.avatars??={})[who]=src
     for(const node of root.querySelectorAll('.avatarButton')){
-     if(node.dataset.v===who)node.innerHTML=who==='personal'?portrait():who==='work'?workPortrait():memberPicture(kind,who)
+     if(node.dataset.v===who)node.innerHTML=editableAvatar(who==='personal'?portrait():who==='work'?workPortrait():memberPicture(kind,who))
     }
    }catch(e){
     controls.forEach(b=>b.disabled=false)

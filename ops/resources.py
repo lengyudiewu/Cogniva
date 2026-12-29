@@ -175,7 +175,7 @@ def first_group(rules, name, kind, source, fallback=0):
     return fallback
 
 
-def upload(db, name, content, source="upload"):
+def upload(db, name, content, source="upload", group=None):
     name = file_name(name)
     ensure(isinstance(content, bytes) and 0 < len(content) <= MAX_FILE, "api.length")
     ensure(isinstance(source, str) and source in SOURCES, "api.invalid")
@@ -183,9 +183,11 @@ def upload(db, name, content, source="upload"):
            "api.resource_private")
     digest = hashlib.sha256(content).hexdigest()
     lock(db)
-    old = db.execute("SELECT id,location,removed,name FROM resource_files WHERE digest=?", (digest,)).fetchone()
+    old = db.execute("SELECT id,location,removed,name,kind,folder FROM resource_files WHERE digest=?", (digest,)).fetchone()
     if old and source=="avatar":
         ensure(extension(old["name"]) in AVATAR_EXTENSIONS, "api.avatar_conflict")
+    if not old and group is not None:
+        group = target_group(db, group)
     location = old["location"] if old else current_location(db)
     try:
         place(object_path(location, digest), digest, lambda stream: stream.write(content))
@@ -194,13 +196,15 @@ def upload(db, name, content, source="upload"):
     if old:
         if old["removed"]:
             db.execute("UPDATE resource_files SET removed=NULL WHERE id=?", (old["id"],))
-        return {"id": old["id"], "reused": True}
+        return {"id": old["id"], "reused": True, "name": old["name"],
+                "type": old["kind"], "group": old["folder"]}
     kind = category(name)
-    group = first_group(db.execute("SELECT * FROM resource_rules ORDER BY id"), name, kind, source)
+    if group is None:
+        group = first_group(db.execute("SELECT * FROM resource_rules ORDER BY id"), name, kind, source)
     result = db.execute("""INSERT INTO resource_files(digest,name,size,kind,folder,location,source,created)
                            VALUES(?,?,?,?,?,?,?,?)""",
                         (digest, name, len(content), kind, group, location, source, int(time.time())))
-    return {"id": result.lastrowid, "reused": False}
+    return {"id": result.lastrowid, "reused": False, "name": name, "type": kind, "group": group}
 
 
 def content(db, id):
@@ -317,6 +321,11 @@ def tag(db, action, d):
     return {"id": id}
 
 
+def valid_rule(field, value):
+    return (field == "name" or field == "source" and value in SOURCES
+            or field == "type" and value in TYPES.keys() | {"other"})
+
+
 def rule(db, action, d):
     id = d.get("id")
     if action == "delete-rule":
@@ -324,8 +333,7 @@ def rule(db, action, d):
         db.execute("DELETE FROM resource_rules WHERE id=?", (id,))
         return {}
     field, value = d.get("field"), unique_name(d.get("value"))
-    ensure(field == "name" or field == "source" and value in SOURCES
-           or field == "type" and value in TYPES.keys() | {"other"}, "api.invalid")
+    ensure(valid_rule(field, value), "api.invalid")
     group = target_group(db, d.get("group"))
     if id is None:
         return {"id": db.execute("INSERT INTO resource_rules(field,value,target) VALUES(?,?,?)",
@@ -427,6 +435,9 @@ def preserve_objects():
 
 
 def handle(db, action, d):
+    if action == "retention":
+        import retention
+        return retention.settings(db, "resources", d)
     if action in {"storage", "purge"}:
         with preserve_objects():
             return dispatch(db, action, d)

@@ -9,6 +9,9 @@
 .hubControls button,.hHead button{height:36px}
 .hHead .hubControls{justify-content:flex-end}
 .hDash>section{position:relative;overflow:hidden;min-width:0}
+.hHomeAlert:not([hidden]){display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:12px;padding:9px 12px;border-radius:8px}
+.hDash.hInitialFailure{grid-template-rows:auto;align-content:start}
+.hDash.hInitialFailure>.trend,.hDash.hInitialFailure>.team,.hDash.hInitialFailure>.summary{display:none}
 .hDash h2{display:flex;align-items:center;gap:7px}
 .hDash .members{grid-template-rows:repeat(var(--rows,4),minmax(58px,1fr));overflow:auto;scrollbar-width:thin}
 .hDash .members:has(:nth-child(5)){grid-auto-rows:68px;grid-template-rows:none}

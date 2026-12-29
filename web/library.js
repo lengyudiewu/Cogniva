@@ -21,6 +21,63 @@ window.Library=(()=>{
  const button=(act,txt,glyph='',cls='',value='',extra='')=>`<button type="button" class="aBtn ${cls}" data-lib="${act}" data-val="${safe(value)}" ${extra}>${glyph?icon(glyph,16):''}${safe(txt)}</button>`
  const symbol=(a,key,ic,v='',cls='')=>button(a,'',ic,'aIcon '+cls,v,`aria-label="${safe(t(key))}" title="${safe(t(key))}"`)
  const pick=(k,items,current,label=k)=>`<select data-pick="${k}" aria-label="${safe(t(label))}">${items.map(i=>{const [v,s]=Array.isArray(i)?i:[i,known(i)];return `<option value="${safe(v)}" ${v===current?'selected':''}>${safe(s)}</option>`}).join('')}</select>`
+ function filePickerMarkup({accept='',multiple=false}={}){
+  return `<div class="aFilePicker" data-file-picker>
+   <input type="file" hidden accept="${safe(accept)}" ${multiple?'multiple':''}>
+   <button type="button" class="aFileDrop" data-file-browse>${icon('download',19)}<span>${t('dropFiles')}</span></button>
+   <ul data-file-list aria-live="polite" hidden></ul>
+   <p class="aFileIssue" role="alert" hidden></p>
+  </div>`
+ }
+ function mountFilePicker(node,{validate,onChange}={}){
+  const input=node.querySelector('input'),browse=node.querySelector('[data-file-browse]')
+  const choice=browse.querySelector('span'),list=node.querySelector('[data-file-list]'),alert=node.querySelector('.aFileIssue')
+  const unit=bytes=>new Intl.NumberFormat(locale,{style:'unit',unit:bytes>=1048576?'megabyte':bytes>=1024?'kilobyte':'byte',maximumFractionDigits:1})
+   .format(bytes/(bytes>=1048576?1048576:bytes>=1024?1024:1))
+  let files=[],caption=t('fileSelected')
+  function render(){
+   choice.textContent=files.length&&!input.multiple?t('replaceFile'):t('dropFiles')
+   list.hidden=!files.length
+   list.innerHTML=files.map((file,i)=>`<li>${icon('doc',17)}<div><strong>${safe(file.name)}</strong>
+    <small>${safe(unit(file.size))} · ${safe(caption)}</small></div><button type="button" class="aBtn aIcon" data-file-remove="${i}"
+    aria-label="${safe(t('removeFile',{name:file.name}))}" title="${safe(t('removeSelection'))}">${icon('close',16)}</button></li>`).join('')
+  }
+  function replace(next){
+   files=next
+   input.toggleAttribute('data-staged',!!files.length)
+   caption=t('fileSelected')
+   alert.hidden=true
+   render()
+  }
+  function add(incoming){
+   const next=[...incoming]
+   if(!next.length||node.inert)return
+   const warning=!input.multiple&&next.length!==1?t('pickSingle'):
+    next.some(file=>!file.size)?t('fileSelectionError'):next.map(file=>validate?.(file)).find(Boolean)
+   if(warning){alert.textContent=warning;alert.hidden=false;return}
+   replace(input.multiple?[...files,...next.filter(file=>!files.some(old=>
+    old.name===file.name&&old.size===file.size&&old.lastModified===file.lastModified))]:next)
+   onChange?.(files)
+  }
+  browse.onclick=()=>input.click()
+  input.onchange=()=>{const selected=[...input.files];input.value='';add(selected)}
+  list.onclick=e=>{
+   const remove=e.target.closest('[data-file-remove]')
+   if(!remove||node.inert)return
+   replace(files.filter((_,i)=>i!==Number(remove.dataset.fileRemove)))
+   onChange?.(files)
+   browse.focus()
+  }
+  node.ondragover=e=>{if(e.dataTransfer.types.includes('Files')){e.preventDefault();browse.classList.add('isDragging')}}
+  node.ondragleave=e=>{if(!node.contains(e.relatedTarget))browse.classList.remove('isDragging')}
+  node.ondrop=e=>{
+   if(!e.dataTransfer.files.length)return
+   e.preventDefault()
+   browse.classList.remove('isDragging')
+   add(e.dataTransfer.files)
+  }
+  return {files:()=>files.slice(),replace,status:text=>{caption=text;render()}}
+ }
  const title=row=>row.folder?known(row.title):row.uri?.includes('/compiled/briefing/')&&/^index$/i.test(row.title)?t('briefing'):row.title
  const kinds=['reference','knowledge','report','experience']
  const profiles=['personal','workbench','archive']
@@ -33,7 +90,7 @@ window.Library=(()=>{
   if(!when)return ''
   const date=new Date(when)
   if(isNaN(+date))return ''
-  return date.toLocaleString(locale,{timeZone:state.zone||undefined,year:full?'numeric':undefined,month:'short',day:'numeric',...(full?{hour:'2-digit',minute:'2-digit'}:{})})
+  return date.toLocaleString(locale,{timeZone:state.zone||undefined,year:full?'numeric':undefined,month:'short',day:'numeric',...(full?{hour:'2-digit',minute:'2-digit',hourCycle:'h23'}:{})})
  }
  const spinner=()=>`<div class="aLoading" role="status"><i></i>${t('loading')}</div>`
  window.addEventListener('resize',()=>{
@@ -64,7 +121,7 @@ window.Library=(()=>{
   if(!host)return
   const vault=view==='lock'
   S={lock:vault,role:'owner',author:'',shelf:'all',filter:'all',kind:'',sort:'newest',query:'',folder:'',trail:[],
-     page:1,size:20,hidden:innerWidth<1210,narrow:innerWidth<=840,graph:false,focus:'',selected:null,reading:false,detail:null,trailDoc:[]}
+     page:1,size:20,hidden:innerWidth<1210,narrow:innerWidth<=840,graph:false,focus:'',selected:null,reading:false,detail:null,trailDoc:[],treeExpanded:new Map()}
   host.onclick=click
   host.onchange=change
   host.onsubmit=e=>{e.preventDefault();e.stopPropagation(); const form=e.target
@@ -113,6 +170,7 @@ window.Library=(()=>{
  }
  function formDialog(name,fields,onSave,style='',save='save'){
   const box=dialog(name,`<form autocomplete="off">${fields}<footer>${button('cancel',t('cancel'))}<button class="aBtn isBlue" type="submit">${t(save)}</button></footer></form>`,style)
+  protectDraft(box,'[data-lib=cancel],[data-lib=dismiss]','textarea,[name=title],[name=vname],.secretGrid input:not([type=file]):not([type=checkbox])')
   box.querySelector('[data-lib=cancel]').onclick=()=>box.close()
   box.querySelector('form').onsubmit=e=>{
    e.preventDefault()
@@ -136,15 +194,25 @@ window.Library=(()=>{
    return button('shelf',S.lock?vLabel(k):shelfLabel(k,role),glyph,'treeItem '+(selected?'aSelected':''),v,`aria-pressed="${selected}"`)
   }).join('')
  }
+ function treeBranch(key,label,entries,selected=false,section=false,provider=''){
+  const open=S.treeExpanded.get(key)??selected
+  return `<details class="${section?'aTreeSection':'aTreeMember'}" data-branch="${key}" ${open?'open':''}>
+   <summary>${icon('expand',14)}<span>${safe(label)}</span>${provider?`<small>${safe(provider)}</small>`:''}</summary>${entries}</details>`
+ }
  function side(){
   if(S.hidden||S.graph)return ''
   let inner
   if(S.lock){
    inner=sideGroup(['all','stars'],'owner')+`<h3>${t('category')}</h3>`+sideGroup(Object.keys(S.data?.types||{}),'owner')+`<div class="aBottom">${sideGroup(['trash'],'owner')}</div>`
   }else{
-   inner=sideGroup(['all','stars','library','memory','notes','skills'],'owner')+Portal.profileBtn()+`<h3>${t('compiled')}</h3>`+sideGroup(derived,'owner')
-   inner+=`<h3>${t('taskSpaces')}</h3>`+learners.map(role=>`<details ${S.role===role?'open':''}><summary>${icon('expand',14)}${safe(t(role))}</summary>${sideGroup(['notebook','memory','peers','skills','sessions'],role)}</details>`).join('')
-   inner+=`<h3>${t('chatSpaces')}</h3>`+profiles.map(role=>`<details ${role===S.role?'open':''}><summary>${icon('expand',14)}${safe(roleLabel(role))}</summary>${sideGroup(role==='archive'?['sessions','memory','peers']:['memory','peers','skills','sessions'],role)}</details>`).join('')
+   const tasks=learners.map(role=>treeBranch(role,t(role),sideGroup(['notebook','memory','peers','skills','sessions'],role),S.role===role)).join('')
+   const chats=profiles.map(role=>treeBranch(role,roleLabel(role).replace(/ · Hermes$/,''),sideGroup(
+    role==='archive'?['sessions','memory','peers']:['memory','peers','skills','sessions'],role),
+    role===S.role,false,role==='archive'?'':'Hermes')).join('')
+   inner=sideGroup(['all','stars','library','memory','notes','skills'],'owner')+Portal.profileBtn()+
+    treeBranch('compiled',t('compiled'),sideGroup(derived,'owner'),derived.includes(S.shelf),true)+
+    treeBranch('taskSpaces',t('taskSpaces'),tasks,learners.includes(S.role),true)+
+    treeBranch('chatSpaces',t('chatSpaces'),chats,profiles.includes(S.role),true)
   }
   return `<div class="aFolders" aria-label="${t('category')}">${inner}</div>`
  }
@@ -163,6 +231,7 @@ window.Library=(()=>{
   const caption=S.lock?vLabel(S.filter):shelfLabel(S.shelf)
   const compact=S.graph?'':symbol('folders',key,'collapse')
   return `<div class="aBar">${compact}<b class="aCaption">${S.graph?t('graph'):safe(caption)}</b>
+   ${S.lock&&S.filter==='trash'?symbol('retention','retention','settings'):''}
    ${query?`<form id="aSearch" role="search">${icon('search',16)}<input type="search" name="query" value="${safe(S.query)}" placeholder="${t(search)}" aria-label="${t(search)}" maxlength="600" autocomplete="off"></form>`:''}
    <div class="aTools">${S.graph||S.query||S.shelf==='stars'?'':pick('sort',style,S.sort,'sort')}${viewButtons}</div></div>`
  }
@@ -218,6 +287,7 @@ window.Library=(()=>{
   const previousFolders=host.querySelector('.aFolders')
   if(previousFolders?.clientHeight)S.folderTop=previousFolders.scrollTop
   const previousShelf=previousFolders?.querySelector('[aria-pressed=true]')?.dataset.val
+  for(const branch of previousFolders?.querySelectorAll('[data-branch]')||[])S.treeExpanded.set(branch.dataset.branch,branch.open)
   host.className=(S.hidden||S.graph?'noFolders ':'')+(S.reading?'aReading ':'')+(S.narrow&&S.detail&&!S.graph?'aMobileArticle ':'')+(S.lock?'isVault ':'')+(S.graph?'isGraph':'')
   const hint=S.data?.partial&&S.data.items.length?'partialSearch':S.data?.direct?'otherHit':''
   host.innerHTML=top()+(hint&&!S.graph?`<div class="aHint" role="status">${t(hint)}</div>`:'')+`<div class="aWorkspace">${side()}<div class="aCenter">${bar()}${tabs()}<div class="aContent"></div>${S.data&&!S.graph?pager(S):''}</div></div>`
@@ -226,6 +296,9 @@ window.Library=(()=>{
    folders.scrollTop=S.folderTop||0
    const selected=folders.querySelector('[aria-pressed=true]')
    if(selected&&selected.dataset.val!==previousShelf){
+    for(let parent=selected.parentElement;parent&&parent!==folders;parent=parent.parentElement){
+     if(parent.matches('details'))parent.open=true
+    }
     const top=folders.getBoundingClientRect().top+folders.clientTop
     const rect=selected.getBoundingClientRect()
     const label=selected.closest('details')?.querySelector('summary')?.getBoundingClientRect()
@@ -416,7 +489,7 @@ window.Library=(()=>{
  function versionPage(r){
   const h=r.history
   const dates=h.items.map((v,i)=>{
-   const date=new Date(v.time).toLocaleString(locale,{timeZone:state.zone||undefined,dateStyle:'medium',timeStyle:'medium'})
+   const date=new Date(v.time).toLocaleString(locale,{timeZone:state.zone||undefined,dateStyle:'medium',timeStyle:'medium',hourCycle:'h23'})
    return [i,date+' · '+(i===1?t('previousSave'):i?t('earlier',{n:i}):t('current'))]
   })
   const body=h.diff!=null?changes(h.diff):`<div class="aBody">${markdown(h.content??r.content,r.uri,r.role,r.title)}</div>`
@@ -487,21 +560,53 @@ window.Library=(()=>{
  }
  function skillForm(){
   const el=formDialog(t('register'),`<p class="aHint">${t('skillShare')}</p>
-    <label class="aAttach">${icon('doc',16)}${t('chooseSkill')}<input type="file" accept=".md"></label>
+    ${filePickerMarkup({accept:'.md,text/markdown'})}
     <label>SKILL.md<textarea name="text" rows="12" required spellcheck="false" placeholder="${t('skillExample')}"></textarea></label>`,
     async d=>{
      const result=await send('register',d)
      if(!el.open||!S)return
      Object.assign(S,{shelf:'skills',author:'',role:'owner',folder:'',trail:[],query:'',kind:'',graph:false,sort:'newest'})
      await refresh(true,result.uri);notice(t('skillStored'))
-    },'aWide')
-  el.querySelector('[type=file]').onchange=e=>run(el,e.target,async()=>{
-   const f=e.target.files[0]
-   if(!f)return
-   if(f.size>=180000||!/\.md$/i.test(f.name))throw Error(msg('api.skill_invalid'))
-   const field=el.querySelector('textarea'),before=field.value
-   const data=await f.text()
-   if(el.open&&field.value===before)field.value=data.replace(/\r\n/g,'\n')
+    },'aWide','registerSkill')
+  const field=el.querySelector('textarea'),submit=el.querySelector('[type=submit]')
+  let inserted=null,pending=false,version=0
+  const restoreSelection=()=>{
+   picker.replace(inserted?[inserted.file]:[])
+   if(inserted)picker.status(t('attachmentName'))
+  }
+  const picker=mountFilePicker(el.querySelector('[data-file-picker]'),{
+   validate:file=>file.size>=180000||!/\.md$/i.test(file.name)?msg('api.skill_invalid'):'',
+   onChange:async ([file])=>{
+    const reading=++version
+    const wasPending=pending
+    pending=!!file
+    el.querySelector('.aError').hidden=true
+    submit.disabled=pending
+    if(!file){
+     if(wasPending)restoreSelection()
+     else{
+      if(inserted&&field.value===inserted.text)field.value=inserted.previous
+      inserted=null
+     }
+     return
+    }
+    const before=field.value
+    picker.status(t('readFile'))
+    try{
+     const text=(await file.text()).replace(/\r\n/g,'\n')
+     if(!el.open||reading!==version)return
+     if(!text.trim()||text.includes('\uFFFD'))throw Error(msg('api.skill_invalid'))
+     if(field.value!==before)throw Error(t('fileDraftKept'))
+     const previous=inserted&&before===inserted.text?inserted.previous:before
+     field.value=text
+     inserted={file,text,previous}
+     picker.status(t('attachmentName'))
+    }catch(e){
+     if(el.open&&reading===version){restoreSelection();problem(el,e)}
+    }finally{
+     if(reading===version){pending=false;submit.disabled=false}
+    }
+   }
   })
  }
  async function track(row,node,page=1){
@@ -711,6 +816,14 @@ window.Library=(()=>{
     if(b.dataset.lib==='reloadJobs')return loadJobs()
     if(b.dataset.lib==='models'){
      if(!await showPanel('model:extract')&&el.open)throw Error(msg('ui.target_missing'))
+     const editor=$('#studioSettingsDialog[open]')
+     if(editor)editor.addEventListener('studio-settings-closed',()=>run(el,null,async()=>{
+      if(!el.open)return
+      const previous=config.model
+      await showLearning()
+      const focus=config.model!==previous?body.querySelector('[data-learning]:enabled'):null
+      if(el.open)(focus||body.querySelector('[data-lib=models]'))?.focus({preventScroll:true})
+     }),{once:true})
      return
     }
     if(b.dataset.lib==='upgradeLearning'){await saveLearning(true);return showLearning(true)}
@@ -770,7 +883,7 @@ window.Library=(()=>{
     ${initial?'':`<option value="" disabled selected>${t('chooseCategory')}</option>`}
     ${types.map(v=>`<option value="${safe(v)}" ${v===initial?'selected':''}>${safe(vLabel(v))}</option>`).join('')}</select></label>${nameField}</div>
    <div class="secretGrid"></div>
-   <div class="aPair aExpiry"><label>${t('expireAt')}<input type="date" name="expires" value="${safe(old?.expires)}"></label>
+   <div class="aPair aExpiry">${DateTimeField.field('date','expires',t('expireAt'),old?.expires,{zone:state.zone})}
    <label>${t('purpose')}<input name="purpose" maxlength="260" autocomplete="off" placeholder="${t('vnote')}" value="${safe(old?.purpose)}"></label></div>
    ${old?`<small>${t('keyChange')}</small>`:''}`
   const box=formDialog(t(old?'edit':'add'),fields,async d=>{
@@ -797,6 +910,7 @@ window.Library=(()=>{
   },'aWide')
   const form=box.querySelector('form'),grid=form.querySelector('.secretGrid')
   function resetAttachment(input){
+   input.closest('.aField').querySelector('[data-attachment-status]')?.remove()
    const field=input.closest('.aField')
    input.setCustomValidity('')
    field.querySelector('.attached')?.classList.remove('attached')
@@ -828,6 +942,15 @@ window.Library=(()=>{
     const menu=k==='method'?['password','private']:k==='auth'?Object.keys(S.data.auth):null
     const large=['private','certificate','note','value'].includes(k)
     const file=k==='private'||k==='certificate'
+    if(k==='driver'){
+     const drivers=['PostgreSQL','MySQL','MariaDB','SQL Server','Oracle','SQLite','MongoDB','Redis','ClickHouse','DB2']
+     const custom=value&&!drivers.includes(values[k])
+     return `<div class="aField"><label><span>${safe(vLabel(k))}</span><select ${custom?'':'name="item-driver"'} data-driver>
+      <option value="">${t('driverPick')}</option>
+      ${drivers.map(x=>`<option ${x===values[k]?'selected':''}>${x}</option>`).join('')}
+      <option value="other" ${custom?'selected':''}>${t('driverOther')}</option></select></label>
+      <input data-custom-driver aria-label="${t('driverOther')}" maxlength="500" autocomplete="off" ${custom?'name="item-driver"':'hidden disabled'} value="${custom?value:''}"></div>`
+    }
     const input=menu?`<select name="${tag}">${menu.map(x=>`<option value="${x}" ${x===values[k]?'selected':''}>${safe(vLabel(x))}</option>`).join('')}</select>`:
      large?`<textarea rows="${k==='note'?6:4}" class="aSensitive" autocomplete="off" spellcheck="false" maxlength="150000" ${common}></textarea>`:
      `<input ${secret?secretAttrs:'type="'+(['site','endpoint','issuer'].includes(k)?'url':'text')+'" autocomplete="off"'} value="${value}" ${common} maxlength="${secret?80000:500}" ${k==='port'?'inputmode="numeric"':''}>`
@@ -857,8 +980,25 @@ window.Library=(()=>{
    if(lost)grid.insertAdjacentHTML('afterbegin',`<small class="full" role="status">${t('reenter')}</small>`)
   }
   form.kind.onchange=switchFields
+  grid.ondragover=e=>{
+   if(e.target.closest('.aField')?.querySelector('[data-file]'))e.preventDefault()
+  }
+  grid.ondrop=e=>{
+   const el=e.target.closest('.aField')?.querySelector('[data-file]')
+   if(!el)return
+   e.preventDefault()
+   if(!el.disabled)readAttachment(el,e.dataTransfer.files)
+  }
   grid.onchange=async e=>{
    const el=e.target
+   if(el.matches('[data-driver]')){
+    const custom=grid.querySelector('[data-custom-driver]'),other=el.value==='other'
+    custom.disabled=custom.hidden=!other
+    el.name=other?'':'item-driver'
+    custom.name=other?'item-driver':''
+    if(other)custom.focus()
+    return
+   }
    if(['item-auth','item-method'].includes(el.name))return switchFields()
    if(el.name.startsWith('clear-')){
     const input=form.elements.namedItem('item-'+el.name.slice(6))
@@ -868,30 +1008,47 @@ window.Library=(()=>{
     if(picker)picker.disabled=el.checked
    }
    if(!el.dataset.file||!el.files.length)return
-   const name=el.dataset.file,input=form.elements.namedItem('item-'+name),file=el.files[0]
+   const files=Array.from(el.files)
    el.value=''
+   return readAttachment(el,files)
+  }
+  async function readAttachment(el,files){
+   if(!files.length)return
+   const name=el.dataset.file,input=form.elements.namedItem('item-'+name),file=files[0]
    if(input.readOnly)return
    const before=input.value
    resetAttachment(input)
+   const status=document.createElement('div')
+   status.dataset.attachmentStatus=''
+   status.setAttribute('role','status')
+   status.textContent=t('readFile')
+   el.closest('.aField').append(status)
    await run(box,el,async()=>{
     reading++
     try{
-     if(file.size>150000)throw Error(t('fileHint'))
+     if(files.length!==1||!file.size||file.size>150000)throw Error(t('fileHint'))
      const data=await file.text()
-     if(!el.isConnected||!box.open||input.value!==before||input.readOnly)return
+     if(!status.isConnected||!box.open||input.value!==before||input.readOnly)return
      const blocks=[...data.matchAll(/^-----(BEGIN|END) ([A-Z0-9 ]+)-----\r?$/gm)]
      const label=blocks[0]?.[2]
      if(!label||data.includes('\uFFFD')||(name==='private'?!/^(?:[A-Z0-9]+ )*PRIVATE KEY$/.test(label):label!=='CERTIFICATE')||
         blocks.length%2||blocks.some((m,i)=>m[1]!==(i%2?'END':'BEGIN')||m[2]!==label))throw Error(t('fileHint'))
      input.value=data
      el.closest('label').classList.add('attached')
+     status.innerHTML=`<b>${safe(file.name)}</b><span>${t('attachmentName')}</span><button type="button" class="aBtn aIcon" title="${t('removeSelection')}" aria-label="${t('removeSelection')}">${icon('close',16)}</button>`
+     status.querySelector('button').onclick=()=>{
+      input.value=before
+      resetAttachment(input)
+      el.focus()
+     }
     }catch(e){
-     if(!el.isConnected||!box.open||input.value!==before||input.readOnly)return
-     input.setCustomValidity(t('fileHint'))
+     if(!status.isConnected||!box.open||input.value!==before||input.readOnly)return
+     status.remove()
+     input.setCustomValidity(files.length>1?t('pickSingle'):t('fileHint'))
      const hint=document.createElement('div')
      hint.dataset.attachmentError=''
      hint.setAttribute('role','alert')
-     hint.textContent=t(input.required&&!before?'fileHint':'attachmentFailed')
+     hint.textContent=t(files.length>1?'pickSingle':input.required&&!before?'fileHint':'attachmentFailed')
      if(before||!input.required){
       const keep=document.createElement('button')
       keep.type='button';keep.className='aBtn';keep.dataset.keep=''
@@ -982,7 +1139,7 @@ window.Library=(()=>{
   const date=new Date(value.slice(0,10)+'T00:00:00Z')
   return Number.isFinite(date.getTime())&&date.toISOString().slice(0,10)===value.slice(0,10)
  }
- async function transfer(file,box,uploading,cycle){
+ async function transfer(file,box,reportProgress,onWrite,cycle){
   if(!/^rollout-.+\.jsonl$/i.test(file.name))throw Error(t('format'))
   const enc=new TextEncoder()
   async function* contents(){
@@ -1030,6 +1187,7 @@ window.Library=(()=>{
   for await(const entry of messages())total++
   if(!box.open)return
   if(!id||!total)throw Error(t('format'))
+  reportProgress(0,total)
   const progress=await send('import',{id,generation:cycle.generation||''})
   if(!box.open)return
   const {offset:saved,generation}=progress
@@ -1042,13 +1200,14 @@ window.Library=(()=>{
   async function flush(){
    if(!batch.length||!box.open)return
    const verifying=offset<saved,end=offset+batch.length
-   if(!verifying)uploading()
    const submit=items=>send('import',{id,generation,offset,items:JSON.stringify(items)})
+   if(!verifying)onWrite()
    let result=await submit(verifying?{verify:batch}:batch)
    // A total alone may belong to a concurrent append of different messages.
    if(!verifying&&result.offset===end&&result.written===undefined&&box.open)result=await submit({verify:batch})
    if(result.offset!==(verifying?saved:end)||(verifying||result.written!==true)&&result.verified!==end)throw Error(msg('api.archive_mismatch'))
    offset=end;batch=[];bytes=0
+   reportProgress(offset,total)
   }
   for await(const {doc,size} of messages()){
    if(!box.open)return
@@ -1061,6 +1220,7 @@ window.Library=(()=>{
  async function archivePanel(){
   const el=dialog(t('capture'),spinner(),'aWide')
   const body=el.querySelector('.aModalBody'),cycle={}
+  let picker=null,importing=false
   async function render(saved=false){
    if(!el.open)return
    let data,options
@@ -1071,7 +1231,9 @@ window.Library=(()=>{
    }
    if(!options)options={unavailable:true}
    if(!el.open)return
+   const staged=cycle.generation===data.generation?picker?.files()||[]:[]
    cycle.generation=data.generation
+   picker=null
    const active=data.enabled,device=data.device,paused=data.state==='pausing',usable=active&&data.state!=='failed'&&options.model
    const ready=device?.available
    const progress=ready&&device.enabled?(device.online?t('deviceProgress',{n:device.seen,p:device.pending,b:device.blocked}):t('syncDisconnected')):''
@@ -1088,10 +1250,24 @@ window.Library=(()=>{
      <label>${t('recheck')}<input name="password" type="password" required autocomplete="current-password"></label>
      <footer>${button('abort',t('cancel'))}<button class="aBtn isBlue" type="submit">${t('syncOn')}</button></footer>
     </form>
-    <h3>${t('syncImport')}</h3><p class="aHint">${t('syncExplain')}</p><label class="aAttach">${icon('doc',16)}${t('files')}<input type="file" multiple accept=".jsonl"></label><p role="status"></p>`:''}`
+    <h3>${t('syncImport')}</h3><p class="aHint">${t('syncExplain')}</p>${filePickerMarkup({multiple:true,accept:'.jsonl'})}
+    <div class="aImportState"><p role="status"></p><progress aria-label="${safe(t('importArchive'))}" hidden></progress>
+    ${button('importFiles',t('importArchive'),'archive','isBlue','','disabled')}</div>`:''}`
+   if(!usable)return
+   const upload=body.querySelector('[data-lib=importFiles]')
+   picker=mountFilePicker(body.querySelector('[data-file-picker]'),{
+    validate:file=>!/^rollout-.+\.jsonl$/i.test(file.name)?t('format'):'',
+    onChange:files=>{
+     upload.disabled=!files.length
+     el.querySelector('.aError').hidden=true
+    }
+   })
+   picker.replace(staged)
+   upload.disabled=!staged.length
   }
-  body.onclick=e=>{
-   const b=e.target.closest('button[data-lib]');if(!b)return
+  body.onclick=async e=>{
+   const b=e.target.closest('button[data-lib]');if(!b||importing)return
+   if(b.dataset.lib==='importFiles'){await run(el,b,importFiles);b.disabled=!picker?.files().length;return}
    const form=body.querySelector('form')
    if(b.dataset.lib==='sync'&&b.dataset.val==='1'){form.hidden=false;form.password.focus();return}
    if(b.dataset.lib==='abort'){form.reset();form.hidden=true;return}
@@ -1103,37 +1279,55 @@ window.Library=(()=>{
   }
   body.onsubmit=e=>{
    e.preventDefault()
+   if(importing)return
    const form=e.target
    run(el,e.submitter,async()=>{
     await send('sync-device',{enable:'1',device:form.dataset.machine,password:form.password.value})
     form.reset();await render(true)
    })
   }
-  body.onchange=e=>e.target.files&&run(el,e.target,async()=>{
-   const files=[...e.target.files]
-   e.target.value=''
+  async function importFiles(){
+   const files=picker.files()
    if(!files.length)return
-   const status=body.querySelector('[role=status]')
+   importing=true
+   const selection=body.querySelector('[data-file-picker]')
+   const progress=body.querySelector('progress'),status=body.querySelector('[role=status]')
    const controls=body.querySelectorAll('button:enabled')
+   selection.inert=true
    controls.forEach(b=>b.disabled=true)
    try{
     for(const [i,file] of files.entries()){
      if(!el.open)return
-     let sent=false
+     let started=false
      const count={i:i+1,n:files.length}
+     progress.removeAttribute('value')
+     progress.hidden=false
      status.textContent=t('archiveChecked',count)
-     try{await transfer(file,el,()=>{sent=true;status.textContent=t('uploading',count)},cycle)}
-     catch(e){
-      status.textContent=t('archiveFailed',{i:i+1,file:file.name,n:i,left:files.length-i-1})+(sent?' '+t('archiveRetry'):'')
+     try{
+      await transfer(file,el,(done,total)=>{
+       if(!el.open)return
+       progress.max=total
+       progress.value=done
+       status.textContent=t('archiveMessages',{...count,done,total})
+      },()=>{started=true},cycle)
+      if(el.open)picker.replace(files.slice(i+1))
+     }catch(e){
+      progress.hidden=true
+      status.textContent=t('archiveFailed',{i:i+1,file:file.name,n:i,left:files.length-i-1})+(started?' '+t('archiveRetry'):'')
       if(e.code==='api.archive_changed'||e.code==='api.archive_inactive'){
        status.insertAdjacentHTML('beforeend',button('status',t('readAgain'),'refresh'))
       }
       throw e instanceof SyntaxError?Error(t('format')):e
      }
     }
+    progress.hidden=true
     status.textContent=t('savedFile',{n:files.length})
-   }finally{controls.forEach(b=>b.disabled=false)}
-  })
+   }finally{
+    importing=false
+    selection.inert=false
+    controls.forEach(b=>b.disabled=false)
+   }
+  }
   await run(el,null,render)
  }
  async function renderMap(){
@@ -1166,6 +1360,7 @@ window.Library=(()=>{
   const b=e.target.closest('[data-lib]')
   if(!b||b.disabled||!host?.contains(b))return
   const a=b.dataset.lib,v=b.dataset.val
+  if(a==='retention')return trashSettings('cabinet',b)
   if(!a||a.startsWith('map-'))return
   const r=S.detail
   return run(host,b,async()=>{
@@ -1372,5 +1567,5 @@ window.Library=(()=>{
    }
   }
  }
- return {current,bookmark,documentAt,reports,reportAt:(uri,valid)=>documentAt(uri,valid,true),page,mount,leave,markdown,locate,pager,bindPages,saved,fromMember,output,jobs}
+ return {filePickerMarkup,mountFilePicker,current,bookmark,documentAt,reports,reportAt:(uri,valid)=>documentAt(uri,valid,true),page,mount,leave,markdown,locate,pager,bindPages,saved,fromMember,output,jobs}
 })()

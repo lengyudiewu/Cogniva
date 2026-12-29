@@ -80,6 +80,43 @@ class Plans(unittest.TestCase):
         self.assertRaises(studio.Issue,plans.timing,dict(repeat="once",time="02:30",
             date=f"2098-03-{sundays[1]:02d}"),"America/New_York")
 
+    def test_custom_cron_preserves_native_expression_and_plan_proof(self):
+        expression="15 9 * OCT SAT"
+        data=dict(repeat="cron",expression="   15 9 *  OCT SAT ")
+        self.assertEqual(plans.timing(data,"Asia/Shanghai"),expression)
+        result=dict(name="Fixture",prompt="",schedule=dict(kind="cron",expr=expression))
+        self.assertEqual(plans.native_proof(result),plans.proof("Fixture","",expression))
+        for invalid in ("0 9 * *", "0 9 * * * 0", "every weekday at 9am", "0 9 * * *;"):
+            with self.assertRaisesRegex(studio.Issue,"api.plan_cron"):
+                plans.timing(dict(data,expression=invalid),"Asia/Shanghai")
+
+    def test_native_cron_validation_uses_existing_parser_and_timezone(self):
+        from unittest.mock import Mock
+        from plan_native import InvalidCron, parse_timing
+        schedule=dict(kind="cron",expr="0 9 * * MON-FRI")
+        jobs=Mock()
+        jobs.parse_schedule.return_value=schedule
+        jobs.compute_next_run.return_value="2099-06-05T09:00:00+08:00"
+        req=dict(expression=schedule["expr"],custom_cron=True)
+        self.assertEqual(parse_timing(jobs,req,"Asia/Shanghai"),schedule)
+        jobs.parse_schedule.assert_called_once_with(req["expression"],timezone="Asia/Shanghai")
+        jobs.compute_next_run.assert_called_once_with(schedule,timezone="Asia/Shanghai")
+        jobs.compute_next_run.return_value=None
+        with self.assertRaises(InvalidCron):parse_timing(jobs,req,"Asia/Shanghai")
+        jobs.parse_schedule.side_effect=ValueError()
+        with self.assertRaises(InvalidCron):parse_timing(jobs,req,"Asia/Shanghai")
+
+    def test_cron_resolves_invalid_input_without_retaining_pending_write(self):
+        token=uuid.uuid4().hex
+        data=dict(op="create",request=token,kind="backup",name="Test",scopes="resources",
+                  repeat="cron",expression="61 9 * * *",zone="Asia/Shanghai")
+        with patch.object(plans,"control",side_effect=studio.Issue("api.plan_cron")) as control:
+            with self.assertRaisesRegex(studio.Issue,"api.plan_cron"):
+                plans.save(self.db,data)
+            control.assert_called_once_with("create",ref=token,retry=False,name="Test",
+                                            prompt="",expression="61 9 * * *",custom_cron=True)
+        self.assertIsNone(self.db.execute("SELECT request FROM plan_writes").fetchone())
+
     def test_agent_route_validation(self):
         with patch.object(plans,"options",return_value=[dict(id=self.member)]):
             data=dict(kind="agent",agent=self.member,prompt='Observe.',name='Study',repeat='daily',time='06:30')

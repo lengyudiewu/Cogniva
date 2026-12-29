@@ -97,7 +97,7 @@ class ResourcesTests(unittest.TestCase):
 
     def test_reuse_and_private_input(self):
         first = self.upload("notes.md")
-        self.assertEqual(self.upload("version.txt"), {"id": first["id"], "reused": True})
+        self.assertEqual(self.upload("version.txt"), {**first, "reused": True})
         self.assertNotEqual(first["id"], self.upload("notes.md", b"another version")["id"])
         for name in (".env", "private.key", "tls.crt", "id_ed25519"):
             with self.assertRaisesRegex(studio.Issue, "api.resource_private"):

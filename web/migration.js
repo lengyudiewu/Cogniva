@@ -50,7 +50,7 @@ window.Migration=(()=>{
   const host=$('#migration'),form=host.querySelector('form')
   const notice=host.querySelector('[role=status]'),alert=host.querySelector('[role=alert]')
   const menu=host.firstElementChild
-  let item={},uploadSource=null,mode='',proof='',selected=[],busy=false
+  let item={},uploadSource=null,mode='',proof='',selected=[],busy=false,picker=null
   const safe=()=>item.kind==='safe'
   const cancel=()=>button('cancel',item.id?'discard':'cancel')
   const field=k=>form.elements.namedItem(k)
@@ -60,6 +60,7 @@ window.Migration=(()=>{
    menu.hidden=!!next
    form.hidden=!next
    form.innerHTML=html
+   picker=null
   }
   function choose(kind){
    if(kind==='export'){
@@ -68,8 +69,14 @@ window.Migration=(()=>{
      ${actions(cancel()+submit('download'))}`)
    }else{
     show(kind,`<h3>${t(kind)}</h3><p>${t(kind==='safe'?'safeHint':'contentHint')}</p>
-     <label>${t('file')}<input type="file" required name="upload" ${kind==='content'?'accept=".zip,application/zip"':''}></label>
-     ${actions(cancel()+submit('read'))}`)
+     ${Library.filePickerMarkup({accept:kind==='content'?'.zip,application/zip':''})}
+     ${actions(cancel()+`<button type="submit" class="aBtn isBlue" disabled>${t('read')}</button>`)}`)
+    picker=Library.mountFilePicker(form.querySelector('[data-file-picker]'),{
+     onChange:files=>{
+      form.querySelector('[type=submit]').disabled=!files.length
+      alert.hidden=true
+     }
+    })
    }
   }
   function preview(){
@@ -145,7 +152,8 @@ window.Migration=(()=>{
   async function process(){
    if(mode==='export')return download()
    if(mode==='content'||mode==='safe'){
-    const file=field('upload').files[0]
+    const [file]=picker.files()
+    if(!file)return
     uploadSource=null
     const created=await call('begin',{kind:mode,size:String(file.size)})
     // Only a successful begin can associate this File with a server upload.

@@ -1,7 +1,7 @@
 const { chromium }=require('playwright'),assert=require('node:assert/strict'),fs=require('fs'),path=require('path')
 const web=path.resolve(__dirname,'../web')
 const app=fs.readFileSync(path.join(web,'app.js'),'utf8')
-const head=app.slice(app.indexOf('function fieldHelp('),app.indexOf('function showCertDialog('))+app.split('\n').slice(2,26).join('\n')
+const head=app.slice(app.indexOf('function fieldHelp('),app.indexOf('function showCertDialog('))+app.slice(app.indexOf('const paths='),app.indexOf('const $='))
 const library=fs.readFileSync(path.join(web,'library.js'),'utf8')
 const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),library.indexOf(' const t=(key'))
 ;(async()=>{
@@ -72,6 +72,10 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
   const branch=async id=>{await folders();await act('scope',id)}
   const saveShot=async n=>{assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));if(process.env.RESOURCE_SCREENSHOTS)await p.screenshot({path:path.join(process.env.RESOURCE_SCREENSHOTS,width+'-'+n+'.png')})}
   await p.goto('http://res.fixture/');assert.equal(await p.title(),'Resources fixture');await count(3);await saveShot('library')
+  await act('upload')
+  assert.equal(await dialog('[name=group]').inputValue(),'0')
+  assert.equal(await dialog('[name=group] option[value="-1"]').count(),0)
+  await act('close')
   const order=()=>L('[data-resource]').evaluateAll(rows=>rows.map(el=>Number(el.dataset.resource)))
   const orderOption=async(selector)=>{
    await L('.rSortLabel').click()

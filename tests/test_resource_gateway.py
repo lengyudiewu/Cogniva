@@ -23,13 +23,14 @@ class ResourceRequests(unittest.TestCase):
             _,headers=app.new_session(db,int(time.time()),"http://127.0.0.1")
             self.cookie=headers[0][1].split(";")[0]
 
-    def send(self,action,data=None,name="",login=True,expected=200,source=None):
+    def send(self,action,data=None,name="",login=True,expected=200,source=None,group=None):
         body=data if isinstance(data,bytes) else json.dumps(data).encode()
         env=dict(PATH_INFO="/api/resources/"+str(action),HTTP_HOST="127.0.0.1",
                  REQUEST_METHOD="GET" if data is None else "POST",HTTP_X_COGNIVA="1",
                  CONTENT_TYPE="application/octet-stream" if name else "application/json",
                  CONTENT_LENGTH=str(len(body)),HTTP_X_FILE_NAME=quote(name),
                  HTTP_COOKIE=self.cookie if login else "")
+        if group is not None:env["HTTP_X_RESOURCE_GROUP"]=str(group)
         if source is not None:env["HTTP_X_RESOURCE_SOURCE"]=source
         env["wsgi.input"]=io.BytesIO(body)
         out=[]
@@ -50,6 +51,18 @@ class ResourceRequests(unittest.TestCase):
         self.assertEqual(self.headers["Cache-Control"],"no-store")
         self.assertTrue(self.send("upload",text,"other.txt")["reused"])
         self.assertEqual(len(self.send("list",{})["items"]),1)
+
+    def test_upload_group(self):
+        inbox=self.send("group",{"name":"Inbox","parent":0})["id"]
+        self.send("rule",{"field":"name","value":"note","group":inbox})
+        self.assertEqual(self.send("upload",b"a","note.txt")["group"],inbox)
+        self.assertEqual(self.send("upload",b"b","note.txt",group=0)["group"],0)
+        saved=self.send("upload",b"c","other.txt",group=inbox)
+        self.assertEqual(saved["group"],inbox)
+        self.assertEqual(self.send("upload",b"c","duplicate.png",group=0),{**saved,"reused":True})
+        self.send("upload",b"d","bad.txt",group=999,expected=400)
+        self.send("upload",b"d","bad.txt",group="invalid",expected=400)
+        self.assertEqual(sorted(f["group"] for f in self.send("list",{})["items"]),[0,inbox,inbox])
 
     def test_link_and_move(self):
         raw=b"RIFF0000WEBPfixture"

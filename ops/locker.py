@@ -72,7 +72,7 @@ def provision():
             policy+='\npath "assistant/owner/gateway-hermes" { capabilities = ["read"] }'
         if role=="studio":
             policy+='\npath "cabinet/data/items/*" { capabilities = ["create","read","update"] }'
-            policy+='\npath "cabinet/metadata/items/*" { capabilities = ["read","list"] }'
+            policy+='\npath "cabinet/metadata/items/*" { capabilities = ["read","list","delete"] }'
             policy+='\npath "cabinet/delete/items/*" { capabilities = ["update"] }'
             policy+='\npath "cabinet/undelete/items/*" { capabilities = ["update"] }'
         admin("sys/policies/acl/"+role,{"policy":policy})

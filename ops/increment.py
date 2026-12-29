@@ -13,7 +13,7 @@ from urllib.parse import urlsplit
 
 # These are bind-mounted program files. Database migrations and new dependencies
 # need a reviewed release. Never archive the whole installation or .local.
-WEB = {"ops/resources.py","ops/workspace_status.py","studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/autolearn.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_resources.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
+WEB = {"ops/retention.py","ops/resources.py","ops/workspace_status.py","studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/autolearn.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_resources.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
 ENGINE = {"ops/engine.py","ops/plan_fire.py","ops/plan_native.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
 SHARED = {"ops/locker.py","ops/meter.py"}
 STATIC = {"ops/install_view.py","desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}

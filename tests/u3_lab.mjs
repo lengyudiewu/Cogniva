@@ -37,12 +37,12 @@ async function run(expression){
 try{
  const {targetId}=await call('Target.createTarget',{url:'about:blank'})
  sessionId=(await call('Target.attachToTarget',{targetId,flatten:true})).sessionId
- const css=['app','studio','library','portal','planner','migration'].map(k=>read(k+'.css')).join('\n')
+ const css=['app','studio','library','portal','planner','migration','date-time'].map(k=>read(k+'.css')).join('\n')
  await run('document.head.innerHTML="<meta charset=utf-8>";document.head.append(Object.assign(document.createElement("style"),{textContent:'+JSON.stringify(css)+'}));void 0')
  await run('const languagePacks='+JSON.stringify(packs)+';('+setup.toString()+')()')
  const app=read('app.js')
  await run(app.slice(app.indexOf('const paths='),app.indexOf('const $='))+'\n;void 0')
- for(const f of ['map','library','migration'])await run(read(f+'.js')+'\n;void 0')
+ for(const f of ['date-time','map','library','migration'])await run(read(f+'.js')+'\n;void 0')
  for(const lang of ['en','zh-CN'])for(const width of [320,360,390,412,768,1280]){
   await call('Emulation.setDeviceMetricsOverride',{width,height:844,mobile:false,deviceScaleFactor:1})
   const result=await run('('+verify.toString()+')('+JSON.stringify(lang)+','+width+')')
@@ -57,7 +57,7 @@ function setup(){
  const issues=[]
  window.onerror=m=>issues.push(m)
  window.onunhandledrejection=e=>issues.push(String(e.reason))
- Object.assign(window,{$,issues,state:{zone:'UTC'},Portal:{profileBtn:()=>''},secretAttrs:'type="password"',askConfirm:async()=>true,requestId:()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),
+ Object.assign(window,{$,issues,protectDraft:()=>{},state:{zone:'UTC'},Portal:{profileBtn:()=>''},secretAttrs:'type="password"',askConfirm:async()=>true,requestId:()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),v=>v.toString(16).padStart(2,'0')).join(''),
  msg:(k,p={})=>(languagePacks[locale].messages[k]||k).replace(/\{(\w+)\}/g,(_,s)=>p[s]??s),
 
  esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),
@@ -77,6 +77,7 @@ async function verify(lang,width){
   switch(name){
    case 'knowledge/list':list=d;return {items:d.role==='owner'?docs:[],more:false,partial:!!d.query}
    case 'knowledge/read':if(broken)throw Error('offline');return structuredClone(docs.find(r=>r.uri===d.uri))
+   case 'knowledge/register':writes++;return {uri:docs[0].uri}
    case 'knowledge/revisions':if(versionError)throw Error('offline');return d.revision?{content:'old'}:{items:[1,2,3].map(id=>({id,time:'2026-01-0'+id}))}
    case 'knowledge/graph':return {edges:[],unreadable:0,offset:1,more:true}
    case 'knowledge/archive':return {enabled:true,generation,state:failed?'failed':'starting'}
@@ -116,7 +117,15 @@ async function verify(lang,width){
  if(width===390||width===1280){
   await click('[data-lib=import]')
   const id='11111111-1111-4111-8111-111111111111'
+  check($('dialog [data-lib=importFiles]').disabled,'can import empty selection')
+  const discard=$('dialog input[type=file]')
+  file(discard,new File(['{}'],'rollout-sample.jsonl'))
+  await pause()
+  check(writes===0&&!calls.length,'archive selection submitted before confirm')
+  await click('dialog [data-file-remove]')
+  check($('dialog [data-lib=importFiles]').disabled,'removed archive is still importable')
   async function sendFile(last,timestamp,invalid=false){
+   while($('dialog [data-file-remove]'))await click('dialog [data-file-remove]')
    writes=0;calls=[]
    const rows=[{type:'session_meta',payload:{id}},...Array.from({length:82},(_,i)=>({type:'response_item',payload:{type:'message',role:'user',content:[{type:'input_text',text:i===81?last:'test'}]}}))]
    rows.at(-1).timestamp=timestamp
@@ -124,7 +133,9 @@ async function verify(lang,width){
    const pos=input.lastIndexOf(last)
    const parts=invalid?[input.slice(0,pos),new Uint8Array([255]),input.slice(pos+1)]:[input]
    file($('dialog input[type=file]'),new File(parts,'rollout-'+id+'.jsonl'))
-   for(let i=0;i<80&&$('dialog input[type=file]').disabled;i++)await pause()
+   check(writes===0&&!calls.length&&!!$('dialog [data-file-remove]'),'archive selection state')
+   await click('dialog [data-lib=importFiles]')
+   for(let i=0;i<80&&$('dialog [data-file-picker]').inert;i++)await pause()
   }
   await sendFile('password: FICTIONAL')
   check(received===0,'rejected tail wrote '+received)
@@ -155,6 +166,7 @@ async function verify(lang,width){
   await click('dialog [data-lib=status]')
   archiveMode='missing';received=0;await sendFile('fine')
   check(!writes&&!$('dialog .aError').hidden,'missing generation accepted')
+  check(!$('dialog .aImportState').textContent.includes(msg('lib.archiveRetry')),'preflight falsely reported partial import')
   archiveMode='';verified=0
   offset=81;received=0;mismatch=true;await sendFile('fine')
   check(received===0&&!$('dialog .aError').hidden,'mismatch written')
@@ -291,6 +303,9 @@ async function verify(lang,width){
   }
   file($('[data-file=private]'),f);await pause()
   check($('[name=item-private]').validity.valid,'valid replacement blocked')
+  check($('[data-attachment-status]').textContent.includes('sample.pem'),'selected filename')
+  await click('[data-attachment-status] button')
+  check(!document.querySelector('[data-attachment-status]'),'selection removed')
   set($('[name=kind]'),'webhook');check(!$('[name=item-secret]').required,'hook needs secret')
   set($('[name=kind]'),'api');$('[name=item-model]').value='sample'
   set($('[name=item-auth]'),'key');set($('[name=item-auth]'),'bearer')
@@ -370,6 +385,11 @@ async function verify(lang,width){
   window.cut=false
   Migration.mount();await pause();await click('[data-move=content]')
   const select=n=>file($('#migration [type=file]'),new File([new Uint8Array(3*1024*1024).fill(n)],n+'.zip'))
+  select(1)
+  await pause()
+  check(!active&&!parts.length&&!!$('[data-file-remove]')&&!!$('#migration input[data-staged]'),'backup was not staged')
+  await click('[data-file-remove]')
+  check($('form [type=submit]').disabled&&!active&&!parts.length&&!$('#migration input[data-staged]'),'removed backup still submittable')
   select(1);await click('form [type=submit]');await pause()
   check(!$('#migration progress'),'stale upload progress')
   if($('#migration [type=file]'))select(2)

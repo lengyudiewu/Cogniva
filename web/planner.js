@@ -51,11 +51,14 @@ window.Planner=(()=>{
    if(dom!=='*')return {repeat:'monthly',time,month:+dom}
    return {repeat:'daily',time}
   }
+  if(a.kind==='cron'&&a.expr?.trim().split(/\s+/).length===5&&!job.target?.edition)
+   return {repeat:'cron',time:'08:00',expression:a.expr}
   return {repeat:'daily',time:'08:00',custom:!!job}
  }
  function frequency(job){
   if(job?.target?.kind==='compile')return t(job.target.frequency==='weekly'?'weekly':'daily')
   const a=timing(job)
+  if(a.repeat==='cron')return 'Cron · '+a.expression+(job.zone&&job.zone!==(S?.zone||state.zone)?' · '+job.zone:'')
   if(a.custom)return job.schedule?.minutes?t('interval',{n:job.schedule.minutes}):job.display||t('custom')
   if(a.repeat==='once')return date(job.schedule.run_at)
   const period=a.repeat==='weekly'?a.week.map(day).join(locale==='en'?', ':'、'):a.repeat==='monthly'?t('monthlyOn',{n:a.month}):t('daily')
@@ -340,9 +343,12 @@ window.Planner=(()=>{
   ${scopes.map(k=>checkbox('scopes',k,t(k),selected?selected.includes(k):k!=='settings')).join('')}</div></fieldset><small>${t('privacy')}</small>`
  function timeFields(j){
   const a=timing(j)
-  return `<div class="calDuo">${label('repeat',pick('repeat',t('repeat'),['once','daily','weekly','monthly'].map(k=>[k,t(k)]),a.repeat))}
-   ${label('clock',`<input name="time" type="time" value="${s(a.time)}" required>`)}</div>
-   <div data-repeat="once">${label('date',`<input type="date" name="date" value="${s(a.date)}" required>`)}</div>
+  const zone=j?.zone||S.zone||state.zone
+  return `<div class="calDuo">${label('repeat',pick('repeat',t('repeat'),['once','daily','weekly','monthly','cron'].map(k=>[k,t(k)]),a.repeat))}
+   <div data-clock>${DateTimeField.field('time','time',t('clock'),a.time,{required:true})}</div></div>
+   <div data-repeat="once">${DateTimeField.field('date','date',t('date'),a.date,{required:true,zone})}</div>
+   <div data-repeat="cron">${label('cronExpression',`<input type="text" class="calCron" name="expression" spellcheck="false" autocomplete="off" maxlength="128" placeholder="0 9 * * 1-5" value="${s(a.expression)}" required aria-describedby="cron-example cron-zone">`)}
+   <small id="cron-example">${t('cronExample')}</small><small id="cron-zone">${s(t('cronZone',{zone}))}</small></div>
    <fieldset data-repeat="weekly"><legend>${t('week')}</legend><div class="calWeek">${week.map(n=>checkbox('week',n,day(n),a.week?.includes(n)??(n<=5))).join('')}</div></fieldset>
    <div data-repeat="monthly">${label('month',pick('month',t('month'),Array.from({length:31},(_,i)=>[i+1,t('monthlyOn',{n:i+1})]),a.month||1))}<small id="monthTip">${t('skip')}</small></div>
    ${a.custom?`<p class="calNote">${s(frequency(j))} · ${t('customTime')}</p>`:''}`
@@ -392,15 +398,27 @@ window.Planner=(()=>{
     ${foot(cmd('close',t('cancel'))+`<button type="submit" class="aBtn isBlue">${t(manual?'startBackup':j?'save':'make')}</button>`)}
    </form>`)
   const form=el.querySelector('form')
+  protectDraft(el,'[data-plan=close]','textarea[name=prompt]')
   const research=()=> (form.elements.namedItem('kind')?.value||template)==='edition'
   const type=()=>research()?'agent':form.elements.namedItem('kind')?.value||kind
   const selected=k=>form.elements.namedItem(k)?.value||''
   const zone=S.zone||state.zone
   let autoName=!j
-  form.oninput=e=>{if(e.target.name==='name')autoName=false}
+  const clearError=()=>{el.querySelector('.hAlert').hidden=true}
+  form.oninput=e=>{
+   if(e.target.name==='name')autoName=false
+   clearError()
+  }
   function sync(){
-   if(el.querySelector('.hAlert'))el.querySelector('.hAlert').hidden=true
+   clearError()
    const backup=type()==='backup'
+   const cadence=form.elements.namedItem('repeat')
+   if(cadence){
+    const cron=cadence.querySelector('option[value=cron]')
+    cron.disabled=cron.hidden=research()
+    if(research()&&cadence.value==='cron')cadence.value='daily'
+    form.querySelector('[data-clock]').hidden=cadence.value==='cron'
+   }
    const intro=form.querySelector('[data-research]')
    if(intro){
     intro.hidden=!research()
@@ -482,6 +500,10 @@ window.Planner=(()=>{
    }catch(err){
     if(el!==modal)return
     warn(err)
+    if(err.code==='api.plan_cron'){
+     form.inert=false
+     form.elements.namedItem('expression')?.focus()
+    }
     if(['api.plan_member','api.models_changed'].includes(err.code)&&!form.querySelector('[data-members]'))
      form.querySelector('[data-people]')?.insertAdjacentHTML('beforeend',cmd('members',t('retry'),'refresh','','','data-members'))
    }

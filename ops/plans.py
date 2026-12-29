@@ -83,6 +83,12 @@ def zone(db):
 
 def timing(data,tz):
     cadence=data["repeat"]
+    if cadence=="cron":
+        expression=data.get("expression","")
+        parts=expression.split()
+        ensure(len(expression)<=128 and len(parts)==5 and
+               all(re.fullmatch(r"[A-Za-z0-9*,/-]+",part) for part in parts),"api.plan_cron")
+        return " ".join(parts)
     value=data["time"]
     ensure(re.fullmatch(r"(?:[01]\d|2[0-3]):[0-5]\d",value),"api.plan_time")
     h,m=map(int,value.split(":"))
@@ -157,7 +163,9 @@ def spec(db,d):
         ensure(target in eligible and target not in partners and set(partners)<=eligible.keys(),"api.plan_member")
         route=dict(kind=kind,agent=target,partners=partners,edition=d.get("edition")=="1",
                    lang="en" if d.get("lang")=="en" else "zh")
-        if route["edition"]:route["period"]=d["repeat"]
+        if route["edition"]:
+            ensure(d["repeat"]!="cron","api.plan_cron")
+            route["period"]=d["repeat"]
         route["notify"]=d.get("notify","")
         if route["notify"]:ensure(route["notify"]==notification(db),"api.plan_channel")
     ensure(not {"model","reportModel","adapterConfig","assigneeAdapterOverrides"}.intersection(d),"api.models_changed")
@@ -186,7 +194,8 @@ def notification(db):
 
 def proof(name,prompt,expression):
     # Hermes may normalize one-off times to a different ISO offset.
-    if "T" in expression:expression=dt.datetime.fromisoformat(expression).timestamp()
+    if re.match(r"^\d{4}-\d{2}-\d{2}T",expression):
+        expression=dt.datetime.fromisoformat(expression).timestamp()
     return key(name,prompt,expression)
 
 def native_proof(row):
@@ -267,9 +276,10 @@ def save(db,d,row=None):
         db.commit()
     args=dict(id=row["id"]) if row else dict(retry=bool(prior))
     try:
+        if d["repeat"]=="cron":args["custom_cron"]=True
         result=control(d["op"],ref=ref,**params,**args)
     except studio.Issue as exc:
-        if not prior and str(exc) in ("api.plan_busy","api.plan_input","api.plan_expired_once","api.plan_missing"):
+        if not prior and str(exc) in ("api.plan_busy","api.plan_input","api.plan_expired_once","api.plan_missing","api.plan_cron"):
             db.execute("DELETE FROM plan_writes WHERE request=? AND route IS NOT NULL",(request,))
             db.commit()
         raise
@@ -287,7 +297,8 @@ def change(db,d):
             if d.get("revision"):ensure(d["revision"]==data_for(db,row)["revision"],"api.plan_changed")
             tz=zone(db)
             ensure(d.get("zone",tz)==tz,"api.plan_zone")
-            return control("edit",id=ident,expression=timing(d,row["zone"] or tz))
+            args={"custom_cron":True} if d["repeat"]=="cron" else {}
+            return control("edit",id=ident,expression=timing(d,row["zone"] or tz),**args)
         pending=db.execute("SELECT proof FROM plan_writes WHERE ref=? AND route IS NOT NULL",(row["ref"],)).fetchone()
         if pending and pending[0]==native_proof(row):reconcile(db,row)
         return save(db,d,data_for(db,row))
@@ -761,12 +772,21 @@ def page_of_jobs(db,jobs,d):
     items=[data_for(db,row) for row in rows[offset:offset+size]]
     return dict(jobs=items,total=len(rows),more=offset+size<len(rows),page=offset//size+1)
 
-def compile_jobs():
+def job_history(db,job,cursor=""):
+    data=control("history",id=job,cursor=cursor)
+    for row in data["items"]:
+        if not row.get("id"):continue
+        link=db.execute("SELECT id FROM occurrences WHERE job=? AND execution=?",(job,row["id"])).fetchone()
+        if link:row["receipt"]=link[0]
+    return data
+
+def compile_jobs(*,include_activity=True):
     import synthesis
     ensure(locker.read("knowledge-ready.json"),"api.knowledge_model")
     client=viking.Client()
     drifted=[]
     items=synthesis.schedules(client,skip_drift=True,drifted=drifted)
+    if not include_activity:return items,bool(drifted)
     def activity(job):
         try:
             spec=synthesis.job_spec(job["target"]["source"])
@@ -804,12 +824,7 @@ def handle(db,action,d):
         data=control("answer",id=d["id"],execution=d["execution"])
         if data.get("answer"):ensure(not archive.SENSITIVE.search(data["answer"]),"api.plan_secret")
         return data
-    if action=="history":
-        data=control("history",id=d["id"],cursor=d.get("cursor",""))
-        for r in data["items"]:
-            link=db.execute("SELECT id FROM occurrences WHERE job=? AND execution=?",(d["id"],r["id"])).fetchone()
-            if link:r["receipt"]=link[0]
-        return data
+    if action=="history":return job_history(db,d["id"],d.get("cursor",""))
     if action=="resolve":
         with MUTATE:
             token=uuid.UUID(d["request"]).hex

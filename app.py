@@ -45,6 +45,10 @@ ASSETS = {"/resources-ui.js":("resources-ui.js","text/javascript; charset=utf-8"
           "/migration.css":("migration.css","text/css; charset=utf-8"),
           "/planner.js":("planner.js","text/javascript; charset=utf-8"),
           "/planner.css":("planner.css","text/css; charset=utf-8"),
+          "/cert-zip.js":("cert-zip.js","text/javascript; charset=utf-8"),
+          "/jszip.js":("jszip.js","text/javascript; charset=utf-8"),
+          "/date-time.js":("date-time.js","text/javascript; charset=utf-8"),
+          "/date-time.css":("date-time.css","text/css; charset=utf-8"),
           "/portal.js":("portal.js","text/javascript; charset=utf-8"),
           "/library.css":("library.css","text/css; charset=utf-8"),
           "/cogniva.svg":("cogniva.svg","image/svg+xml"),
@@ -326,7 +330,9 @@ def api(env,path):
                     if avatar and (resources.extension(name) not in resources.AVATAR_EXTENSIONS or
                                    studio.raster_type(data) not in ("image/png","image/jpeg","image/webp")):
                         raise Failure(400,"ui.use_a_valid_jpg_png_or_webp")
-                    return resources.upload(db,name,data,"avatar" if avatar else "upload"),[]
+                    group=None if avatar else env.get("HTTP_X_RESOURCE_GROUP")
+                    return resources.upload(db,name,data,"avatar" if avatar else "upload",
+                                            group=None if group is None else int(group)),[]
                 result=resources.handle(db,action,form)
                 if action=="list":
                     names=dict(db.execute("SELECT agent,name FROM external_members"))
@@ -424,7 +430,10 @@ def api(env,path):
             site=public_site.status()
             if site and row["step"] in ("home","check") and collaboration_starting(db,site["origin"]):
                 site["collaborationStarting"]=True
-            return {**row,**studio.avatar_state(db),"site":site,"zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,"profileModels":studio.profile_models(assistant),"chatModels":studio.chat_models(assistant),"chatOptions":studio.chat_options(assistant)},[]
+            return {**row,**studio.avatar_state(db),"site":site,"cloudPairingAvailable":cloud.allowed(),
+                    "zones":ZONES,"desktopHash":desktop_hash(),"members":desktop.listing(db),"assistant":assistant,
+                    "profileModels":studio.profile_models(assistant),"chatModels":studio.chat_models(assistant),
+                    "chatOptions":studio.chat_options(assistant)},[]
         if not change and path=="/api/checks":
             result=checks()
             cfg=studio.config(db)
@@ -650,6 +659,8 @@ if __name__=="__main__":
         import plans
         cloud.watch_results(connect)
         plans.launch(connect)
+        import retention
+        retention.launch(connect)
         serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=resources.MAX_FILE,
               max_request_header_size=16384,expose_tracebacks=False)
 

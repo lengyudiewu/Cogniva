@@ -46,6 +46,8 @@ const handleError=error;error=e=>{if(e.message!==msg('ui.target_missing')&&e.mes
 api=async (path,data={})=>{
  switch(path){
  case 'state':return fixture
+ case 'codex/status':return {tasks:[]}
+ case 'members/state':return {phase:'new'}
  case 'studio/status':return {live:{weixin:'connected'}}
  case 'studio/info':return {catalog:{},roles}
  case 'knowledge/vector':return {local:true,stage:'ready'}
@@ -128,7 +130,7 @@ async function run(){
    $('[data-lib=compile]').click();await pause()
    $('[data-lib=models]').click();await pause()
    verify($('#modelPanel')&&document.activeElement.closest('[data-model-role]')?.dataset.modelRole==='extract','moved model from library')
-   $('#modelPanel [data-x=manage]').click();await pause()
+   $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
    $('dialog[open]').close();await pause();view='settings'
   }
  }
@@ -211,9 +213,11 @@ async function run(){
  latestLink().click();await pause()
  verify(currentObject()?.id==='b','retry after editing')
  verify(await showPanel('channels:weixin')&&$('#dot-weixin')&&bubble===$('.bubble'),'channel')
+ await closeStudioSettings()
  fixture.assistant.channels={weixin:'Test'}
  await send('[[navigate:channels:weixin]]')
  verify($('#dot-weixin.good')&&JSON.parse(assistantPage().info).feedback?.state==='opened','existing channel only opened')
+ await closeStudioSettings()
  delete fixture.assistant.channels
  verify(!await showPanel('channels:invalid'),'invalid')
  const realApi=api
@@ -252,6 +256,19 @@ async function run(){
  verify(!await showPanel('team:gone')&&!currentObject(),'removed')
  await showPanel('settings')
  verify(!$('.httpNotice'),'local workspace without site')
+ fixture.cloudPairingAvailable=false
+ await showPanel('team')
+ verify($('[data-platform=dot] .httpsMember')&&$('[data-platform=grok] .httpsMember'),'local cloud cards unavailable')
+ const localNotice=$('.roster .memberLimit')
+ verify(!$('#cxBinding .httpsMember')&&localNotice?.textContent===msg('api.paperclip_url')&&!localNotice.querySelector('button'),'local cloud notice without a configure action')
+ const loopback=JSON.parse(assistantPage().info)
+ verify(loopback.descriptions.team===msg('api.paperclip_url')&&!loopback.actions['team:grok']&&!loopback.actions['team:dot'],'local cloud assistant targets hidden')
+ verify(loopback.actions['team:codex']&&loopback.actions['team:hermes']&&!destination('team:dot:old').item,'local actions retained and stale cloud action blocked')
+ fixture.cloudPairingAvailable=true
+ await workspace()
+ verify(!$('[data-platform=grok] .httpsMember')&&pageActions()['team:grok']&&pageActions()['team:dot'],'separate Paperclip HTTPS')
+ delete fixture.cloudPairingAvailable
+ await showPanel('settings')
  fixture.site={address:'192.0.2.1',domain:'',origin:'http://192.0.2.1:8080',httpPort:8080,httpsPort:8443,https:false}
  await workspace()
  verify(!$('.httpNotice'),'no banner outside HTTP home')
@@ -313,7 +330,7 @@ async function run(){
   verify(hit,'missing search '+name);hit.click();await pause()
  }
  await find(msg('ui.extraction_model'))
- verify(roleFocus()==='extract'&&$('#modelPanel'),'real model panel')
+ verify(roleFocus()==='extract'&&$('#studioSettingsDialog #modelPanel')&&!$('#start'),'real model panel')
  const rows=[...document.querySelectorAll('[data-model-role]'),...$('#extraModelRoles').content.querySelectorAll('[data-model-role]')]
  verify(rows.length===roles.length+3,'all roles rendered')
  for(const row of rows){
@@ -322,11 +339,11 @@ async function run(){
   verify(await showPanel(key)&&roleFocus()===row.dataset.modelRole,'focus '+key)
  }
  $('.auxModels[open]')?.close();await pause()
- $('#modelPanel [data-x=manage]').click();await pause()
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  await find(msg('ui.role_vision'))
  verify(roleFocus()==='vision'&&$('#roles').closest('dialog').open,'auxiliary role search')
  $('.auxModels[open]')?.close();await pause()
- $('#modelPanel [data-x=manage]').click();await pause()
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  await find(msg('lib.learning'))
  verify($('dialog[open] [data-learning]').disabled,'learning needs model')
  $('dialog[open]').close();await pause()
@@ -342,8 +359,8 @@ async function run(){
  $('#extractChoice').value='existing';$('#extractChoice').dispatchEvent(new Event('change'))
  $('[data-x=saveExtract]').click();await pause()
  verify(selection==='existing'&&roleFocus()==='extract'&&currentObject()?.id==='extract','save and focus')
- verify($('.setup .subtle [data-x=manage]').textContent===msg('ui.back'),'return label')
- $('#modelPanel [data-x=manage]').click();await pause()
+ verify($('#studioSettingsDialog[open]')&&$('dialog[open] [data-learning]'),'learning stays open beneath model settings')
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  const toggle=$('dialog[open] [data-learning]')
  verify(toggle&&!toggle.disabled&&!toggle.checked&&document.activeElement===toggle,'resume learning after save')
  toggle.click();await pause();verify(automatic,'can continue')
@@ -366,18 +383,19 @@ async function run(){
  modelFails=false
  $('[data-x=saveExtract]').click();await pause()
  verify(JSON.parse(assistantPage().info).feedback.state==='completed'&&chatCount===before,'real save, no auto prompt')
+ await closeStudioSettings()
  await send('[[navigate:model:extract]]','下一步')
  verify(context.feedback?.state==='completed'&&context.feedback?.id==='extract'&&!JSON.stringify(context).includes('private-raw-failure'),'next turn has safe receipt')
  $('[data-x=guideStop]').click();await pause()
  verify(!JSON.parse(assistantPage().info).feedback&&chatCount===before+1,'guide stopped')
  $('[data-model-role=extract] button').click();await pause()
  $('[data-x=roleBack]').click();await pause()
- $('#modelPanel [data-x=manage]').click();await pause()
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  verify(view==='settings'&&chatBubble===$('.bubble')&&current==='c','return after editing')
  await send('[[navigate:model:workbench]]')
  verify(roleFocus()==='workbench','workbench model')
  $('[data-x=min]').click();await pause()
- $('#modelPanel [data-x=manage]').click();await pause()
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  verify(view==='settings'&&$('#desk')&&!floating,'manual collapse keeps source')
  $('[data-x=float]').click();await pause()
  verify(current==='c','reopen same workbench conversation')
@@ -398,12 +416,12 @@ async function run(){
  verify(!pageActions()['model:workbench']&&!pageActions()['model:main']&&pageActions()['model:extract'],'only knowledge roles')
  verify(!await showPanel('model:workbench'),'disabled old target')
  verify(await showPanel('model:search')&&roleFocus()==='search','knowledge')
- $('#modelPanel [data-x=manage]').click();await pause()
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  await showPanel('library')
  $('[data-lib=compile]').click();await pause()
  $('[data-lib=models]').click();await pause()
  verify(roleFocus()==='extract'&&!floating,'manual knowledge')
- $('#modelPanel [data-x=manage]').click();await pause()
+ $('#studioSettingsDialog header [data-x=closeStudioSettings]').click();await pause()
  verify(view==='library'&&$('dialog[open] [data-learning]')?.checked,'manual resume without assistant')
  $('dialog[open]').close();await pause()
  fixture.assistant={active:true,model:{id:'mock'},profile:{name:'mock'}}

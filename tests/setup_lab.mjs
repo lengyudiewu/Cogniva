@@ -22,6 +22,7 @@ const server=createServer((req,res)=>{
  if(file==='fixture.js')return res.end('('+fixture.toString()+')()')
  if(file==='locales.js')return res.end('const languagePacks='+JSON.stringify(packs))
  if(/^[\w.-]+$/.test(file)&&!file.includes('..'))try{
+  if(file.endsWith('.js'))res.setHeader('Content-Type','text/javascript')
   if(file.endsWith('.css'))res.setHeader('Content-Type','text/css')
   if(file.endsWith('.svg'))res.setHeader('Content-Type','image/svg+xml')
   return res.end(read(file))
@@ -261,10 +262,25 @@ function fixture(){
    change($('#zone'),'Europe/London')
    $('#domain').value='new.example.invalid'
    $('#siteHttps').click();change($('#certMode'),'import')
-   const file=new File(['sample'],'sample.pem')
-   $('#siteSetup').certFilesSelected=[file]
+   const file=new File([Uint8Array.from([48,6,48,0,48,0,3,0])], 'sample.der')
+   const keyFile=new File([Uint8Array.from([48,7,2,1,0,48,0,4,0])],'sample.key')
+   const transfer=new DataTransfer()
+   await import('/jszip.js')
+   const zip=new window.JSZip()
+   zip.file('nginx/sample.der',await file.arrayBuffer())
+   zip.file('apache/copy.crt',await file.arrayBuffer())
+   zip.file('nginx/sample.key',await keyFile.arrayBuffer())
+   zip.file('notes.txt','ignore')
+   const archive=await zip.generateAsync({type:'blob',compression:'DEFLATE'})
+   transfer.items.add(new File([archive],'site.ZIP'))
+   $('#certFiles').files=transfer.files
+   $('#certFiles').dispatchEvent(new Event('change',{bubbles:true}))
+   await waitFor(()=>$('#siteSetup').certDocuments?.length===2)
+   assert($('#siteSetup').certDocuments[1].kind==='key','ZIP key')
+   const packageFiles=JSON.parse((await certPayload($('#siteSetup'),'new.example.invalid')).files)
+   assert(packageFiles.length===2&&packageFiles.every(data=>atob(data).charCodeAt(0)===48),'send only ZIP contents')
    change($('#language'),language==='en'?'zh-CN':'en');await pause()
-   assert($('#siteSetup').certFilesSelected[0]===file&&$('#certMode').value==='import'&&$('#siteHttps').checked&&$('#zone').value==='Europe/London'&&$('#sitePreview').textContent==='https://new.example.invalid','preserve site')
+   assert($('#siteSetup').certDocuments[0].file.name===file.name&&$('#certMode').value==='import'&&$('#siteHttps').checked&&$('#zone').value==='Europe/London'&&$('#sitePreview').textContent==='https://new.example.invalid','preserve site')
    change($('#language'),language);await pause()
    window.fetchBefore=window.fetch
    window.fetch=async(url,opts)=>url==='/api/site'?new Response(JSON.stringify({origin:'https://new.example.invalid',domain:'new.example.invalid',https:true,verificationPending:true})):window.fetchBefore(url,opts)
@@ -370,7 +386,7 @@ function fixture(){
    let form=await openVector()
    change(form.elements.pick,'new')
    assert(!form.querySelector('[data-estimate]')&&estimate===0&&
-    form.querySelector('[type=submit]').textContent===vText('setup_accept'),'setup vector fields')
+    form.querySelector('[type=submit]').textContent===msg('ui.verify_and_save'),'setup vector fields')
    assert(!form.elements.allow.disabled&&form.elements.allow.required,'setup keeps disclosure and consent')
    $('.vectorDialog[open]').close();await pause()
    account.step='home';await setupView('model','',()=>true,account)
@@ -410,12 +426,12 @@ function fixture(){
    form.elements.password.value='demo'
    form.elements.allow.checked=true
    form.requestSubmit()
-   await waitFor(()=>form.querySelector('footer button.isBlue:not([hidden]):enabled'))
+   await waitFor(()=>form.querySelector('[data-vector-refresh]:enabled'))
    assert(form.querySelector('[type=submit]').hidden&&form.innerText.includes(vText('refresh')),'stale revision needs refresh')
    const posted=vectorWrites
    model.endpoint='https://replacement.example.invalid/v1'
    model.revision='version-4'
-   form.querySelector('footer button.isBlue:not([hidden])').click()
+   form.querySelector('[data-vector-refresh]').click()
    await waitFor(()=>!form.isConnected)
    form=$('.vectorDialog[open] form')
    change(form.elements.pick,model.key)

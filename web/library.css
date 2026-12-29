@@ -30,9 +30,14 @@
 .aFolders details{border-top:1px solid #edf1f7;margin:6px 2px 0}
 .aFolders summary{list-style:none;display:flex;align-items:center;gap:8px;padding:9px;margin:4px 0 0;border-radius:8px;color:#3e5275;font-weight:600;overflow-wrap:anywhere}
 .aFolders summary::-webkit-details-marker{display:none}
-.aFolders details:not([open]) summary svg{transform:rotate(-90deg)}
+.aFolders details:not([open])>summary>svg{transform:rotate(-90deg)}
 .aFolders summary:hover{background:#f3f6fc}
 .aFolders details .treeItem{padding-left:28px;min-height:35px}
+.aFolders .aTreeSection>.aTreeMember{margin:2px 2px 2px 13px;border:0}
+.aFolders .aTreeSection>summary{font-weight:650}
+.aFolders .aTreeMember>summary{font-weight:500}
+.aFolders .aTreeMember summary>span{min-width:0;flex:1}
+.aFolders .aTreeMember summary>small{margin:0;font-size:11px;white-space:nowrap;color:var(--secondary)}
 .aBottom{border-top:1px solid var(--edge);margin-top:auto;padding-top:9px}
 .aCenter{display:flex;flex-direction:column;min-width:0;gap:12px;min-height:0}
 .aBar{min-height:40px;gap:9px}
@@ -325,10 +330,10 @@
 .vectorCurrent{margin:10px 0 18px;background:#f3f6fc;padding:12px 14px;border-radius:11px;font-size:14px;flex-wrap:wrap;overflow-wrap:anywhere}
 .vectorCurrent small{margin:0}
 .vectorDialog .vectorNote{font-size:13px;line-height:1.6;margin:14px 0}
-.vectorDialog .aCheck{margin-top:10px;font-size:14px}
+.vectorDialog .aCheck{display:flex;align-items:center;gap:7px;margin-top:10px;font-size:14px;cursor:pointer}
 .vectorDialog form .aCheck input{width:16px;min-height:16px;margin:0}
 .vectorDialog [hidden]{display:none!important}
-.vectorDialog footer{flex-wrap:wrap;position:sticky;bottom:0;background:white;padding:12px 0 4px;margin-top:10px}
+.vectorDialog footer{position:sticky;bottom:-24px;background:white;padding:12px 0;margin-top:10px}
 @media(max-width:355px){
  #assetDesk:not(.isVault) .aTop .aBtn{padding-inline:5px}
  #assetDesk:not(.isVault) .aTop .aBtn svg{display:none}
@@ -337,7 +342,28 @@
  .vectorDialog .vectorCurrent{margin:0 0 12px;gap:4px 12px;padding:10px 12px}
  .vectorDialog form label{margin-top:10px}
  .vectorDialog .vectorNote{margin:10px 0}
- .vectorDialog .aModalBody{padding-bottom:12px}
  .flow:lang(en) .steps span{font-size:0;padding:0}
  .flow:lang(en) .steps .active:not(:has(+ .active)){font-size:12px;white-space:nowrap;flex-basis:max-content;padding-top:6px}
 }
+
+.aField [data-attachment-status]{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:8px 12px;background:#f2f7ff;border-radius:12px;font-size:13px;color:#53688a;animation:aFileReady .18s ease-out}
+.aField [data-attachment-status] b{min-width:0;flex:1 1 90px;overflow-wrap:anywhere;color:#16335e}
+.aField [data-attachment-status] span{color:#14845e}
+@keyframes aFileReady{from{opacity:0;transform:translateY(3px)}}
+@media(prefers-reduced-motion:reduce){.aField [data-attachment-status]{animation:none}}
+.aModal .trashNote{margin-top:10px;color:var(--secondary);font-size:13px;line-height:1.55}
+
+.aFilePicker{margin-block:12px}
+.aFileDrop{display:flex;align-items:center;justify-content:center;gap:10px;width:100%;min-height:62px;padding:12px;border:1px dashed #a8bdef;border-radius:12px;color:var(--blue);background:#f5f8ff;font:inherit;font-weight:600;cursor:pointer}
+.aFileDrop:is(:hover,:focus-visible,.isDragging){border-color:var(--blue);background:#edf3ff}
+.aFilePicker [data-file-list]{list-style:none;margin:8px 0 0;padding:0;max-height:220px;overflow:auto;scrollbar-width:thin}
+.aFilePicker [data-file-list] li{display:flex;align-items:center;gap:10px;background:#f2f6ff;border-radius:10px;padding:8px 10px;margin-bottom:4px}
+.aFilePicker li>div{flex:1;min-width:0;overflow-wrap:anywhere}
+.aFilePicker li strong,.aFilePicker li small{display:block;font-size:13px}
+.aFilePicker li small{margin-top:2px;color:var(--secondary)}
+.aFilePicker :is(button,svg){flex-shrink:0}
+.aFilePicker .aFileIssue{margin:8px 0;color:#9f3731;font-size:14px}
+.aFilePicker [hidden]{display:none!important}
+
+.aImportState progress{display:block;width:100%;height:8px;accent-color:var(--blue);margin-block:8px}
+.aImportState progress[hidden]{display:none}

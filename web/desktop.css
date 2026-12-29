@@ -335,7 +335,10 @@ img.providerMark.grok,img.providerMark.dot{background:white;object-fit:contain;p
 #cloudGuide [hidden]{display:none}
 
 
-#grantPreview{margin:14px 0;overflow-wrap:anywhere}
+#grantPreview{margin:14px 0;overflow-wrap:anywhere;max-height:clamp(9rem,30dvh,19rem);overflow:auto;overscroll-behavior:contain;padding-inline-end:8px;scrollbar-width:thin;scrollbar-color:#bbcceb transparent}
+#grantPreview::-webkit-scrollbar{width:6px}
+#grantPreview::-webkit-scrollbar-thumb{border-radius:6px;background:#bbcceb}
+#grantPreview:focus-visible{outline:2px solid #b8caf9;outline-offset:3px}
 #grantPreview p{font-size:14px;line-height:1.65}
 /* Native controls keep platform keyboard handling, type-ahead and form validation. */
 select{border-color:#d4dfef;border-radius:10px;cursor:pointer;transition:border-color .15s,box-shadow .15s;scrollbar-width:thin}
@@ -396,7 +399,16 @@ select:disabled{cursor:default}
 .effortTrack.base:before{display:none}
 .effortTrack.base i:first-child{visibility:hidden}
 .modelDial.peak .dialHead strong{color:#8537da}
-.modelDial.peak .effortTrack:before{background:radial-gradient(circle at 7px 9px,#fff 1px,transparent 1.7px) 0 0/37px 29px,radial-gradient(circle at 18px 21px,#ffffffc9 1px,transparent 1.8px) 0 0/27px 29px,linear-gradient(100deg,#2155dc,#8662fa 53%,#b04df3)}
+.modelDial.peak .effortTrack:before{
+ background:radial-gradient(circle at 7px 9px,#fff 1px,transparent 1.7px) 0 0/37px 29px,
+  radial-gradient(circle at 18px 21px,#ffffffc9 1px,transparent 1.8px) 0 0/27px 29px,
+  linear-gradient(100deg,#2155dc,#8662fa 53%,#b04df3);
+ animation:effortDrift 4.8s linear infinite
+}
+@keyframes effortDrift{
+ to{background-position:37px 0,54px 0,0 0}
+}
+@media(prefers-reduced-motion:reduce){.modelDial.peak .effortTrack:before{animation:none}}
 .modelDial .peakHint{display:none}
 .modelDial.peak .peakHint{display:block;text-align:center;color:#71648d;font-size:12px;margin-top:3px}
 

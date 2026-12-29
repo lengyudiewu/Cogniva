@@ -15,7 +15,7 @@ const root={addEventListener:(type,fn)=>events[type]=fn}
 const state={site:{address:'1.1.1.1',domain:''}}
 let continued=false,redirect
 const ctx=vm.createContext({
- root,state,btoa,preferredLanguage:null,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{...root,createElement:()=>({append(){},setAttribute(){}})},
+ root,state,atob,btoa,TextDecoder,preferredLanguage:null,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,icon:()=>'',document:{...root,createElement:()=>({append(){},setAttribute(){}})},
  choose:()=>continued=true,
  api:async(name,payload)=>{
   requests.push({name,payload})
@@ -26,11 +26,16 @@ const ctx=vm.createContext({
 vm.runInContext(fields,ctx)
 assert.match(ctx.certPanel(),/id="certExport"/)
 assert.equal(ctx.domainFields().match(/type="file" multiple/g)?.length,1)
+assert.match(ctx.domainFields(),/id="certFiles" type="file" multiple hidden/)
+assert.equal(ctx.domainFields().match(/type="file"/g).length,1)
 assert.match(ctx.domainFields(),/id="certImport" hidden/)
 const form={id:'siteSetup',replaceWith(){},isConnected:true,querySelectorAll:()=>[],querySelector:id=>controls[id]}
+const mockElement={textContent:'',hidden:true,focus(){}}
+for(const id of ['[data-cert=browse]','[data-cert-confirm]','#certSelection','#certMessage','#certNextStep'])controls[id]={...mockElement}
 for(const id of ['domain','siteHttps','certHint','sitePreview','certMode','certOptions','certFiles','certPassword','certLocked','certImport','certList','siteStatus','zone']){
- controls['#'+id]={id,form,value:'',hidden:true,scrollIntoView(){},querySelector:()=>null,replaceChildren(){},append(){},focus(){}}
+ controls['#'+id]={id,form,value:'',hidden:true,scrollIntoView(){},querySelector:()=>null,replaceChildren(){},append(){},focus(){},matches:()=>false}
 }
+controls['#certList'].children=[]
 controls['#zone'].value='UTC'
 controls['#siteHttps'].checked=true
 controls['#certMode'].value='keep'
@@ -48,25 +53,45 @@ assert.equal(controls['#certImport'].hidden,true)
 controls['#certMode'].value='import'
 events.change({target:controls['#certMode']})
 assert.equal(controls['#certImport'].hidden,false)
-for(const name of ['first','second']){
- const file={name,size:3,arrayBuffer:async()=>Uint8Array.from([0,1,2]).buffer}
- const picker=controls['#certFiles']
- picker.files=[file]
- events.change({target:picker})
-}
+const testFile=(name,bytes)=>({name,size:bytes.length,arrayBuffer:async()=>Uint8Array.from(bytes).buffer})
+// Structurally representative DER for the local picker. OpenSSL tests cover validity.
+const traditional='-----BEGIN RSA PRIVATE KEY-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00000000\n\nAA==\n-----END RSA PRIVATE KEY-----'
+assert.equal(ctx.certFileKind(Buffer.from(traditional)),'key')
+const leaf=[48,6,48,0,48,0,3,0]
+const key=[48,7,2,1,0,48,0,4,0]
+const extraKey=[48,8,2,1,1,48,0,4,1,0]
+await ctx.addCertFiles(form,[testFile('unknown.pem',[0,1,2]),testFile('leaf.bin',leaf)])
+assert.equal(form.certDocuments.length,1)
+assert.equal(form.certDocuments[0].kind,'certificate')
+assert.equal(ctx.certReady(form),false)
+assert.equal(controls['#certNextStep'].textContent,'ui.cert_add_key')
+assert.equal(controls['#certMessage'].textContent,'ui.cert_file_unknown')
+await ctx.addCertFiles(form,[testFile('test.ZIP',[80,75,3,4])])
+assert.equal(controls['#certMessage'].textContent,'ui.cert_unzip')
+assert.equal(form.certDocuments.length,1)
+await ctx.addCertFiles(form,[testFile('copy.cer',leaf)])
+assert.equal(form.certDocuments.length,1)
+assert.equal(controls['#certMessage'].textContent,'ui.cert_duplicate')
+await ctx.addCertFiles(form,[testFile('secret.crt',key)])
+assert.equal(form.certDocuments[1].kind,'key')
+assert.equal(ctx.certReady(form),true)
+await ctx.addCertFiles(form,[testFile('other.key',extraKey)])
+assert.equal(ctx.certReady(form),false)
+assert.equal(controls['#certNextStep'].textContent,'ui.cert_multiple_keys')
+controls['#certList'].onclick({target:{closest:()=>({dataset:{certRemove:2}})}})
+assert.equal(ctx.certReady(form),true)
 await ctx.bindSite(form)
 assert.equal(controls['#certLocked'].hidden,false)
-assert.equal(form.certFilesSelected.length,2)
 assert.equal(continued,false)
 controls['#certPassword'].value='fixture'
 await ctx.bindSite(form)
 assert.deepEqual(requests.map(x=>x.name),['zone','site','site'])
-assert.deepEqual(JSON.parse(requests[2].payload.files),['AAEC','AAEC'])
+assert.deepEqual(JSON.parse(requests[2].payload.files),[leaf,key].map(bytes=>Buffer.from(bytes).toString('base64')))
 assert.equal(state.site.domain,'desk.example')
 assert.equal(continued,false)
 assert.equal(redirect,'https://desk.example')
 assert.match(ctx.certPanel(),/value="pem"/)
-console.log('PASS IP continuation, domain options, additive file selection, password retry and default PEM export')
+console.log('PASS IP continuation, domain options, content-based file roles, duplicates and conflict removal, password retry and default PEM export')
 
 // Existing domain with unavailable metadata must not imply automatic replacement.
 assert.match(ctx.domainFields(),/value="keep"/)
@@ -133,14 +158,15 @@ assert.deepEqual(changes,['site','zone','zone'])
 console.log('PASS post-commit timezone retry and resume without a duplicate certificate operation')
 
 ctx.location={hostname:'1.1.1.1',origin:'https://1.1.1.1'}
-assert.match(ctx.sitePanel(),/href="https:\/\/desk\.example" target="_blank" rel="noopener noreferrer"/)
+assert.doesNotMatch(ctx.sitePanel(),/href=/)
+assert.match(ctx.sitePanel(),/data-address="https:\/\/desk\.example"/)
 ctx.location={hostname:'desk.example',origin:'https://desk.example'}
-assert.match(ctx.sitePanel(),/href="https:\/\/1\.1\.1\.1"/)
+assert.doesNotMatch(ctx.sitePanel(),/href=/)
 state.site.domain=''
 ctx.location={hostname:'1.1.1.1',origin:'https://1.1.1.1'}
 assert.doesNotMatch(ctx.sitePanel(),/href=/)
 assert.match(ctx.sitePanel(),/certExport/)
-console.log('PASS alternate domain and IP links, IP certificate export')
+console.log('PASS copy address, no alternate login prompt, IP certificate export')
 
 // Real locale bootstrap on an English browser, with independent per-origin storage.
 const localeSource=readFileSync(new URL('../web/locale.js',import.meta.url),'utf8')

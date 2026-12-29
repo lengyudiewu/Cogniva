@@ -138,6 +138,28 @@ class Workbench(unittest.TestCase):
         self.assertEqual(self.read("schedule",id="one",cursor=cursor)["runs"],[])
         self.assertEqual(self.control.call_args.kwargs["cursor"],cursor)
 
+    def test_schedule_partial_compile_and_exact_receipt(self):
+        with patch.object(synthesis,"schedules") as schedules:
+            self.assertTrue(self.read("schedule")["compileUnavailable"])
+            schedules.assert_not_called()
+        self.ready.return_value=True
+        def partial(client,*,skip_drift,drifted):
+            self.assertTrue(skip_drift)
+            drifted.append("unmanaged")
+            return [dict(id="compile:ok",state="scheduled",name="private")]
+        with patch.object(synthesis,"schedules",partial),patch.object(synthesis,"history") as history:
+            page=self.read("schedule")
+            history.assert_not_called()
+        self.assertEqual(page["compile"],[dict(id="compile:ok",state="scheduled")])
+        self.assertTrue(page["compileIncomplete"])
+        self.assertNotIn("compileUnavailable",page)
+        self.enqueue()
+        self.db.execute("UPDATE occurrences SET execution='same' WHERE id='x'")
+        runs=[dict(id="same",status="done"),dict(id="other",status="done")]
+        self.control.side_effect=[self.control.return_value,dict(items=runs)]
+        result=self.read("schedule",id="one")
+        self.assertEqual(result["runs"],[dict(status="done",target=dict(action="schedule",id="receipt:x")),dict(status="done")])
+
     def test_no_cursor_or_search_for_unrelated_topic(self):
         for topic,args in [("model",dict(q="test")),("usage",dict(page=True)),("pending",dict(cursor=-1)),
                            ("task",dict(q="password=private")),("team",dict(page=0)),("team",dict(cursor=1000))]:

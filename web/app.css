@@ -43,9 +43,13 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .certDrop:hover,.certDrop.dragging{background:#edf3ff;border-color:var(--blue)}
 .certDrop svg{width:23px;height:23px;flex:none}
 .certDrop small{display:block;margin:3px 0 0;color:var(--secondary)}
-#certList{list-style:none;padding:0;margin:0;min-height:86px;max-height:86px;overflow:auto;scrollbar-gutter:stable}
-#certList li{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;border-bottom:1px solid var(--line);font-size:14px}
-#certList span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.certList{list-style:none;padding:0;margin:0;max-height:174px;overflow:auto;scrollbar-width:thin;scrollbar-color:#b8c8e2 transparent}
+.certList li{display:flex;align-items:center;gap:9px;min-height:49px;padding:5px 8px;margin-top:6px;background:#f6f9ff;border:1px solid var(--line);border-radius:9px;font-size:14px}
+.certFileIcon{display:grid;place-items:center;width:31px;height:31px;flex:none;color:var(--blue);background:#e5eeff;border-radius:7px}
+.certFileInfo{min-width:0;flex:1}
+.certFileInfo b{display:block;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-weight:550}
+.certFileInfo small{color:#256752;font-size:12px}
+#certNextStep{margin:11px 0 0;font-size:14px;font-weight:550;color:#284b90}
 .certNotice{margin:9px 0 0;color:var(--secondary);font-size:13px;line-height:1.5}
 #certMessage{margin:9px 0 0;color:#a7312f;font-size:14px;line-height:1.45}
 .fieldHelpRow{display:flex;align-items:center;gap:7px;font-weight:600}
@@ -58,7 +62,7 @@ button.helpDot{width:18px;height:18px;min-height:18px;border-radius:50%;font-siz
 @media (max-height:560px){.certHeader,.certFooter{padding:8px 16px}.certBody{padding:9px 16px}}
 
 #siteSettings,#certExport{max-width:560px}
-#certList button,#certLinks{overflow-wrap:anywhere;max-width:100%}
+.certList button,#certLinks{overflow-wrap:anywhere;max-width:100%}
 #certOptions{margin-bottom:9px}
 #certExport button,#certLinks{margin-top:12px}
 #siteSettings button{margin-top:6px}
@@ -113,6 +117,12 @@ nav{margin:40px 0 auto;overflow:auto}
 #account span{flex:1;text-align:left}
 #popup{position:absolute;bottom:100%;left:0;width:196px;padding:6px;border:1px solid var(--line);background:white;border-radius:13px;box-shadow:0 10px 36px #18345c1a;z-index:3}
 #popup button{font-size:14px;color:#293d60;text-decoration:none}
+#account .accountEntry{padding:8px 10px;gap:10px}
+#account .accountEntry i{width:30px;height:30px;font-size:13px}
+#account .accountEntry[aria-expanded=true]{background:#e8eef9;color:#244c92}
+#account .accountEntry[aria-expanded=true] svg{transform:rotate(180deg)}
+#account #popup .link{border:0;box-shadow:none}
+#account #popup button:focus-visible{outline-offset:-2px}
 main{width:100%;min-width:0;max-width:1460px;margin:0 auto;padding:36px clamp(32px,4vw,72px)}
 .head{margin-bottom:24px}
 .grid{display:grid;grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);gap:18px}
@@ -129,6 +139,22 @@ section{border:1px solid var(--line);border-radius:16px;background:white;padding
 .tabs button{font-size:15px;border-radius:0;padding:8px 0 12px;color:var(--secondary)}
 .tabs [aria-pressed=true]{border-bottom:2px solid var(--blue);color:var(--blue);font-weight:600}
 .panel{max-width:760px;margin-bottom:18px}.panel .muted{margin:12px 0}.panel select,.panel form{max-width:440px}
+.settingsGrid{display:grid;grid-template-columns:minmax(0,1fr);gap:16px;align-items:start}
+.settingsGrid .panel{max-width:none;margin:0;min-width:0}
+.settingsGrid .panel select,.settingsGrid .panel form{max-width:100%}
+.settingsStack{display:grid;gap:16px;min-width:0}
+.siteAddressLine{display:flex;align-items:center;gap:6px;margin:8px 0 12px;min-width:0}
+.siteAddressLine .muted{margin:0;overflow-wrap:anywhere}
+.siteAddressCopy{width:29px;min-height:29px;flex:none;color:var(--secondary)}
+.siteAddressCopy:is(:hover,:focus-visible){color:var(--blue);background:#edf3ff}
+.siteCopyFeedback{color:var(--secondary)}
+@media(hover:hover){
+ .siteAddressCopy{opacity:0}
+ .siteAddressLine:is(:hover,:focus-within) .siteAddressCopy{opacity:1}
+}
+@media(min-width:1140px){
+ .settingsGrid{grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+}
 .change{border-top:1px solid var(--line);padding-top:18px;margin-top:22px}.change .primary{margin-top:20px}
 .mobile,.veil{display:none}
 @media(min-width:851px){
@@ -145,6 +171,7 @@ section{border:1px solid var(--line);border-radius:16px;background:white;padding
 @media(max-width:850px){
  aside{display:none}.open aside{display:flex;position:fixed;z-index:2;left:0}
  .open .veil{display:block;position:fixed;inset:0;background:#10244855;z-index:1}
+ #desk.open>main{isolation:isolate}
  main{padding:22px 18px}.mobile{display:flex;position:absolute;left:15px;top:21px}
  .head{padding-left:43px;min-height:36px}.head h1{font-size:23px}
 }

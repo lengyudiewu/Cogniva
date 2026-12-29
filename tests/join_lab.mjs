@@ -66,7 +66,7 @@ function fixture(requireNavigation){
   const ok=(data,status=200)=>new Response(JSON.stringify(data),{status})
   switch(name){
    case 'dot-mcp/requests/fixture-request':return ok({id:'fixture-request',agentConnection:true,clientName:'Client',redirectOrigin:'https://example.invalid'})
-   case 'dot-mcp/requests/fixture-request/dot-pairing/preview':return ok({providerKind:multiple?'grok_bot':'openai_dot',agent:{id:previewAgent,name:'Fixture'},company:{name:'Test'},permissions:'read',accessDuration:'limited'})
+   case 'dot-mcp/requests/fixture-request/dot-pairing/preview':return ok({providerKind:multiple?'grok_bot':'openai_dot',agent:{id:previewAgent,name:'Fixture'},company:{name:'Test'},permissions:'read '.repeat(480),accessDuration:'limited'})
    case 'members/pending':return ok({items:multiple?bots.map(b=>({kind:'grok',agent:b.id,name:b.name,binding:b.id===first?'other':'wanted'})):[{kind:'dot',agent:'a',name:'Fixture',binding:'b'}]})
    case 'state':return ok(account)
    case 'studio/info':return ok({roles:['workbench'],catalog:{}})
@@ -159,7 +159,8 @@ function fixture(requireNavigation){
     get('#certMode').dispatchEvent(new Event('change',{bubbles:true}))
     await click('#certSelection')
     assert(get('#certDialog').open&&get('.certNotice').textContent.includes(msg('ui.http_key')),'private key risk remains in import dialog')
-    await click('.certFooter button')
+    assert(get('.certFooter button').disabled,'empty certificate cannot be applied')
+    await click('.certHeader [data-cert=done]')
     await click('[data-act=siteBack]');limited()
     assert(!calls.slice(start).some(x=>x.startsWith('members/')||x.startsWith('codex/')),'no remote probes')
     await click('[data-desk=verify]')
@@ -266,7 +267,11 @@ function fixture(requireNavigation){
    await pause(2200)
    assert(checks()===initial+1&&get('#finish').disabled,'automatic Paperclip recheck')
    paperclip=true
+   const priorGrok=grok
+   grok={phase:'ready',agent:'g',name:'Grok Bot'}
    await pause(4100)
+   assert(get('.joinCheck .state.good').textContent===msg('ui.ready'),'normal member style')
+   grok=priorGrok
    assert(checks()===initial+2&&!get('#finish').disabled,'automatic Paperclip recovery')
    paperclip=false
    await load()
@@ -426,6 +431,10 @@ function fixture(requireNavigation){
    assert(!get('#grantApprove').disabled&&get('#grantPreview').textContent.includes('read'),'review permissions')
    multiple=true
    target={phase:'pairing',agent:second,binding:'wanted'}
+   const longGrant=get('#grantPreview')
+   assert(longGrant.clientHeight<longGrant.scrollHeight&&getComputedStyle(longGrant).overflowY==='auto','bounded permission review')
+   longGrant.scrollTop=longGrant.scrollHeight
+   assert(longGrant.scrollTop>0,'can scroll grant')
    previewAgent=first
    await pairPage('fixture-request')
    const select=get('#pendingAgent')

@@ -21,7 +21,8 @@ server:'M3 4h18v7H3zM3 14h18v7H3zM6 7h2m-2 10h2',
 eye:'M2 12Q12 -3 22 12Q12 27 2 12ZM9 12a3 3 0 1 1 6 0 3 3 0 0 1-6 0',
 expand:'M5 9l7 7 7-7',trend:'m3 17 6-7 4 4 8-9m-6 0h6v6',
 shield:'M12 2l8 4v6q0 6-8 10-8-4-8-10V6zM8 12l3 3 5-6',
-close:'M5 5l14 14m0-14L5 19',menu:'M3 6h18M3 12h18M3 18h18'
+close:'M5 5l14 14m0-14L5 19',menu:'M3 6h18M3 12h18M3 18h18',
+copy:'M8 8h12v13H8zM4 16V3h12'
 }
 const icon=(id,size=19)=>`<svg width="${size}" height="${size}" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="${paths[id]}"/></svg>`
 const $=s=>document.querySelector(s)
@@ -326,15 +327,16 @@ function domainFields(){
   <div class="certHeader"><h2 id="certTitle">${msg('ui.cert_import')}</h2><button type="button" class="certIcon" data-cert="done" aria-label="${esc(msg('ui.close'))}">&times;</button></div>
   <div class="certBody">
    <div class="fieldHelpRow"><span>${msg('ui.cert_documents')}</span>${fieldHelp('certTypes',msg('ui.cert_hint'))}</div>
-   <input id="certFiles" type="file" multiple hidden accept=".pem,.crt,.cer,.der,.key,.pfx,.p12">
-   <button type="button" class="certDrop" data-cert="browse">${uploadMark()}<span><b>${msg('ui.cert_files')}</b><small>${msg('ui.cert_drop')}</small></span></button>
-   <ul id="certList" aria-label="${esc(msg('ui.cert_documents'))}"></ul>
+   <input id="certFiles" type="file" multiple hidden accept=".pem,.crt,.cer,.der,.key,.pfx,.p12,.cert,.ca-bundle,.zip">
+   <button type="button" class="certDrop" data-cert="browse">${uploadMark()}<span><b>${msg('ui.cert_drop')}</b><small>${msg('ui.cert_browse')}</small></span></button>
+   <ul class="certList" id="certList" aria-label="${esc(msg('ui.cert_documents'))}"></ul>
+   <p id="certNextStep" role="status" hidden></p>
    <p class="certNotice">${msg('ui.cert_update')}${https?'':' '+msg('ui.http_key')}</p>
    <p id="certMessage" role="alert" hidden></p>
    <div id="certLocked" hidden><label for="certPassword">${msg('ui.cert_password')}</label>
     <input id="certPassword" type="password" autocomplete="new-password"></div>
   </div>
-  <div class="certFooter"><button type="button" class="primary" data-cert="done">${msg('ui.done')}</button></div>
+  <div class="certFooter"><button type="button" class="primary" data-cert="done" data-cert-confirm disabled>${msg('ui.done')}</button></div>
  </dialog></div></div>
  <small class="siteHint" id="certHint">${esc(siteHint(s,https,https?'keep':'auto'))}</small>
  ${s.httpPort&&s.httpsPort&&(s.httpPort!==80||s.httpsPort!==443)?`<small class="siteHint">${msg('ui.site_ports',{http:s.httpPort,https:s.httpsPort})}</small>`:''}
@@ -381,7 +383,8 @@ document.addEventListener('pointerdown',e=>{
 document.addEventListener('keydown',e=>{
  if(e.key==='Enter'&&e.target.id==='certPassword'&&e.target.closest('#certDialog[open]')){
   e.preventDefault()
-  e.target.closest('dialog').close()
+  const dialog=e.target.closest('dialog')
+  if(!dialog.querySelector('[data-cert-confirm]').disabled)dialog.close()
   return
  }
  const help=e.target.closest?.('.fieldHelp')
@@ -401,49 +404,184 @@ function showCertDialog(form){
  const dialog=form.querySelector('#certDialog')
  if(dialog&&!dialog.open)dialog.showModal()
 }
-function renderCertFiles(form){
- const list=form.querySelector('#certList'),files=form.certFilesSelected||[]
- list.replaceChildren()
- for(const file of files){
-  const row=document.createElement('li')
-  const label=document.createElement('span')
-  label.textContent=file.name
-  label.title=file.name
-  const remove=document.createElement('button')
-  remove.type='button'
-  remove.className='certIcon'
-  remove.textContent='×'
-  remove.setAttribute('aria-label',msg('ui.cert_remove_file',{name:file.name}))
-  remove.onclick=()=>{
-   const index=files.indexOf(file)
-   form.certFilesSelected=files.filter(item=>item!==file)
-   renderCertFiles(form)
-   const next=list.children[index]||list.lastElementChild
-   const focus=next?.lastElementChild||form.querySelector('[data-cert=browse]')
-   focus?.focus()
+// Detect the file's role locally. OpenSSL verifies the pair, chain, expiry and host on save.
+function certDerFields(bytes){
+ const fields=[]
+ for(let i=0;i<bytes.length;){
+  if(i+2>bytes.length)return []
+  const tag=bytes[i++]
+  let length=bytes[i++]
+  if(length>=128){
+   const width=length-128
+   if(width<1||width>3||i+width>bytes.length)return []
+   length=0
+   for(let j=0;j<width;j++)length=length*256+bytes[i++]
   }
-  row.append(label,remove)
-  list.append(row)
+  if(i+length>bytes.length)return []
+  fields.push({tag,body:bytes.subarray(i,i+length)})
+  i+=length
  }
- const selection=form.querySelector('#certSelection')
- if(selection)selection.innerHTML=uploadMark()+esc(files.length?msg('ui.cert_selected',{count:files.length}):msg('ui.cert_select'))
+ return fields
+}
+function certSameBytes(left,right){
+ return left.length===right.length&&left.every((byte,i)=>byte===right[i])
+}
+function certBinaryKind(bytes){
+ const [outer,...tail]=certDerFields(bytes)
+ if(outer?.tag!==48||tail.length)return ''
+ const fields=certDerFields(outer.body)
+ const signature=fields.map(field=>field.tag).join(',')
+ if(signature==='48,48,3'){
+  const ext=certDerFields(fields[0].body).find(field=>field.tag===163)
+  const list=ext&&certDerFields(ext.body)[0]
+  const extensions=list?certDerFields(list.body).map(item=>certDerFields(item.body)):[]
+  const extension=id=>extensions.find(([oid])=>oid?.tag===6&&certSameBytes(oid.body,[85,29,id]))
+  const value=extension(19)?.at(-1)
+  const ca=value?.tag===4&&certDerFields(certDerFields(value.body)[0]?.body||[])[0]
+  return ca?.tag===1&&ca.body[0]!==0&&!extension(17)?'chain':'certificate'
+ }
+ if(fields[0]?.tag===2&&fields[0].body[0]===3&&fields[1]?.tag===48){
+  const oid=certDerFields(fields[1].body)[0]
+  if(oid?.tag===6&&oid.body.length===9&&certSameBytes(oid.body.subarray(0,8),[42,134,72,134,247,13,1,7]))return 'archive'
+ }
+ if(signature==='48,4'||signature.startsWith('2,48,4')||
+    signature.startsWith('2,4')||fields.length>=6&&fields.every(field=>field.tag===2))return 'key'
+ return ''
+}
+function certFileKind(bytes){
+ if(bytes[0]===48)return certBinaryKind(bytes)
+ const text=new TextDecoder().decode(bytes)
+ let leaf=false,chain=false,key=false
+ for(const [,label,body] of text.matchAll(/-----BEGIN (CERTIFICATE|(?:RSA |EC |ENCRYPTED |DSA )?PRIVATE KEY)-----([\s\S]*?)-----END \1-----/g)){
+  if(label!=='CERTIFICATE'&&/^\s*Proc-Type: 4,ENCRYPTED\s/m.test(body)){key=true;continue}
+  try{
+   const der=Uint8Array.from(atob(body),c=>c.charCodeAt(0))
+   const kind=certBinaryKind(der)
+   if(label==='CERTIFICATE'){
+    leaf||=kind==='certificate'
+    chain||=kind==='chain'
+   }else key||=kind==='key'
+  }catch{/* A malformed block cannot determine the file type. */}
+ }
+ if(leaf&&key)return 'bundle'
+ if(key)return 'key'
+ if(leaf)return 'certificate'
+ return chain?'chain':''
+}
+const certEntries=form=>form.certDocuments||[]
+function certNextMessage(form){
+ if(form.certReading)return 'ui.cert_reading'
+ const entries=certEntries(form)
+ if(!entries.length)return ''
+ const keys=entries.filter(({kind})=>['key','bundle'].includes(kind))
+ const archives=entries.filter(({kind})=>kind==='archive')
+ if(keys.length>1||archives.length>1)return 'ui.cert_multiple_keys'
+ // A PKCS#12 file may contain only certificates. Allow a separate key and let OpenSSL inspect the bundle.
+ if(archives.length)return ''
+ if(!entries.some(({kind})=>['certificate','bundle'].includes(kind)))return 'ui.cert_add_certificate'
+ if(!keys.length)return 'ui.cert_add_key'
+ return ''
+}
+function certReady(form){return certEntries(form).length>0&&!certNextMessage(form)}
+function certificateMessage(form,message=''){
  const status=form.querySelector('#certMessage')
- if(status)status.hidden=true
+ status.textContent=message
+ status.hidden=!message
 }
-function addCertFiles(form,incoming){
- const files=[...(form.certFilesSelected||[]),...incoming]
- if(!incoming.length)return
- if(!validCertFiles(files)){
-  const status=form.querySelector('#certMessage')
-  status.textContent=msg('api.cert_format')
-  status.hidden=false
-  return
+const certTypeLabel={
+ certificate:'ui.cert_kind_certificate',chain:'ui.cert_kind_chain',key:'ui.cert_kind_key',
+ bundle:'ui.cert_kind_bundle',archive:'ui.cert_kind_archive'
+}
+function renderCertFiles(form){
+ const entries=certEntries(form),list=form.querySelector('#certList')
+ list.innerHTML=entries.map(({file,kind,source},index)=>{
+  const label=source&&entries.some((entry,i)=>i!==index&&entry.file.name===file.name)?source:file.name
+  return `<li>
+  <i class="certFileIcon">${icon('doc',17)}</i>
+  <span class="certFileInfo"><b title="${esc(source||label)}">${esc(label)}</b><small>${msg(certTypeLabel[kind])}</small></span>
+  <button type="button" class="certIcon" data-cert-remove="${index}" aria-label="${esc(msg('ui.cert_remove_file',{name:label}))}" title="${esc(msg('ui.cert_remove_title'))}">×</button>
+  </li>`
+ }).join('')
+ list.onclick=e=>{
+  const remove=e.target.closest('[data-cert-remove]')
+  if(!remove||form.certReading)return
+  const index=Number(remove.dataset.certRemove)
+  form.certDocuments=entries.filter((_,i)=>i!==index)
+  clearCertPassword(form)
+  certificateMessage(form)
+  renderCertFiles(form)
+  const focus=list.children[index]||list.lastElementChild
+  const target=focus?.querySelector('button')||form.querySelector('[data-cert=browse]')
+  target.focus()
  }
- form.certFilesSelected=files
- renderCertFiles(form)
+ const message=certNextMessage(form),next=form.querySelector('#certNextStep')
+ if(message==='ui.cert_multiple_keys')list.scrollTop=list.scrollHeight
+ next.hidden=!message
+ next.textContent=message?msg(message):''
+ const selection=form.querySelector('#certSelection')
+ selection.innerHTML=uploadMark()+esc(!entries.length?msg('ui.cert_select'):certReady(form)?msg('ui.cert_staged_set'):msg('ui.cert_incomplete'))
+ form.querySelector('[data-cert-confirm]').disabled=!certReady(form)
+ form.querySelector('[data-cert=browse]').disabled=Boolean(form.certReading)
 }
-function validCertFiles(files){
- return files.length>0&&files.length<=12&&!files.some(file=>file.size>262144)&&files.reduce((total,file)=>total+file.size,0)<=1048576
+function clearCertPassword(form){
+ form.certIssue=''
+ form.querySelector('#certPassword').value=''
+ form.querySelector('#certLocked').hidden=true
+}
+const certLimits={count:12,single:262144,total:1048576}
+async function addCertFiles(form,incoming){
+ const files=Array.from(incoming)
+ if(!files.length||form.certReading)return
+ if(files.length>certLimits.count)return certificateMessage(form,msg('api.cert_format'))
+ form.certReading=true
+ certificateMessage(form)
+ renderCertFiles(form)
+ const entries=certEntries(form).slice(),rejected=[]
+ let duplicate=false,problem='',problemFile=''
+ async function stage(file,source){
+  if(!file.size||file.size>certLimits.single)throw new RangeError()
+  const bytes=new Uint8Array(await file.arrayBuffer()),kind=certFileKind(bytes)
+  if(!kind)return false
+  if(entries.some(entry=>certSameBytes(entry.bytes,bytes))){
+   if(!source)duplicate=true
+   return true
+  }
+  if(entries.length>=certLimits.count||entries.reduce((sum,e)=>sum+e.bytes.length,bytes.length)>certLimits.total)throw new RangeError()
+  entries.push({file,kind,bytes,source})
+  return true
+ }
+ for(const file of files){
+  const zip=/\.zip$/i.test(file.name)
+  const before=entries.length
+  try{
+   if(!zip){
+    if(!await stage(file))rejected.push(file.name)
+    continue
+   }
+   const {unpack}=await import('./cert-zip.js')
+   let found=false
+   for(const child of await unpack(file,certLimits)){
+    if(await stage(child.file,file.name+' / '+child.source))found=true
+   }
+   if(!found){problem='ui.cert_zip_empty';problemFile=file.name}
+   else if(entries.length===before)duplicate=true
+  }catch(error){
+   entries.length=before
+   if(zip){problem=error instanceof RangeError?'ui.cert_zip_limit':'ui.cert_unzip';problemFile=file.name}
+   else if(error instanceof RangeError){problem='api.cert_format';problemFile=file.name}
+   else rejected.push(file.name)
+  }
+ }
+ form.certReading=false
+ if(!form.isConnected)return
+ if(entries.length!==certEntries(form).length){
+  form.certDocuments=entries
+  clearCertPassword(form)
+ }
+ renderCertFiles(form)
+ if(problem)certificateMessage(form,(files.length>1&&problemFile?problemFile+' · ':'')+msg(problem))
+ else if(rejected.length)certificateMessage(form,msg('ui.cert_file_unknown',{files:rejected.join(', ')}))
+ else if(duplicate)certificateMessage(form,msg('ui.cert_duplicate'))
 }
 document.addEventListener('click',e=>{
  const help=e.target.closest('.helpDot')?.closest('.fieldHelp')
@@ -462,8 +600,8 @@ for(const kind of ['dragover','dragleave','drop']){
   const carriesFiles=e.dataTransfer.types.includes('Files')
   if(!carriesFiles)return
   e.preventDefault()
+  if(kind==='dragleave'&&e.relatedTarget&&dialog.contains(e.relatedTarget))return
   const drop=dialog.querySelector('.certDrop')
-  if(kind==='dragleave'&&dialog.contains(e.relatedTarget))return
   drop.classList.toggle('dragging',kind==='dragover')
   if(kind==='drop'&&!drop.disabled)addCertFiles(dialog.closest('form'),e.dataTransfer.files)
  })
@@ -473,8 +611,7 @@ root.addEventListener('change',e=>{
  const el=e.target
  if(el.id==='certMode'||el.id==='siteHttps')siteButton()
  if(el.id==='certFiles'){
-  const form=el.form
-  addCertFiles(form,el.files)
+  addCertFiles(el.form,el.files)
   el.value=''
  }
  if(el.id==='certFormat'){
@@ -502,7 +639,7 @@ function siteSetup(){
 function certPanel(){
  const {domain,address,certificate}=state.site
  if(!siteSecure(state.site))return ''
- const date=certificate&&new Date(certificate.expires*1000).toLocaleString(locale,{timeZone:state.zone||local,timeZoneName:'short'})
+ const date=certificate&&new Date(certificate.expires*1000).toLocaleString(locale,{timeZone:state.zone||local,timeZoneName:'short',hourCycle:'h23'})
  return `<p class="siteHint">${esc(domain||address)} · ${certificate?msg(certificate.manual?'ui.cert_manual':'ui.cert_managed',{date:esc(date)}):msg('api.cert_unavailable')}</p>
  <details class="change"><summary>${msg('ui.cert_export')}</summary>
  <form id="certExport"><label for="certFormat">${msg('ui.cert_format')}</label>
@@ -548,23 +685,22 @@ function pendingAddress(status){
 function sitePanel(){
  if(!state.site)return ''
  const s=state.site,origin=s.origin||siteUrl(s)
- const other=location.origin===origin&&ipSite(s.address)?s.ipOrigin||siteUrl(s,''):origin
- return `<section class="panel"><h2>${msg('ui.site_address')}</h2><p class="muted">${esc(location.origin)}</p>
- ${other!==location.origin?'<small class="siteHint">'+msg('ui.site_alternate')+' '+siteLink(other)+'</small>':''}
+ return `<section class="panel"><h2>${msg('ui.site_address')}</h2>
+ <div class="siteAddressLine"><span class="muted">${esc(origin)}</span><button type="button" class="siteAddressCopy"
+ data-act="copySite" data-address="${esc(origin)}" aria-label="${msg('ui.copy_site_address')}" title="${msg('ui.copy_site_address')}">${icon('copy',16)}</button>
+ <small role="status" class="siteCopyFeedback"></small></div>
  <form id="siteSettings">${domainFields()}
  <button type="submit" class="primary">${msg('ui.site_apply')}</button></form>${certPanel()}</section>`
 }
 async function certPayload(form,domain){
  const https=$('#siteHttps').checked?'1':'0',mode=https==='1'?$('#certMode').value:'keep'
  if(mode!=='import')return {domain,https,mode}
- const selected=form.certFilesSelected||[]
- if(!validCertFiles(selected))throw Error(msg('api.cert_format'))
- const files=await Promise.all(selected.map(async file=>{
-  const bytes=new Uint8Array(await file.arrayBuffer())
+ if(!certReady(form))throw Error(msg('api.cert_format'))
+ const files=certEntries(form).map(({bytes})=>{
   let raw=''
   for(let i=0;i<bytes.length;i+=8192)raw+=String.fromCharCode(...bytes.subarray(i,i+8192))
   return btoa(raw)
- }))
+ })
  return {domain,https,mode,files:JSON.stringify(files),password:form.querySelector('#certPassword').value}
 }
 async function bindSite(form){
@@ -589,7 +725,7 @@ async function bindSite(form){
    if(!await askConfirm(title,detail,msg(downgrade?'ui.http_switch':'ui.site_apply')))return
   }
   if(!form.isConnected)return
-  if(secure&&$('#certMode').value==='import'&&!form.certFilesSelected?.length){
+  if(secure&&$('#certMode').value==='import'&&!certReady(form)){
    showCertDialog(form)
    return
   }
@@ -597,7 +733,7 @@ async function bindSite(form){
   if(!keep||(!setup&&secure)){
    const payload=await certPayload(form,domain)
    if(!form.isConnected)return
-   status.replaceChildren(msg('ui.site_check'),document.createElement('progress'))
+   status.replaceChildren(msg(payload.mode==='import'?'ui.cert_check':'ui.site_check'),document.createElement('progress'))
    // The server saves the initial zone on publication, before revoking the old session.
    if(setup&&state.step==='choose'&&change)payload.zone=zone
    const site=await api('site',payload)
@@ -649,27 +785,28 @@ async function bindSite(form){
    return
   }
   status.textContent=e.message
-  if(e.code==='api.cert_password'){
-   $('#certLocked').hidden=false
-   const warning=form.querySelector('#certMessage')
-   if(warning){
-    warning.textContent=e.message
-    warning.hidden=false
-    status.textContent=''
-   }
+  if(secure&&$('#certMode').value==='import'&&['api.cert_password','api.cert_pair','api.cert_verify','api.cert_missing','api.cert_format'].includes(e.code)){
+   if(e.code==='api.cert_password')$('#certLocked').hidden=false
+   form.certIssue=e.code
+   certificateMessage(form,e.message)
+   status.textContent=''
    showCertDialog(form)
   }
   if(change&&setup&&!members&&e.code==='api.domain_dns')status.textContent+=' '+msg('ui.site_current',{address:s.origin||siteUrl(s)})
  }finally{
   fields.forEach(el=>el.disabled=false)
-  if(form.isConnected&&!$('#certLocked').hidden&&$('#certDialog')?.open)$('#certPassword').focus()
+  if(form.isConnected){
+   form.querySelector('[data-cert-confirm]').disabled=!certReady(form)
+   form.querySelector('[data-cert=browse]').disabled=Boolean(form.certReading)
+   if(!$('#certLocked').hidden&&$('#certDialog')?.open)$('#certPassword').focus()
+  }
  }
 }
 function choose(){
  const site=state.site
  if(site&&!state.zone)return siteSetup()
  const pickZone=!site||!state.zone
- frame(`<p class="lead">${msg(pickZone?'ui.choose_your_time_zone_and_whether_to':'ui.site_choose_assistant')}</p>${pickZone?zonePicker():''}
+ frame(`${pickZone?`<p class="lead">${msg('ui.choose_your_time_zone_and_whether_to')}</p>${zonePicker()}`:''}
  ${assistantCard()}
  <div class="row actions">${act('skip',msg('ui.skip_for_now'))}${act('install',msg('ui.next')+icon('arrow',16),'primary')}</div>`,msg('ui.choose_assistant'),1)
  clock()
@@ -759,6 +896,7 @@ async function checkServices(seq,refreshing,attempt){
   const {device,request}=limited?{}:await desktopApi('status')
   if(seq!==generation||!$('#finish'))return
   const rows=$('#services')
+  const readyState=`<span class="state good">${msg('ui.ready')}</span>`
   function member(label,pill,note,attentionFor=''){
    rows.insertAdjacentHTML('beforeend',`<div class="service joinCheck"><div>${label}${note?'<small>'+note+'</small>':''}</div>${pill}</div>`)
    if(attentionFor)rows.lastElementChild.dataset.receipt=attentionFor
@@ -766,21 +904,21 @@ async function checkServices(seq,refreshing,attempt){
   }
   if(device){
    result.desktop=!!device.online&&!device.reconnect
-   const badge=livePill(msg(device.reconnect?'ui.site_pending':device.online?'ui.ready':'ui.offline_2'),result.desktop?'good':'bad')
+   const badge=result.desktop?readyState:livePill(msg(device.reconnect?'ui.site_pending':'ui.offline_2'),'bad')
    const disconnect=device.reconnect?deskButton('members',msg('ui.site_recover'),'link','codex'):device.online?'':deskButton('forget',msg('ui.disconnect_2'),'link',device.code)
    member(`<span class="identity">${cxMark}${esc(device.machine)}</span>`,badge,result.desktop?waitingDevice(request):pcScope(device)+disconnect+waitingDevice(request))
   }else if(!limited&&(request||waitingForPC)){
    attention=true
    member(msg('ui.local_codex'),livePill(msg(request?'ui.cx_pending':'ui.cx_no_signal'),'pending'),request?esc(request.machine)+' · '+esc(request.code)+'<br>'+pcScope(request)+deskButton('members',msg('ui.connect_members'),'link'):'')
   }
-  const clouds=limited?[]:await setupMembers()
+   const clouds=cloudMembersRestricted()?[]:await setupMembers()
   if(seq!==generation||!$('#finish'))return
   clouds.forEach(item=>{
    if(['local','new','disabled'].includes(item.phase))return
    const k=item.kind
    if(item.phase!=='ready')attention=true
    const note=item.phase!=='ready'?esc(item.reason||msg(item.phase==='reconnect'?'ui.site_recover':'join.pending'))+deskButton('members',msg('join.resume'),'link',k):''
-   const pill=item.phase==='ready'?livePill(msg('ui.ready'),'good'):cloudPill(item.phase)
+   const pill=item.phase==='ready'?readyState:cloudPill(item.phase)
    const row=member(esc(item.name||providers[k].name),pill,note,item.phase!=='ready'?item.agent:'')
    if(k==='grok'&&item.agent&&item.phase!=='ready'){
     row.querySelector('[data-desk=members]').onclick=()=>{grokAgent=item.agent}
@@ -822,9 +960,9 @@ function verify(){
 function overview(){return Portal.dashboard()}
 function settings(){
  return `<div class="head"><h1>${msg('ui.settings')}</h1></div><div class="tabs">${Object.entries(workFeatures()).filter(([,f])=>f.tab).map(([k,f])=>`<button data-act="${k}" aria-pressed="${view===k}">${esc(f.tab)}</button>`).join('')}</div>`+
- (view==='backups'?Planner.page():view==='server'?`${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section>`:
- `<section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
- ${studioSettings()}`)
+ (view==='backups'?Planner.page():view==='server'?`<div class="settingsGrid">${sitePanel()}<section class="panel"><div class="row"><h2>${msg('ui.core_services')}</h2><button class="link" data-act="retry">${msg('ui.check_again')}</button></div><p id="checkText" class="muted">${msg('ui.checking_2')}</p><div id="services">${serviceRows()}</div></section></div>`:
+ `<div class="settingsGrid"><section class="panel"><h2>${msg('ui.my_workspace')}</h2>${languagePicker()}${zonePicker()}${idlePicker()}<details class="change"><summary>${msg('ui.change_password')}</summary><form id="pwdForm">${pwd(msg('ui.current_password'),'old','current-password')}${pwd(msg('ui.new_password_at_least_8_characters'),'new','new-password')}${pwd(msg('ui.confirm_password'),'confirm','new-password')}<button class="primary" type="submit">${msg('ui.save_and_sign_in_again')}</button></form></details></section>
+ <div class="settingsStack">${studioSettings()}</div></div>`)
 }
 // Render, mount and expose each destination from the same definition.
 // Child actions use the parent page's ordinary read and selection paths.
@@ -875,7 +1013,7 @@ function workspace(){
  const nav=Object.entries(features).filter(([,f])=>f.nav).map(([k,f])=>`<button title="${esc(f.name)}" data-act="${k}" class="nav ${k===view||k===item.parent?'selected':''}">${icon(f.icon||k)}<span>${esc(f.name)}</span></button>`).join('')
  page(`<div id="desk" class="${state.collapsed?'compact':''}"><button class="veil" data-act="menu" aria-label="${msg('ui.close_menu')}"></button><aside><div class="row">${brand}<button class="toggle" data-act="collapse" aria-label="${msg('ui.toggle_navigation')}">${icon('collapse')}</button></div>
  <nav>${Portal.searchButton()}${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${esc(features.settings.name)}</button>${logout}</div>
- <button aria-expanded="false" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
+ <button class="accountEntry" aria-expanded="false" aria-controls="popup" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
  <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}${sections}</main></div>`,item.name)
  clock()
  if(view==='home'||view==='server')scanSiteMembers()
@@ -992,11 +1130,29 @@ root.onclick=e=>{
  if(act==='account'){$('#popup').hidden=!$('#popup').hidden;b.setAttribute('aria-expanded',String(!$('#popup').hidden));return}
  perform(b,async()=>{
   await zoneQueue
+  if(act==='copySite'){
+   const status=b.parentElement.querySelector('[role=status]')
+   clearTimeout(b.copyTimer)
+   try{await navigator.clipboard.writeText(b.dataset.address)}
+   catch{
+    b.innerHTML=icon('copy',16)
+    const range=document.createRange(),selection=window.getSelection()
+    range.selectNodeContents(b.previousElementSibling)
+    selection.removeAllRanges()
+    selection.addRange(range)
+    status.textContent=msg('join.manualCopy')
+    return
+   }
+   status.textContent=msg('ui.copied')
+   b.innerHTML=icon('check',16)
+   b.copyTimer=setTimeout(()=>{status.textContent='';b.innerHTML=icon('copy',16)},1600)
+   return
+  }
   if(act==='out'){
    if(unsavedPage()&&!await canLeave())return
    await choiceQueue;await api('logout',{});login();return
   }
-  if(Object.hasOwn(workFeatures(),act))return showPanel(act)
+  if(Object.hasOwn(workFeatures(),act)){closeMenu();return showPanel(act)}
   if(act==='collapse'){
    if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return
@@ -1018,6 +1174,18 @@ window.addEventListener('beforeunload',event=>{
 })
 window.addEventListener('pageshow',e=>{if(e.persisted)load().catch(error)})
 
+function protectDraft(dialog,closeButtons,fields,close=()=>dialog.close()){
+ const check=async event=>{
+  if(event.defaultPrevented||event.type==='click'&&!event.target.closest(closeButtons))return
+  const edited=[...dialog.querySelectorAll(fields)].some(el=>!el.readOnly&&!el.disabled&&el.value!==el.defaultValue)
+  if(!edited)return
+  event.preventDefault()
+  event.stopImmediatePropagation()
+  if(await askConfirm(msg('ui.guide_discard'),'',msg('ui.guide_leave'))&&dialog.open)close()
+ }
+ dialog.addEventListener('cancel',check)
+ dialog.addEventListener('click',check,true)
+}
 function askConfirm(title,detail='',label=msg('ui.confirm'),cancel=true){
  return new Promise(resolve=>{
   const dialog=document.createElement('dialog')
@@ -1053,12 +1221,14 @@ document.addEventListener('click',e=>{
  if(!e.target.closest('[data-vector-open]'))return
  const duringSetup=state.step!=='home'
  const box=document.createElement('dialog')
- box.className='aModal vectorDialog'
+ box.className='modelDialog vectorDialog'
  box.setAttribute('aria-labelledby','vectorHeading')
- box.innerHTML=`<header><h2 id="vectorHeading">${vText('title')}</h2><button class="aBtn" type="button" aria-label="${msg('ui.close')}">${icon('close')}</button></header><div class="aModalBody"><progress></progress></div><div class="aError" role="alert" hidden></div>`
- const body=box.querySelector('.aModalBody'),alert=box.querySelector('.aError')
+ box.innerHTML=modelDialogMarkup('vectorHeading',vText('title'),
+  `<button class="toggle" type="button" aria-label="${msg('ui.close')}">×</button>`,
+  '<div class="vectorBody"><progress></progress></div><p class="modelError" role="alert" hidden></p>')
+ const body=box.querySelector('.vectorBody'),alert=box.querySelector('.modelError')
  let timer
- box.querySelector('header button').onclick=()=>box.close()
+ box.querySelector('.modelDialogHeader button').onclick=()=>box.close()
  box.onclose=()=>{clearTimeout(timer);box.remove();refreshVector()}
  document.body.append(box)
  box.showModal()
@@ -1066,6 +1236,7 @@ document.addEventListener('click',e=>{
   if(!box.open)return
   body.querySelector('progress')?.remove()
   alert.textContent=e.message;alert.hidden=false
+  alert.scrollIntoView({block:'nearest'})
  }
  async function show(s){
   if(!box.open)return
@@ -1082,23 +1253,23 @@ document.addEventListener('click',e=>{
   }
   body.innerHTML=active+(notice?`<p class="vectorNote" role="status">${esc(notice)}</p>`:'')
   if(s.stage==='unavailable')return
-  const submitLabel=vText(duringSetup?'setup_accept':'accept')
-  body.insertAdjacentHTML('beforeend',`<form autocomplete="off">
+  const submitLabel=duringSetup?msg('ui.verify_and_save'):vText('accept')
+  body.insertAdjacentHTML('beforeend',`<form class="studioForm" autocomplete="off">
   <label>${vText('model')}<select name="pick"><option value="local">${vText('local')}</option>
   ${s.models.map(m=>`<option value="${esc(m.key)}">${esc(m.name===m.id?m.id:m.name+' · '+m.id)}</option>`).join('')}
   <option value="new">${vText(duringSetup?'setup_api':'other')}</option></select></label>
   <small data-endpoint role="status" hidden></small>
   <div data-entry hidden>
-   <label>${vText('url')}<input name="endpoint" type="url" placeholder="https://api.example.com/v1" autocomplete="off"></label>
-   <label>${vText('id')}<input name="model" maxlength="90" autocomplete="off"></label>
-   <label>${msg('ui.api_key')}<input name="secret" ${secretAttrs}></label>${duringSetup?'':`<small>${vText('store')}</small>`}
+   ${modelEndpointField('endpoint')}
+   ${modelIdField('model',90)}
+   ${modelKeyField('secret')}
   </div>
   <div data-switch hidden>
    ${duringSetup?'':`<p class="vectorNote"><span role="status" data-estimate></span> <button type="button" class="link" data-estimate-retry hidden>${msg('lib.retry')}</button> ${vText('preview')}</p>`}
    <div data-remote><small>${vText(duringSetup?'setup_notify':'notify')}</small><label class="aCheck"><input type="checkbox" name="allow" value="1">${vText('grant')}</label></div>
    <label>${msg('ui.current_password')}<input name="password" ${secretAttrs}></label>
   </div>
-  <footer><button type="button" class="aBtn">${msg('ui.close')}</button><button type="submit" class="aBtn isBlue">${submitLabel}</button></footer></form>`)
+  <footer class="row actions"><button type="button" class="softBtn">${msg('ui.cancel')}</button><button type="submit" class="primary">${submitLabel}</button></footer></form>`)
   const form=body.querySelector('form'),pick=form.elements.pick,apply=form.querySelector('[type=submit]')
   if(!s.local){
    const m=s.available!==false&&s.models.find(m=>m.key===s.key&&m.id===s.model&&m.endpoint===s.endpoint)
@@ -1160,7 +1331,7 @@ document.addEventListener('click',e=>{
      fail(Error(vText(e.code==='api.connection_changed'?'changed':'unconfirmed')))
      apply.hidden=true
      const refresh=document.createElement('button')
-     refresh.type='button';refresh.className='aBtn isBlue';refresh.textContent=vText('refresh')
+     refresh.type='button';refresh.className='primary';refresh.dataset.vectorRefresh='';refresh.textContent=vText('refresh')
      refresh.onclick=async()=>{
       refresh.disabled=true
       try{await show(await vectorApi('options'));alert.hidden=true}
@@ -1177,3 +1348,40 @@ document.addEventListener('click',e=>{
  }
  vectorApi('options').then(show).catch(fail)
 })
+
+async function trashSettings(area,trigger){
+ const box=document.createElement('dialog')
+ box.className='aModal'
+ box.setAttribute('aria-labelledby','trashSettingsTitle')
+ box.innerHTML=`<header><h2 id="trashSettingsTitle">${msg('retention.title')}</h2><button type="button" class="aBtn aIcon" aria-label="${msg('ui.close')}">${icon('close',16)}</button></header>
+  <div class="aModalBody"><p role="status">${msg('ui.checking')}</p></div>`
+ const body=box.querySelector('.aModalBody')
+ box.querySelector('button').onclick=()=>box.close()
+ box.addEventListener('close',()=>{box.remove();if(trigger.isConnected)trigger.focus()})
+ document.body.append(box)
+ box.showModal()
+ const endpoint=area+'/retention'
+ let policy
+ try{policy=await api(endpoint,{})}
+ catch(e){body.textContent=e.message;return}
+ if(!box.open)return
+ body.innerHTML=`<form>
+  <label>${msg('retention.'+area)}<select name="days">${policy.choices.map(d=>`<option value="${d}" ${d===policy.days?'selected':''}>${d?msg('retention.days',{n:d}):msg('retention.off')}</option>`).join('')}</select></label>
+  <p class="trashNote">${msg(area==='cabinet'?'retention.clearVault':'retention.clear')}</p>
+  ${policy.failed?'<p class="bad">'+msg('retention.failed')+'</p>':''}
+  <div role="alert" class="bad"></div>
+  <footer><button type="button" class="aBtn">${msg('ui.cancel')}</button><button type="submit" class="aBtn isBlue">${msg('ui.save')}</button></footer>
+ </form>`
+ const form=body.querySelector('form'),days=form.elements.days
+ const changed=()=>{form.querySelector('.trashNote').hidden=days.value==='0'}
+ days.onchange=changed
+ changed()
+ form.querySelector('button').onclick=()=>box.close()
+ form.onsubmit=async e=>{
+  e.preventDefault()
+  const save=form.querySelector('[type=submit]')
+  days.disabled=save.disabled=true
+  try{await api(endpoint,{days:days.value});box.close()}
+  catch(err){form.querySelector('[role=alert]').textContent=err.message;days.disabled=save.disabled=false}
+ }
+}

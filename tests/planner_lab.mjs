@@ -14,14 +14,14 @@ if(process.env.PLANNER_STRINGS){
  for(const [key,[zh,en]] of entries){packs['zh-CN'].messages[key]=zh;packs.en.messages[key]=en}
 }
 const server=createServer((req,res)=>{
- if(/^\/(planner\.js|locale\.js|[a-z]+\.css)$/.test(req.url)){
+ if(/^\/(planner\.js|date-time\.js|locale\.js|[a-z-]+\.css)$/.test(req.url)){
   res.setHeader('Content-Type',req.url.endsWith('js')?'text/javascript':'text/css')
   return res.end(read(req.url.slice(1)))
  }
  if(req.url!=='/'){res.writeHead(404);return res.end()}
  res.end('<!doctype html><meta charset="utf-8">'+read('index.html').match(/<link rel="stylesheet"[^>]*>/g).join('')+
  '<body><div id="root"><div id="desk"><main></main></div></div><pre id="outcome"></pre><script>const languagePacks='+JSON.stringify(packs)+
- ';localStorage.setItem("cogniva.language",location.hash.slice(1))</script><script src="/locale.js"></script><script src="/planner.js"></script><script>('+exercise.toString()+')()</script>')
+ ';localStorage.setItem("cogniva.language",location.hash.slice(1))</script><script src="/locale.js"></script><script src="/date-time.js"></script><script src="/planner.js"></script><script>('+exercise.toString()+')()</script>')
 })
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
@@ -51,7 +51,7 @@ async function exercise(){
   let revision='first',mutations=[]
   let fail=true,submitted=[],recovery=0,manualLost=true,historyFailed=true
   let listCase='empty',targetReads=0
-  Object.assign(window,{state:{zone:'UTC'},view:'schedule',active:()=>true,platforms:{weixin:'WeChat'},
+  Object.assign(window,{protectDraft:()=>{},state:{zone:'UTC'},view:'schedule',active:()=>true,platforms:{weixin:'WeChat'},
    esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),icon:()=>'',workFeedback:()=>{},
    Library:{pager:()=>'',bindPages:()=>{}},Migration:{page:()=>'',mount:()=>{}},api:async(op,args)=>{
     if(op==='plans/context')return {zone:'Asia/Shanghai',notify:'preview',channel:'weixin'}
@@ -120,6 +120,17 @@ async function exercise(){
   check($('[name=scopes][value=resources]').checked,'new scheduled backup includes resources')
   await click('[name=kind][value=edition]')
   check(select.value==='m1','retained model')
+  const clock=$('[name=time]')
+  check(clock.type==='text'&&clock.value==='08:00','24-hour display')
+  clock.value='24:00'
+  check(!clock.checkValidity(),'invalid hour')
+  clock.value='2360'
+  clock.dispatchEvent(new Event('input',{bubbles:true}))
+  check(!clock.checkValidity(),'invalid minute')
+  clock.value='0000'
+  clock.dispatchEvent(new Event('input',{bubbles:true}))
+  check(clock.value==='00:00'&&clock.checkValidity(),'midnight')
+  clock.value='08:00'
   check($('[name=notify]').value==='','quiet by default')
   const period=$('[name=repeat]')
   period.value='weekly'

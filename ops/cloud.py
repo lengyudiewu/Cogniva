@@ -1028,9 +1028,8 @@ def for_assistant(db,action,args):
         if info["phase"] in ("new","local","disabled","approval","pairing"):return info
         return {**info,**direct_tasks(db,"list",data,True)}
     if op=="read":return direct_tasks(db,"read",data,True)
-    import studio
     import delivery
-    target=delivery.reply_address(db) if hasattr(delivery,"reply_address") else ""
+    target=delivery.reply_address(db)
     sent=direct_tasks(db,"send",data,True)
     notify=bool(target and not sent.get("duplicate") and data.get("checkOnly") not in ("1",True))
     if notify:
@@ -1060,7 +1059,7 @@ def deliver_ready(db):
     delivery.schema(db)
     # Old subscriptions may only have the general notification destination.
     # Without an authenticated reply route, leave them undelivered.
-    route=delivery.reply_address(db) if hasattr(delivery,"reply_address") else ""
+    route=delivery.reply_address(db)
     subscriptions=db.execute("SELECT issue,after_id,target,bot FROM dot_delivery WHERE target=?",(route,)).fetchall() if route else ()
     for uid,after,target,bot in subscriptions:
         try:

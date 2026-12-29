@@ -22,14 +22,14 @@ Use the same command for installation and updates. After the script downloads, s
 
 1. 首次安装自动为公网 IP 申请 HTTPS 证书。首次签发失败时可以通过 HTTP 继续。按终端显示的完整地址访问，用临时密码登录并设置新密码。已有 HTTPS 站点不会因重跑安装或续期失败自动降级。
 2. 确认时区。可以继续用 IP，也可以输入域名，先将域名的 A 记录指向这台服务器。两种地址均可选择是否开启 HTTPS。切换访问地址后需重新登录。
-3. 开启 HTTPS 可选自动申请或导入。导入时一次选中完整证书链和对应私钥，支持 PEM、CRT、CER、DER、KEY 和 PFX/P12。原文件带密码时按提示输入。服务器设置可导出当前 IP 或域名证书。合并 PEM 含私钥，可直接用于同一地址重装，请妥善保管。手动证书需自行更换，到期前也可改用自动申请，验证成功后由 Caddy 管理新证书。
+3. 开启 HTTPS 可选自动申请或导入。每次导入一套证书。把证书、私钥及中间证书拖到同一个区域，可分次补齐。也可以直接拖入 ZIP，浏览器在本地读取其中的证书文件，保存时只提交所选材料。加密 ZIP 请先解压。系统会识别文件类型并提示缺少的内容，也支持包含私钥的合并证书文件。支持 PEM、CRT、CER、DER、KEY 和 PFX/P12。原文件带密码时按提示输入。服务器设置可导出当前 IP 或域名证书。合并 PEM 含私钥，可直接用于同一地址重装，请妥善保管。手动证书需自行更换，到期前也可改用自动申请，验证成功后由 Caddy 管理新证书。
 4. 选择助手或暂不启用，按需设置模型、通道和成员。自动学习在知识库内单独开启。开启后，新对话和任务成果可交给提炼模型处理，可能产生模型费用。暂停不会删除已有经验，重新开启不会自动补扫历史。外部设备的历史同步需另外启用。
 
 **HTTP 不加密密码、证书私钥、模型密钥或对话内容。** 仅在可信网络中使用，建议先启用 HTTPS 再传输敏感信息。依赖 HTTPS 的远程成员接入会暂时停用。限流解除后可从服务器设置再次启用 HTTPS。
 
 自动申请和续期时，公网 TCP 80 要能到达知衍的 HTTP 入口。若 HTTP 改用 18080，可将公网 80 转发至本机 18080，或在原站点将 `/.well-known/acme-challenge/` 原路径转发至该入口并保留 Host。域名也可通过公网 TCP 443 直通知衍 HTTPS 端口进行 TLS-ALPN 验证。IP 自动验证使用 80。验证入口请保留供续期使用。日常访问可使用其他端口。无法提供验证入口时，可导入由其他方式取得的有效证书。
 
-Open the printed address and change the temporary password. Only initial IP issuance failure allows automatic HTTP fallback. HTTP exposes passwords, keys and messages in transit. Use a trusted network and enable HTTPS before sending sensitive information or connecting remote members. IP addresses and domains both support HTTPS. Use automatic issuance or import the matching chain and private key. Protect exported private keys. Replace manual certificates before expiry or switch to a new automatically managed certificate. Keep public TCP 80 forwarded to the HTTP port for validation and renewal. Domains can also use TCP 443 with TLS passthrough. Use the port in the printed URL when browsing.
+Open the printed address and change the temporary password. Only initial IP issuance failure allows automatic HTTP fallback. HTTP exposes passwords, keys and messages in transit. Use a trusted network and enable HTTPS before sending sensitive information or connecting remote members. IP addresses and domains both support HTTPS. Use automatic issuance or drop the certificate, key and intermediate certificates into the same import area. Add them together or as needed. A single bundle is also supported. Protect exported private keys. Replace manual certificates before expiry or switch to a new automatically managed certificate. Keep public TCP 80 forwarded to the HTTP port for validation and renewal. Domains can also use TCP 443 with TLS passthrough. Use the port in the printed URL when browsing.
 
 Choose an assistant or skip it. Models, channels and members can be managed later. Automatic learning is optional in Knowledge. New conversations and task results may be processed by the configured extraction provider and incur usage charges. Desktop history sync remains a separate choice.
 
@@ -158,7 +158,7 @@ The knowledge library and credential vault use OpenViking and OpenBao. The bundl
 
 ## 调度与内容备份
 
-- 启用 Hermes 后可在「调度」创建计划、查看助手创建的计划、调整时间或暂停。执行时间沿用工作空间时区。原生计划明确指定其他时区时保留它的设置。
+- 启用 Hermes 后可在「调度」创建计划、查看助手创建的计划、调整时间或暂停。执行时间沿用工作空间时区。原生计划明确指定其他时区时保留它的设置。Agent 任务、内容备份与助手原生计划支持五字段 Cron。
 - 「调度」也能查看和暂停知识提炼。知识任务由 OpenViking 自己触发，计划只登记一次。当前打包版本按 Asia/Shanghai 确定提炼时刻，页面换算为工作空间当地时间。修改工作空间时区不改变这项原生计划的触发时刻。
 - 每日研究可选「多人协作研究报告」。周日加入周报，月末加入月报。作者提供的精华通过通知通道直接发送，全文默认存入私有知识库。在「执行记录」查看工单、刊物或备份详情。助手自己创建的原生任务可从各自计划查看触发记录及可用的原文。微信会话失效时，请先给助手发一条消息。分段投递中途明确失效时，收到新消息后只续发剩余部分。已送达或送达情况不明的内容不会自动重发。
 - 「设置 → 备份与迁移」可手动导出，未启用助手也能使用。定时备份使用 Hermes 的无模型任务。两种方式都在本机服务的数据卷生成 ZIP，知识内容由 OpenViking 导出为 OVPack。下载时需要重新验证密码。
@@ -172,6 +172,12 @@ The knowledge library and credential vault use OpenViking and OpenBao. The bundl
 
 Export a content ZIP on the source instance. In the destination's backup and migration settings, preview the selection before importing. A conflict keeps the local item. Export current cabinet records separately with a transfer passphrase. Reconnect agents and explicitly grant access on the new instance.
 
+## 回收站 / Trash
+
+资源库和凭证的回收站各自有一个齿轮入口。默认不自动清理，也可以设置保留 7、30 或 90 天。启用后每小时检查一次，从移入回收站起计算，包括过去移入的项目。恢复的项目不再参与清理。到期的凭证会连同历史版本一起从 OpenBao 永久删除。清理不会修改已有备份。
+
+Resource and credential trash have separate settings. Automatic cleanup is off by default. Choose 7, 30 or 90 days to enable hourly checks based on the original removal time, including existing trash. Restored items are excluded. Expired credentials and their full version history are permanently removed from OpenBao. Existing backups are unchanged.
+
 ## 资源库 / Resource library
 
 资源库管理图片和普通附件，按内容去重。证书通过服务器设置导入。上传文件不会加入知识库。手动备份和新建定时备份默认包含资源库，已有定时计划请在备份内容中勾选「资源库」。下载 ZIP 保存到服务器以外。迁移到新站时，图片、附件、分组、标签、归类规则、收藏和回收站会恢复到新站选用的存储位置。需要迁移助手头像时，导出和导入都应勾选「成员配置和工作空间偏好」。新站已有设置优先，外部成员需重新接入。做整机备份时请在停止写入后一并保存 accounts 卷（含 space.db 和 resources 目录）和 resources 卷（含 files 目录）。独立卷可以映射到其他磁盘，默认可能和数据卷共用磁盘。
@@ -180,6 +186,6 @@ The library manages platform images and attachments independently of the knowled
 
 ## Overview, schedules and backups
 
-The dashboard uses Paperclip activity and available usage receipts. Cached input is part of total input. A Hermes run mirrored by Paperclip is counted once. Price estimates and allocated subscriptions may differ from the provider's invoice. Hermes runs scheduled tasks in the workspace time zone unless a job has its own zone. OpenViking schedules its own compilations using Asia/Shanghai in this release. The workspace converts the next run to your time zone. For collaborative research reports, the original brief goes to your notification channel and the full article stays private. If a Weixin session expires partway through a long message, the next inbound message lets Hermes resume the confirmed remainder. An uncertain delivery does not trigger another automatic send.
+The dashboard uses Paperclip activity and available usage receipts. Cached input is part of total input. A Hermes run mirrored by Paperclip is counted once. Price estimates and allocated subscriptions may differ from the provider's invoice. Hermes runs scheduled tasks in the workspace time zone unless a job has its own zone. Agent tasks, content backups and native assistant jobs support five-field Cron expressions. OpenViking schedules its own compilations using Asia/Shanghai in this release. The workspace converts the next run to your time zone. For collaborative research reports, the original brief goes to your notification channel and the full article stays private. If a Weixin session expires partway through a long message, the next inbound message lets Hermes resume the confirmed remainder. An uncertain delivery does not trigger another automatic send.
 
 Manual backups work without an assistant. Scheduled backups use Hermes without a model call. Both create a ZIP in the server's data volume and use native OpenViking OVPack exports. **These files are unencrypted and can include private conversations.** Save a protected copy off the server. Review the export receipt for missing vectors or omitted messages. Content backups exclude the credential vault and sign-in secrets. They do not replace a full system backup.
