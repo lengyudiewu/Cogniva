@@ -1,5 +1,5 @@
 """OpenBao KV v2 stores the records and versions. SQLite indexes display labels only."""
-from datetime import date, datetime, timezone
+from datetime import date, datetime
 from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
@@ -239,8 +239,10 @@ def listing(db,d):
     where=" AND ".join(terms)
     total=db.execute("SELECT count(*) FROM cabinet_labels WHERE "+where,args).fetchone()[0]
     order={"name":"name COLLATE NOCASE","expires":"expires='',expires","oldest":"updated"}.get(d.get("sort"),"updated DESC")
-    rows=db.execute("SELECT * FROM cabinet_labels WHERE "+where+" ORDER BY "+order+",id LIMIT ? OFFSET ?",(*args,size,offset))
-    items=[dict(dict(r),updated=r["updated"]//1000000) for r in rows]
+    rows=db.execute("""SELECT l.*, EXISTS(SELECT 1 FROM cabinet_pending p
+        WHERE p.id=l.id AND p.action='delete' AND p.previous=l.version-1 AND l.removed=0) AS deletePending
+        FROM cabinet_labels l WHERE """+where+" ORDER BY "+order+",id LIMIT ? OFFSET ?",(*args,size,offset))
+    items=[dict(dict(r),updated=r["updated"]//1000000,deletePending=bool(r["deletePending"])) for r in rows]
     counts=dict(db.execute("SELECT kind,count(*) FROM cabinet_labels WHERE removed=0 GROUP BY kind"))
     return dict(items=items,total=total,more=offset+size<total,counts=counts,types=TYPES,
                 auth=AUTH,required=REQUIRED,actors=ACTORS,today=today(db))
@@ -280,7 +282,11 @@ def handle(db,action,d):
         db.execute("UPDATE cabinet_labels SET favorite=? WHERE id=? AND removed=0",(int(d.get("value")=="1"),key))
         return dict(ok=True)
     store=Store()
-    if action=="read":return view(key,store.read(key))
+    if action=="read":
+        item=store.read(key)
+        pending=db.execute("SELECT 1 FROM cabinet_pending WHERE id=? AND action='delete' AND previous=?",
+                           (key,item["version"]-1)).fetchone()
+        return dict(view(key,item),deletePending=bool(pending and item.get("action")=="delete"))
     if action=="history":
         metadata=store.call("metadata",key)
         actions=dict(db.execute("SELECT version,action FROM cabinet_actions WHERE id=?",(key,)))
@@ -331,6 +337,15 @@ def reconcile(db,store):
                 continue
         else:
             ensure(previous<=item["version"]<=previous+1,"api.object_conflict")
+            if action=="delete" and item["version"]==previous+1:
+                # The new version revoked grants. It is still readable in KV,
+                # so a read only updates the index and retains the delete intent.
+                ensure(item.get("action")=="delete" and not item.get("grants"),"api.object_conflict")
+                if not db.execute("SELECT 1 FROM cabinet_labels WHERE id=? AND version=? AND removed=0",
+                                  (key,item["version"])).fetchone():
+                    sync(db,key,item)
+                    db.commit()
+                continue
             if item["version"]>previous or action=="undelete":
                 finish(db,key,item)
                 continue
@@ -380,9 +395,14 @@ def create_embedding(db,values):
 def change(db,store,key,action,d):
     version=int(d.get("version","0"))
     ensure(version>0,"api.object_conflict")
-    pending=db.execute("SELECT 1 FROM cabinet_pending WHERE id=? AND action=? AND previous=?",
-                       (key,action,version)).fetchone()
-    if action=="undelete" or (pending and action=="delete"):
+    intent=db.execute("SELECT previous FROM cabinet_pending WHERE id=? AND action=?",(key,action)).fetchone()
+    if intent and action=="delete" and version==intent[0]+1:
+        version=intent[0]  # The current list can show the already-revoked version.
+    pending=intent and intent[0]==version
+    completed=action=="delete" and not pending and db.execute("""SELECT 1 FROM cabinet_labels l
+        JOIN cabinet_actions a USING(id,version) WHERE l.id=? AND l.version=? AND l.removed=1 AND a.action='delete'""",
+        (key,version+1)).fetchone()
+    if action=="undelete" or (action=="delete" and (pending or completed)):
         meta=store.call("metadata",key)
         current=meta["current_version"]
         removed=meta["versions"][str(current)]["deletion_time"]
@@ -392,7 +412,9 @@ def change(db,store,key,action,d):
                 reserve(db,key,action,version)
                 store.call("undelete",key,{"versions":[version]})
             return finish(db,key,store.read(key))
-        if current==version+1 and removed:return deleted(db,key,current)
+        if current==version+1 and removed:
+            return dict(removed=True) if completed else deleted(db,key,current)
+        ensure(not completed,"api.object_conflict")
     current=store.read(key)
     retry=current["version"]!=version
     if retry:

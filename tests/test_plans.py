@@ -80,6 +80,33 @@ class Plans(unittest.TestCase):
         self.assertRaises(studio.Issue,plans.timing,dict(repeat="once",time="02:30",
             date=f"2098-03-{sundays[1]:02d}"),"America/New_York")
 
+    def test_one_time_schedule_uses_next_occurrence_in_repeated_hour(self):
+        data=dict(repeat="once",time="01:30",date="2027-11-07")
+        for hour,offset in ((5,"-04:00"),(6,"-05:00"),(7,None)):
+            now=dt.datetime(2027,11,7,hour,10,tzinfo=dt.timezone.utc)
+            with patch.object(plans.time,"time",return_value=now.timestamp()):
+                if offset:
+                    self.assertEqual(plans.timing(data,"America/New_York"),"2027-11-07T01:30:00"+offset)
+                else:
+                    self.assertRaises(studio.Issue,plans.timing,data,"America/New_York")
+
+    def test_renaming_paused_once_does_not_reschedule_into_repeated_hour(self):
+        self.db.execute("UPDATE owner SET zone='America/New_York'")
+        data=dict(op="edit",request=uuid.uuid4().hex,kind="backup",name="New title",
+                  repeat="once",time="01:30",date="2027-11-07",scopes="resources",revision="r")
+        row=dict(id="fixture",ref=uuid.uuid4().hex,target=dict(kind="backup"),revision="r",
+                 schedule=dict(kind="once",run_at="2027-11-07T01:30:00-04:00"),
+                 name="Old title",prompt="",paused=True)
+        now=dt.datetime(2027,11,7,6,10,tzinfo=dt.timezone.utc)
+        with patch.object(plans.time,"time",return_value=now.timestamp()),patch.object(plans,"control") as control:
+            with self.assertRaisesRegex(studio.Issue,"api.plan_time"):
+                plans.save(self.db,data,row)
+            control.assert_not_called()
+            row.update(zone="America/New_York",schedule=dict(kind="once",run_at="2027-11-07T06:30:15Z"))
+            self.assertEqual(plans.timing(data,"UTC",row),"2027-11-07T01:30:15-05:00")
+            self.assertEqual(plans.timing(dict(data,time="01:40"),"America/New_York",row),
+                             "2027-11-07T01:40:00-05:00")
+
     def test_custom_cron_preserves_native_expression_and_plan_proof(self):
         expression="15 9 * OCT SAT"
         data=dict(repeat="cron",expression="   15 9 *  OCT SAT ")
@@ -116,6 +143,52 @@ class Plans(unittest.TestCase):
             control.assert_called_once_with("create",ref=token,retry=False,name="Test",
                                             prompt="",expression="61 9 * * *",custom_cron=True)
         self.assertIsNone(self.db.execute("SELECT request FROM plan_writes").fetchone())
+
+    def test_plan_keeps_original_desktop_binding_while_offline(self):
+        from unittest.mock import Mock
+        import desktop,team
+        agent=self.member
+        self.db.execute("CREATE TABLE IF NOT EXISTS external_members(kind,agent,name)")
+        computer=dict(fingerprint="first-device",team="yes",roots='["*"]',seen=time.time())
+        self.identities.return_value=({agent:"codex"},{'agent':agent,'company':'company'})
+        member=dict(id=agent,name="Codex",role="codex",status="idle")
+        current=Mock(return_value=computer)
+        native=dict(id=agent,companyId="company",lifecycleState="ready",status="idle",adapterType="http")
+        with (patch.object(portal,"roster",return_value=[member]),
+             patch.object(team,"vault",return_value=self.identities.return_value[1]),
+             patch.object(desktop,"device",current), patch.object(desktop,"moved",return_value=False),
+             patch.object(desktop,"team_models",return_value=["existing-model","other-model"]),
+             patch.object(desktop,"pc",return_value=[native]) as wire):
+            data=dict(kind="agent",agent=agent,prompt="Check.",name="Proof",repeat="daily",time="08:00",
+                      edition="1",models=json.dumps({agent:"existing-model"}))
+            previous,_=plans.spec(self.db,data)
+            self.assertEqual(previous["bindings"][agent],desktop.avatar_id(computer))
+            member["status"]="offline"
+            computer["seen"]=0
+            offline=plans.options(self.db,listing=True)["members"][0]
+            self.assertFalse(offline["available"])
+            new=dict(data,time="22:00")
+            now,fields=plans.spec(self.db,new,dict(target=previous))
+            self.assertEqual(now,previous)
+            self.assertEqual(fields["expression"],"0 22 * * *")
+            wire.reset_mock()
+            with self.assertRaisesRegex(studio.Issue,"api.plan_member"):
+                plans.dispatch(self.db,dict(kind="agent",route=json.dumps(previous)))
+            wire.assert_called_once_with(self.identities.return_value[1],"companies/company/agents")
+            native["status"]="paused"
+            with self.assertRaisesRegex(studio.Issue,"api.plan_member"):
+                plans.spec(self.db,new,dict(target=previous))
+            native["status"]="idle"
+            for saved in (None,{**previous,"bindings":{}},
+                          {**previous,"agent":"someone-else","partners":[agent]}):
+                with self.assertRaisesRegex(studio.Issue,"api.plan_member"):
+                    plans.spec(self.db,new,dict(target=saved))
+            with self.assertRaisesRegex(studio.Issue,"api.models_changed"):
+                plans.spec(self.db,{**new,"models":json.dumps({agent:"other-model"})},dict(target=previous))
+            for replacement in (dict(computer,fingerprint="new-device"),dict(computer,team="")):
+                current.return_value=replacement
+                with self.assertRaisesRegex(studio.Issue,"api.plan_member"):
+                    plans.spec(self.db,new,dict(target=previous))
 
     def test_agent_route_validation(self):
         with patch.object(plans,"options",return_value=[dict(id=self.member)]):
@@ -627,6 +700,35 @@ class Plans(unittest.TestCase):
                     self.assertEqual(send.call_args.args[-1]["text"],"later")
                 rows=db.execute("SELECT state,text FROM forwards ORDER BY rowid").fetchall()
                 self.assertEqual(rows,[("unconfirmed",None),("unconfirmed",None),("sent",None)])
+
+    def test_remove_only_one_completed_server_copy(self):
+        with tempfile.TemporaryDirectory() as folder,patch.object(app,"STATE",Path(folder)):
+            a,b="a"*32,"b"*32
+            data=b"sample"
+            checksum=hashlib.sha256(data).hexdigest()
+            for uid in (a,b):
+                plans.enqueue(self.db,uid,"",dict(kind="backup",scopes=["settings"]))
+                parcels.location(uid).write_bytes(data)
+            def discard(uid,stamp=checksum):
+                return plans.handle(self.db,"discard",dict(id=uid,checksum=stamp))
+            self.assertRaises(studio.Issue,discard,a)
+            self.db.execute("UPDATE occurrences SET state='done',bytes=?,checksum=?",(len(data),checksum))
+            self.assertRaises(studio.Issue,discard,a,"wrong")
+            self.assertRaises(studio.Issue,discard,"../"+a)
+            saved=b"".join(parcels.download(self.db,dict(id=a)))
+            discard(a)
+            self.assertFalse(parcels.location(a).exists())
+            self.assertRaises(studio.Issue,parcels.download,self.db,dict(id=a))
+            self.assertEqual(saved,data)
+            self.assertEqual(b"".join(parcels.download(self.db,dict(id=b))),data)
+            rows={r["id"]:r for r in plans.receipt_rows(self.db,dict(kind="backup"))["items"]}
+            self.assertFalse(rows[a]["copyAvailable"])
+            self.assertTrue(rows[b]["copyAvailable"])
+            self.assertEqual((rows[a]["state"],rows[a]["checksum"]),("done",checksum))
+            if sys.platform!="win32":
+                opened=parcels.download(self.db,dict(id=b))
+                discard(b)
+                self.assertEqual(b"".join(opened),data)
 
     def test_only_ready_bundles(self):
         with tempfile.TemporaryDirectory() as folder,patch.object(app,"STATE",Path(folder)):

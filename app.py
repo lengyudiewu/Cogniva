@@ -354,6 +354,7 @@ def api(env,path):
                 if zone:
                     db.execute("UPDATE owner SET zone=? WHERE step='choose'",(zone,))
                 if site["origin"]!=previous:
+                    cloud.site_changed(db,previous,site["origin"])
                     db.execute("DELETE FROM sessions")
                     return site,[cookie("",origin)]
                 return site,[]
@@ -419,12 +420,14 @@ def api(env,path):
         if change and path.startswith("/api/codex/"):
             return desktop.handle(db,path.split("/")[-1],form),[]
         if change and path.startswith("/api/studio/"):
+            action=path[12:]
             try:
-                return studio.handle(db,row,path[12:],form),[]
+                return studio.handle(db,row,action,form),[]
             except studio.Issue as e:
                 raise Failure(400,*e.args)
-            except Exception as e:
-                raise Failure(503,"api.channel_failed")
+            except Exception:
+                code="api.channel_failed" if action in ("qr","qr-cancel","bind","home","unlink","deliver","notify") else "api.service"
+                raise Failure(503,code) from None
         if not change and path=="/api/state":
             assistant=studio.config(db)
             site=public_site.status()
@@ -468,7 +471,9 @@ def api(env,path):
                 zone=checked_zone(form.get("zone",""))
                 db.execute("UPDATE owner SET zone=?",(zone,))
                 cfg=studio.config(db)
-                if cfg.get("active") and zone!=row["zone"]:studio.activate(db,cfg)
+                if cfg.get("active") and zone!=row["zone"]:
+                    studio.activate(db,cfg)
+                    return dict(current(db,sid),assistantRev=cfg["rev"]),[]
             elif path=="/api/defer" and row["step"]=="choose" and row["zone"]:
                 if studio.config(db).get("active"):raise Failure(409,"api.setup_changed")
                 db.execute("UPDATE owner SET step='model'")
@@ -532,6 +537,9 @@ def app(env,start):
         if host=="web:8080" and path=="/internal/knowledge/v1/chat/completions":
             import knowledge
             return knowledge.inference(env,start,connect)
+        if host=="web:8080" and path=="/internal/learning/channel":
+            import autolearn
+            return autolearn.channel_gateway(env,start,connect)
         if host=="web:8080" and path=="/internal/workbench/mcp":
             import workspace_status
             return workspace_status.upstream(env,start,connect)
@@ -588,6 +596,9 @@ def app(env,start):
         if restricted and (path.startswith("/api/desktop/") or
                 path.startswith("/api/codex/") and path not in ("/api/codex/status","/api/codex/forget")):
             raise Failure(403,"api.unauthorized")
+        if path.startswith("/api/desktop/memory/"):
+            import codex_memory
+            return codex_memory.gateway(env,start,connect)
         if path=="/api/desktop/tools":
             import team
             return team.desktop_gateway(env,start,connect)
@@ -661,6 +672,8 @@ if __name__=="__main__":
         plans.launch(connect)
         import retention
         retention.launch(connect)
+        import autolearn
+        autolearn.launch(connect)
         serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=resources.MAX_FILE,
               max_request_header_size=16384,expose_tracebacks=False)
 

@@ -30,6 +30,8 @@ def init(db):
         ("desktop","choices","[]"),("jobs","effort",""),("jobs","speed",""),
         ("jobs","unconfirmed",""),("jobs","request_id",""),("jobs","request_hash",""),
         ("jobs","receipt_hash",""),("desktop","defaultModel",""),("desktop","catalogStale",""),
+        ("desktop","memory_version",""),("desktop","memory",""),("desktop","memory_status",""),
+        ("desktop","memory_fingerprint",""),("desktop","history_generation",""),("desktop","history_complete",""),
     ]
     for table,column,default in additions:
         if not any(row[1]==column for row in db.execute("PRAGMA table_info("+table+")")):
@@ -64,6 +66,53 @@ def moved(d):
 
 def recent(d):
     return d and d["seen"] and time.time()-d["seen"]<14 and not moved(d)
+
+MEMORY_STATES=("off","setup","ready","error","trust")
+
+def memory_device(db,secret):
+    if not remote_enabled() or not isinstance(secret,str) or not re.fullmatch("[0-9a-f]{64}",secret):
+        return None
+    d=device(db)
+    if not d or moved(d) or not d["memory"]:return None
+    fingerprint=d["memory_fingerprint"]
+    if secrets.compare_digest(hashlib.sha256(secret.encode()).hexdigest(),fingerprint):
+        return d
+    return None
+
+def memory_model(db):
+    import knowledge
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE name='studio' AND type='table'").fetchone():
+        return False
+    return bool(knowledge.settings(db)["model"])
+
+def memory_view(d,model):
+    import archive
+    enabled=bool(d["memory"])
+    history=bool(model and archive.history_generation(d))
+    status=d["memory_status"] or "setup"
+    if not model:status="error"
+    return dict(memoryAvailable=d["memory_version"]=="1",memory=enabled,
+                historyImport=history,historyBlocked=json.loads(d["feed_status"] or "{}").get("blocked",0) if history else 0,
+                historyImported=bool(d["history_complete"]),
+                memoryStatus=status if enabled else "off")
+
+def set_memory(db,d,f):
+    import archive
+    memory,history=f.get("memory","0"),f.get("historyImport","0")
+    require(memory in ("0","1") and history in ("0","1") and (history=="0" or memory=="1"),"api.invalid")
+    require(memory=="0" or d["memory_version"]=="1" and not moved(d),"api.device_changed")
+    generation=""
+    if history=="1":require(json.loads(d["roots"])==["*"],"api.scope")
+    if memory=="1":require(memory_model(db),"api.knowledge_model")
+    if history=="1" and not d["history_complete"]:
+        try:generation=archive.start_history()
+        except archive.Issue as exc:raise Problem(str(exc)) from None
+    enabled="yes" if memory=="1" else ""
+    db.execute("""UPDATE desktop SET memory=?, history_generation=?,
+        memory_status=CASE WHEN memory=? THEN memory_status ELSE '' END,
+        feed_status=CASE WHEN memory=? THEN feed_status ELSE '' END,
+        feed=CASE WHEN ?='yes' THEN '' ELSE feed END WHERE slot=?""",
+        (enabled,generation,enabled,enabled,enabled,d["slot"]))
 
 def local_path(path):
     drive, tail=ntpath.splitdrive(path)
@@ -116,6 +165,10 @@ def snapshot(db,private=True):
     d=device(db)
     pending=device(db,2)
     out={"device":public(d) if d else None,"tasks":[]}
+    if private:
+        model=memory_model(db)
+        out["memoryModel"]=model
+        if d:out["device"].update(memory_view(d,model))
     if d:
         out["device"]["busy"]=bool(db.execute("""SELECT 1 FROM jobs j WHERE device=? AND
                 (state NOT IN ('done','failed','stopped') OR EXISTS
@@ -126,6 +179,7 @@ def snapshot(db,private=True):
     if d and not private:out["device"].pop("code")
     if private and recent(pending):
         out["request"]={k:v for k,v in public(pending).items() if k!="threads"}
+        out["request"].update(memory_view(pending,model))
     if d:
         rows=db.execute(TASKS+""" WHERE device=? AND coalesce(origin,'web')!='team'
                 AND (kind!='history' OR (? AND state NOT IN ('done','failed','stopped')))
@@ -193,7 +247,7 @@ def stop(db,key,jid):
 
 def handle(db,action,f,origin="web",*,followup=None):
     if not remote_enabled():
-        if action=="status":return {"device":None,"tasks":[]}
+        if action=="status":return {"device":None,"tasks":[],"memoryModel":memory_model(db)}
         raise Problem("api.member_https")
     checking="checkOnly" in f
     if checking:
@@ -205,7 +259,14 @@ def handle(db,action,f,origin="web",*,followup=None):
         p=device(db,2)
         require(recent(p) and p["code"]==f.get("code"),"api.pairing_expired")
         require(not device(db),"api.disconnect")
+        set_memory(db,p,f)
         db.execute("UPDATE desktop SET slot=1 WHERE slot=2")
+        return snapshot(db)
+    if action=="memory" and origin=="web":
+        db.execute("BEGIN IMMEDIATE")
+        d=device(db)
+        require(d and d["code"] and f.get("code")==d["code"],"api.device_changed")
+        set_memory(db,d,f)
         return snapshot(db)
     if action=="forget" and origin=="web":
         db.execute("BEGIN IMMEDIATE")
@@ -574,8 +635,8 @@ def settle(db,jid):
         cfg=autolearn.snapshot(db)
         if cfg.get("autoLearning") and (j["created"] or 0)>=cfg.get("learningSince",float("inf")):
             # Never fetch device history or duplicate an authorized transcript feed.
-            feed=db.execute("SELECT feed FROM desktop WHERE slot=1 AND fingerprint=?",(j["device"],)).fetchone()
-            if feed and not (feed[0] and feed[0]==archive.active_generation()) and not db.execute(
+            feed=db.execute("SELECT feed,memory FROM desktop WHERE slot=1 AND fingerprint=?",(j["device"],)).fetchone()
+            if feed and not feed["memory"] and not (feed["feed"] and feed["feed"]==archive.active_generation()) and not db.execute(
                     "SELECT 1 FROM followups WHERE job=? AND kind='steer' AND state='accepted'",(jid,)).fetchone():
                 autolearn.submit(db,autolearn.ticket(cfg),"owner","outcome",
                                  "Codex · "+(j["number"] or jid),j["prompt"],j["answer"])
@@ -620,11 +681,25 @@ def check_result(j,answer):
         require(answer.get("turn")==j["turn"] and answer.get("thread")==j["thread"],"api.inactive_turn")
 
 def poll(db,f,secret,endpoint=""):
+    supports_memory=type(f.get("memoryVersion")) is int and f["memoryVersion"]==1
+    response=_poll(db,f,secret,endpoint,supports_memory)
+    if supports_memory and not response.get("waiting") and not response.get("unbound"):
+        d=device(db)
+        if d and d["fingerprint"]==hashlib.sha256(secret.encode()).hexdigest():
+            import archive
+            response.update(memory=bool(d["memory"]),
+                            historyImport=bool(archive.history_generation(d) and memory_model(db)))
+    return response
+
+def _poll(db,f,secret,endpoint,supports_memory):
     require(remote_enabled(),"api.member_https")
     if public_site.ENABLED:
         require(endpoint==public_site.origin(),"api.connection")
     require(isinstance(secret,str) and len(secret)==64,"api.identity")
     key=hashlib.sha256(secret.encode()).hexdigest()
+    memory_fingerprint=f.get("memoryFingerprint")
+    fingerprint=(memory_fingerprint if supports_memory and isinstance(memory_fingerprint,str) and memory_fingerprint!=key
+                 and re.fullmatch("[0-9a-f]{64}",memory_fingerprint) else "")
     roots=f.get("roots",[])
     require(isinstance(roots,list) and 0<len(roots)<=32 and all(isinstance(x,str) and x for x in roots),"api.missing_project")
     db.execute("BEGIN IMMEDIATE")
@@ -636,13 +711,24 @@ def poll(db,f,secret,endpoint=""):
         mode,team=permissions(f,roots)
         machine=f["machine"][:100]
         same=p and not moved(p) and p["fingerprint"]==key and json.loads(p["roots"])==roots and p["machine"]==machine
-        code=p["code"] if same and p["mode"]==mode and p["team"]==team else secrets.token_hex(4)
-        db.execute("REPLACE INTO desktop(slot,fingerprint,machine,roots,seen,catalog,code,mode,team,endpoint) VALUES(2,?,?,?,?,?,?,?,?,?)",
-                   (key,machine,json.dumps(roots),time.time(),"[]",code,mode,team,endpoint))
+        version="1" if supports_memory else ""
+        unchanged=same and p["mode"]==mode and p["team"]==team and version==p["memory_version"]
+        code=p["code"] if unchanged else secrets.token_hex(4)
+        db.execute("""REPLACE INTO desktop(slot,fingerprint,machine,roots,seen,catalog,code,mode,team,endpoint,
+            memory_version,memory_fingerprint) VALUES(2,?,?,?,?,?,?,?,?,?,?,?)""",
+            (key,machine,json.dumps(roots),time.time(),"[]",code,mode,team,endpoint,version,fingerprint))
         return {"waiting":True,"code":code}
     require(json.loads(d["roots"])==roots,"api.scope")
     mode,team=permissions(f,roots)
     require(mode==d["mode"] and team==(d["team"] if roots==["*"] else ""),"api.scope")
+    if supports_memory:
+        status=f.get("memoryStatus")
+        db.execute("""UPDATE desktop SET memory_version='1',
+            memory_fingerprint=coalesce(nullif(?,''),memory_fingerprint),
+            memory_status=CASE WHEN memory!='' THEN coalesce(?,memory_status) ELSE '' END
+            WHERE slot=1""",(fingerprint,status if status in MEMORY_STATES else None))
+        if f.get("historyDone") is True and d["memory"] and d["history_generation"] and not moved(d):
+            db.execute("UPDATE desktop SET history_generation='',history_complete='yes' WHERE slot=1")
     recover(db)
     if f.get("catalogStale") is True:
         db.execute("UPDATE desktop SET catalogStale='yes' WHERE slot=1")

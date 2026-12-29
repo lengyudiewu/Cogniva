@@ -15,7 +15,7 @@ import time
 from datetime import datetime
 
 from ingest import HEALTH_WINDOW
-from studio import ensure
+from studio import Issue, ensure
 
 FEED=Path("/feed")
 ROOT=FEED/"sessions"
@@ -23,6 +23,7 @@ ACTIVE=FEED/"active"
 SESSIONS_URI="viking://user/archive/sessions"
 LOCK=threading.Lock()
 TRANSFER=threading.Lock()
+MAX_LINE=1_500_000
 restoring=False
 
 @contextmanager
@@ -64,18 +65,33 @@ def state():
     marker,data=progress()
     return dict(data,enabled=bool(marker),generation=marker)
 
+def _start():
+    ensure(not restoring,"api.migration_busy")
+    ensure(FEED.is_dir(),"api.knowledge_missing")
+    ROOT.mkdir(mode=0o700,exist_ok=True)
+    tmp=ACTIVE.with_suffix(".new")
+    marker=secrets.token_hex(12)
+    tmp.write_text(marker)
+    (FEED/"paused.json").unlink(missing_ok=True)
+    tmp.replace(ACTIVE)
+    return marker
+
 def switch(enable):
-    with LOCK:
-        if enable:
-            ensure(not restoring,"api.migration_busy")
-            ensure(FEED.is_dir(),"api.knowledge_missing")
-            ROOT.mkdir(mode=0o700,exist_ok=True)
-            tmp=ACTIVE.with_suffix(".new")
-            tmp.write_text(secrets.token_hex(12))
-            (FEED/"paused.json").unlink(missing_ok=True)
-            tmp.replace(ACTIVE)
-        else:ACTIVE.unlink(missing_ok=True)
+    if enable:
+        start_history()
+    else:
+        with LOCK:ACTIVE.unlink(missing_ok=True)
     return state()
+
+def start_history():
+    with LOCK:
+        ensure(not restoring,"api.migration_busy")
+        return active_generation() or _start()
+
+def history_generation(d):
+    if not (d["memory"] and d["history_generation"]):return ""
+    generation=active_generation()
+    return generation if generation==d["history_generation"] else ""
 
 def path(sid):
     ensure(ID.fullmatch(sid),"api.invalid")
@@ -88,8 +104,7 @@ def position(file):
     with file.open("rb") as f:
         f.seek(0,os.SEEK_END)
         size=f.tell()
-        # JSON escaping can expand one accepted message up to sixfold.
-        f.seek(max(0,size-1500000))
+        f.seek(max(0,size-MAX_LINE))
         tail=f.read()
     ensure(tail.endswith(b"\n"),"api.archive_fragment")
     return int(json.loads(tail.splitlines()[-1])["index"])
@@ -104,7 +119,7 @@ def encode(sid,offset,items):
         role=item.get("role")
         text=item.get("text")
         when=item.get("timestamp")
-        ensure(role in ("user","assistant") and isinstance(text,str) and 0<len(text.encode())<210000,"api.invalid")
+        ensure(role in ("user","assistant") and isinstance(text,str) and text,"api.invalid")
         ensure(not SENSITIVE.search(text),"api.archive_secret")
         ensure(not text.lstrip().startswith(("<environment_context>","<permissions instructions>","<system_",
                                             "# AGENTS.md instructions","<developer_instructions>")),"api.archive_control")
@@ -113,7 +128,10 @@ def encode(sid,offset,items):
         if when:
             ensure(isinstance(when,str) and len(when)<=40,"api.invalid")
             row["timestamp"]=datetime.fromisoformat(when).isoformat()
-        out.extend(pack(row))
+        # Bound the actual JSONL record read by both restore and replay.
+        line=pack(row)
+        ensure(len(line)<MAX_LINE,"api.too_long")
+        out.extend(line)
     return out
 
 # Sequential verification should read a large existing prefix once. Cache only
@@ -132,7 +150,7 @@ def verify(file,start,items,offset):
             stream.seek(_verified[2])
         elif start:
             for _ in range(start+1):
-                ensure(stream.readline(1500000).endswith(b"\n"),"api.archive_fragment")
+                ensure(stream.readline(MAX_LINE).endswith(b"\n"),"api.archive_fragment")
         ensure(stream.read(len(block))==block,"api.archive_mismatch")
         _verified=(key,start+len(items),stream.tell())
     return dict(offset=offset,verified=start+len(items))
@@ -180,10 +198,11 @@ def device_status(db):
     if not d or "feed_status" not in d.keys():return None
     status=json.loads(d["feed_status"] or "{}")
     return dict(status,machine=d["machine"],online=bool(desktop.recent(d)),device=d["fingerprint"][:20],
-                available=bool(status and json.loads(d["roots"])==["*"]),
-                enabled=bool(d["feed"] and d["feed"]==active_generation()))
+                available=bool(not d["memory"] and status and json.loads(d["roots"])==["*"]),
+                enabled=bool(not d["memory"] and d["feed"] and d["feed"]==active_generation()))
 
 def authorize(db,enable,key):
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     if enable:
         s=device_status(db)
         ensure(s and s["device"]==key and s["available"] and s["online"],"api.connection_changed")
@@ -203,18 +222,33 @@ def approved(db,secret):
     return d
 
 def poll(db,status,secret):
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     d=approved(db,secret)
     if not d or not isinstance(status,dict):return False
+    if d["memory"] and not history_generation(d):return False
     current={k:v for k,v in status.items() if k in ("seen","pending","blocked","sent") and
              type(v) is int and 0<=v<=1000000000}
     value=json.dumps(current)
     if d["feed_status"]!=value:db.execute("UPDATE desktop SET feed_status=? WHERE slot=1",(value,))
-    return bool(d["feed"] and d["feed"]==active_generation())
+    return bool(not d["memory"] and d["feed"] and d["feed"]==active_generation())
 
 def receive(db,payload,secret):
     import knowledge
+    # Serialize authorization changes with the append so a completion,
+    # disconnect or opt-out cannot leave a stale writer enabled.
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     d=approved(db,secret)
-    ensure(isinstance(payload,dict) and d and d["feed"] and d["feed"]==active_generation(),"api.object_denied")
+    ensure(isinstance(payload,dict) and d,"api.object_denied")
+    history=bool(d["memory"])
+    generation=history_generation(d) if history else d["feed"]
+    ensure(generation and generation==active_generation(),"api.object_denied")
     ensure(knowledge.settings(db)["model"],"api.knowledge_model")
     ensure(isinstance(payload.get("id"),str) and type(payload.get("offset",0)) is int,"api.invalid")
-    return accept(payload["id"],payload.get("offset",0),payload.get("items"),generation=d["feed"])
+    items=payload.get("items")
+    if history and items is not None:
+        ensure(payload.get("generation")==generation,"api.archive_changed")
+    try:return accept(payload["id"],payload.get("offset",0),items,generation=generation)
+    except Issue as exc:
+        if history and str(exc) in ("api.archive_mismatch","api.archive_fragment","api.archive_secret","api.archive_control"):
+            return dict(blocked=True)
+        raise

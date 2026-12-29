@@ -58,13 +58,6 @@ function teamCard(){
  <div class="pages" hidden><span aria-live="polite"></span><button data-page="-1" aria-label="${msg('ui.previous_members')}">${icon('arrow',16)}</button><button data-page="1" aria-label="${msg('ui.next_members')}">${icon('arrow',16)}</button></div></div>
  ${n?`<div class="members"></div>`:`<div class="empty">${icon('team',30)}<strong>${msg('ui.no_members_connected')}</strong>${act('manage',msg('ui.set_up_assistant')+icon('arrow',15))}</div>`}</section>`
 }
-let connectionState=null
-function paintConnection(){
- const el=$('#connection'),s=connectionState
- if(!el||!s)return
- el.className='state '+(s.online?'good':s.failed?'bad':'wait')
- el.textContent=s.online?msg('ui.connected'):s.failed?msg('ui.connection_failed'):msg('ui.connecting')
-}
 function drawMembers(delta=0){
  const list=$('.team .members')
  if(!list)return
@@ -80,7 +73,6 @@ function drawMembers(delta=0){
  pager.querySelector('span').textContent=(memberPage+1)+' / '+pages
  pager.querySelector('[data-page="-1"]').disabled=memberPage===0
  pager.querySelector('[data-page="1"]').disabled=memberPage===pages-1
- paintConnection()
 }
 root.addEventListener('click',e=>{
  const b=e.target.closest('.pages [data-page]')
@@ -93,19 +85,6 @@ const resumeAssistant=()=>act('edit',msg('ui.set_up_assistant_2'),'softBtn','ins
 const assistantScopes={both:'ui.scope_both',personal:'ui.scope_personal',workbench:'ui.scope_workbench',off:'ui.off'}
 const optionValues=()=>cfg().assistantOptions||{compression:'both',review:'both'}
 const optionKey=value=>value.compression+','+value.review
-translations.push(()=>{
- const panel=$('#assistantOptions')
- if(!panel?.open)return
- const fields=new FormData(panel.querySelector('form'))
- queueMicrotask(()=>{
-  const next=$('#assistantOptions')
-  if(!next)return
-  next.open=true
-  const form=next.querySelector('form')
-  for(const [k,v] of fields)form.elements[k].value=v
-  form.onchange?.()
- })
-})
 function assistantOptions(){
  const current=optionValues()
  const setting=(key,label,hint)=>`<label for="assistant-${key}">${msg(label)}</label>
@@ -163,13 +142,14 @@ async function mountChat(){
  if($('#cxBoard'))return syncDesk()
  if(active())await openChat()
 }
+const assistantStatusText=s=>s?.online?msg('ui.hermes_connected'):s?.stage||msg('ui.connection_failed')
 async function mountSettings(){
  const connection=$('#connection')
  if(!connection)return
  const form=$('#assistantOptions form')
  if(!form){
   const s=await studio('status')
-  connection.textContent=s.online?msg('ui.hermes_connected'):s.stage
+  connection.textContent=assistantStatusText(s)
   return
  }
  const {compression,review}=form.elements
@@ -184,20 +164,20 @@ async function mountSettings(){
  }
  form.onchange=update
  defaults.onclick=()=>{compression.value=review.value='both';update()}
- async function checkOptions(ticket,remaining=20){
+ async function checkOptions(ticket){
   if(!form.isConnected||ticket!==request)return
   try{
-   const s=await studio('status')
+   let s=await (chatConnection()?refreshChatOptions(cfg().rev):studio('status'))
    if(!form.isConnected||ticket!==request)return
-   connection.textContent=s.online?msg('ui.hermes_connected'):s.stage
-   if(s.online){
-    message=msg(s.assistantOptions&&optionKey(s.assistantOptions)===optionKey(optionValues())?'ui.options_ready':'ui.options_unconfirmed')
-   }else if(s.failed||!remaining){
-    message=msg('ui.options_unconfirmed')
-   }else{
+   if(s&&!s.online&&!s.failed){
+    connection.textContent=s.stage||msg('ui.connecting')
     message=msg('ui.options_wait')
-    setTimeout(()=>checkOptions(ticket,remaining-1),1800)
+    update()
+    s=await refreshChatOptions(cfg().rev)
+    if(!form.isConnected||ticket!==request)return
    }
+   connection.textContent=assistantStatusText(s)
+   message=msg(s?.online&&s.assistantOptions&&optionKey(s.assistantOptions)===optionKey(optionValues())?'ui.options_ready':'ui.options_unconfirmed')
   }catch(e){
    if(ticket!==request)return
    message=msg('ui.options_unconfirmed')
@@ -219,6 +199,7 @@ async function mountSettings(){
    if(!form.isConnected)return
    const result=await studio('assistant-options',data)
    Object.assign(owner,result)
+   refreshChatOptions(result.rev)
    if(!form.isConnected)return
    // Navigation compares the current selection with the last saved defaults.
    for(const field of [compression,review]){
@@ -237,7 +218,7 @@ async function mountSettings(){
   }
  }
  update()
- await checkOptions(++request)
+ checkOptions(++request)
 }
 async function latest(){state=await api('state');if(!state)throw Error(msg('ui.please_sign_in_again'))
  if(cfg().active)names.assistant=msg('ui.assistant_channels');else delete names.assistant}
@@ -265,7 +246,7 @@ async function setupView(which,role='',valid=()=>true,nextState=state){
  modelRole='main'
  const wizard=state.step!=='home'
  const titles={profile:msg(wizard?'ui.meet_your_assistant':'ui.profile'),model:wizard?msg('ui.model_settings'):workFeatures().model?.name,channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
- const tip={profile:msg(wizard?'ui.workspace_default':'ui.shared_address'),model:cfg().active&&cfg().model?'':msg(cfg().active?'ui.models_tip':'ui.knowledge_tip'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
+ const tip={profile:msg('ui.shared_address'),model:cfg().active&&cfg().model?'':msg(cfg().active?'ui.models_tip':'ui.knowledge_tip'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
  const body={profile:profileForm,model:modelPanel,channels:channelForm,install:progressForm}[which]()
  if(!wizard)showStudioSettings(titles[which],tip[which],body)
  else{
@@ -562,9 +543,20 @@ function roleDialog(role,html){
   cancelLogin().catch(error);modelRole='main'
   $('#modelPanel .actions').before($('#error'));d.remove()
  }
- d.oncancel=()=>workFeedback({type:'model',id:role},'cancelled',{action:true})
+ d.oncancel=e=>{e.preventDefault();closeRoleDialog(d,role).catch(error)}
  d.showModal()
  return d
+}
+async function closeRoleDialog(d,role=modelRole){
+ if(!d.open||d.discarding)return
+ if(d.dataset.saving?d.savingChanged:d.modelChanged?.()){
+  d.discarding=true
+  try{if(!await canLeave())return}
+  finally{d.discarding=false}
+ }
+ if(!d.open||!d.isConnected)return
+ workFeedback({type:'model',id:role},'cancelled',{action:true})
+ d.close()
 }
 async function chooseRole(role){
  if(role==='main')return editRole(roleDialog(role,''))
@@ -583,55 +575,92 @@ async function chooseRole(role){
    <div class="row">${act('roleNew',msg('ui.configure_new'),'softBtn')}${act('saveExtract',msg('ui.save'),'primary')}</div>`)
   const select=d.querySelector('select')
   if(!options.some(([k])=>k===selected))select.value='off'
+  const original=select.value
+  d.modelChanged=()=>select.value!==original
   const update=()=>{d.querySelector('[data-x=saveExtract]').disabled=select.value===selected||select.value==='follow'&&!info.canFollow}
   select.onchange=update
   update()
   return
  }
- const main=cfg().model,seen=new Set()
- const choices=Object.entries({main,...cfg().routes}).filter(([key,m])=>{
-  const id=JSON.stringify([m.native,m.url,m.id,m.ref])
+ const main=cfg().model,seen=new Set(),keyFor=m=>JSON.stringify([m.native,m.url,m.id,m.ref])
+ const choices=Object.entries({main,...cfg().routes}).filter(([,m])=>{
+  const id=keyFor(m)
   if(role==='fallback'&&m.id===main.id&&m.native===main.native&&m.url===main.url||seen.has(id))return false
   seen.add(id);return true
  })
+ const configured=cfg().routes?.[role],configuredKey=configured&&keyFor(configured)
+ const selected=choices.find(([,m])=>keyFor(m)===configuredKey)?.[0]
  const savedLabel=m=>esc(providerName(m.provider)+' · '+m.id+' · '+(cfg().refs?.[m.ref]?.label||msg('ui.sign_in_2')))
  const saved=choices.length===1
   ? `<div class="savedRoleModel"><small>${msg('ui.fixed_model')}</small><strong style="overflow-wrap:anywhere">${savedLabel(choices[0][1])}</strong><input type="hidden" id="reuse" value="${esc(choices[0][0])}"></div>`
-  : choices.length?`<label>${msg('ui.fixed_model')}<select id="reuse">${choices.map(([key,m])=>`<option value="${esc(key)}">${savedLabel(m)}</option>`).join('')}</select></label>`:''
+  : choices.length?`<label>${msg('ui.fixed_model')}<select id="reuse">${choices.map(([key,m])=>`<option value="${esc(key)}" ${key===selected?'selected':''}>${savedLabel(m)}</option>`).join('')}</select></label>`:''
  const reset=role==='fallback'?'ui.clear_backup':role==='workbench'?'ui.follow_main':'ui.auto_restore'
  const d=roleDialog(role,`${saved}
  <div class="row">${act('roleNew',msg('ui.choose_service_model'),'softBtn')}${choices.length?act('reuse',msg('ui.use_model'),'primary'):''}</div>
  ${role!=='fallback'&&role!=='workbench'&&!cfg().followRoles?.includes(role)?act('followRole',msg('ui.follow_main'),'softBtn resetRole'):''}
  ${cfg().routes?.[role]?act('resetRole',msg(reset),'softBtn resetRole'):''}`)
+ const select=d.querySelector('select')
+ if(select){
+  const original=select.value
+  d.modelChanged=()=>select.value!==original
+ }
  if(!choices.length&&!roleModel())editRole(d)
 }
 function editRole(d){
  d.querySelector('.pickModel').innerHTML=modelForm()
  d.querySelector('.actions').before($('#error'));initModel()
+ const form=d.querySelector('form')
+ const original=modelDraftValue(form)
+ d.modelChanged=()=>modelDraftValue(form)!==original||
+  [...form.drafts].some(([provider,draft])=>provider!==form.provider.value&&draft.changed)
  d.querySelector('select').focus()
 }
-async function refreshChatOptions(rev,attempt=0){
+let modelConnection
+const chatConnection=()=>modelConnection?.rev===cfg().rev?modelConnection:null
+function refreshChatOptions(rev){
  if(!rev||!active()||cfg().rev!==rev)return
- const epoch=sessionEpoch
- try{
-  const status=await studio('status')
-  if(status.rev===rev&&status.online){
+ const current=chatConnection()
+ if(current&&!current.failed)return current.ready
+ const check=modelConnection={rev,failed:false}
+ syncSend()
+ const connection=$('#connection')
+ if(connection)connection.textContent=msg('ui.connecting')
+ check.ready=waitForAssistant(check)
+ if(connection)check.ready.then(s=>{
+  if(connection.isConnected&&cfg().rev===rev)
+   connection.textContent=assistantStatusText(s)
+ })
+ return check.ready
+}
+async function waitForAssistant(check){
+ const {rev}=check
+ let status
+ for(let attempt=0;attempt<=20;attempt++){
+  if(attempt)await new Promise(resolve=>setTimeout(resolve,1800))
+  if(check!==chatConnection()||!active())return
+  try{
+   status=await studio('status')
+   if(status.failed)break
+   if(status.rev!==rev||!status.online)continue
    const next=await api('state')
-   if(epoch===sessionEpoch&&cfg().rev===rev&&next?.assistant?.rev===rev){
-    state.chatOptions=next.chatOptions
-    state.chatModels=next.chatModels
-    const box=$('.hermesDials')
-    if(box&&!sending&&!visibleDial){box.innerHTML=assistantModelOptions();paintDials(box)}
-   }
-   return
-  }
-  if(status.failed)return
- }catch{}
- if(epoch===sessionEpoch&&cfg().rev===rev&&attempt<15)setTimeout(()=>refreshChatOptions(rev,attempt+1),1800)
+   if(check!==chatConnection())return
+   if(next?.assistant?.rev!==rev)break
+   state.chatOptions=next.chatOptions
+   state.chatModels=next.chatModels
+   modelConnection=null
+   const box=$('.hermesDials')
+   if(box&&!sending){box.innerHTML=assistantModelOptions();paintDials(box)}
+   syncSend()
+   return status
+  }catch{}
+ }
+ if(check===chatConnection()){check.failed=true;syncSend()}
+ return status?.failed?status:null
 }
 async function saveModel(button,data){
  const dialog=button.closest('.roleModal'),panel=$('#modelPanel')
  if(!dialog?.open||dialog.dataset.saving)return
+ dialog.savingChanged=dialog.modelChanged?.()
  dialog.dataset.saving='1'
  const controls=[...dialog.querySelectorAll('input:enabled,select:enabled,button:enabled:not([data-x=roleBack])')]
  controls.forEach(el=>el.disabled=true)
@@ -657,7 +686,7 @@ async function saveModel(button,data){
  }catch(ex){
   if(!live())return
   button.closest('form')?.querySelector('.actions')?.before($('#error'))
-  throw ex
+  throw ex.unconfirmed?Error(msg('ui.model_refresh')):ex
  }finally{
   delete dialog.dataset.saving
   controls.forEach(el=>el.disabled=false)
@@ -698,6 +727,8 @@ function modelData(f){
  if(!$('#modelList').hidden&&$('#modelList').value)data.model=$('#modelList').value
  return {...data,role:modelRole,...(modelRole==='extract'?{mode:'fixed'}:{})}
 }
+// The provider select has already changed when the previous provider's draft is captured.
+const modelDraftValue=(form,provider=form.provider.value)=>JSON.stringify({...modelData(form),provider})
 const modelEndpointField=name=>field(msg('ui.model_endpoint'),name,'','https://api.example.com/v1','url',false)
 const modelIdField=(name,maxLength='')=>field(msg('ui.model_id'),name,'',msg('ui.enter_model_id'),'text',false,maxLength)
 const modelKeyField=name=>field(msg('ui.api_key'),name,'','','password',false)
@@ -728,7 +759,8 @@ function initModel(changed=false){
   f.drafts=new Map()
  }else{
   f.drafts.set(f.lastProvider,{manual:f.model.value,list:$('#modelList').value,ref:f.ref?.value,
-   key:f.key.value,label:f.label.value})
+   key:f.key.value,label:f.label.value,original:f.providerDraftStart,
+   changed:modelDraftValue(f,f.lastProvider)!==f.providerDraftStart})
  }
  // The fetched list belongs to the previous provider and credential.
  f.listedCredential=''
@@ -753,6 +785,7 @@ function initModel(changed=false){
   f.ref.value=draft.ref
   showKey(f)
  }
+ f.providerDraftStart=draft?.original??modelDraftValue(f)
 }
 function selectModel(){
  const input=$('[name=model]'),list=$('#modelList')
@@ -1115,12 +1148,15 @@ let current='',thread=null,allChats={items:[],folders:[]},choiceQueue=Promise.re
 let chatSeq=0,sendingPersona=''
 let chatMode='',mainId='',floatId=''
 const hermesChoices=new Map()
-// Keep drafts only within this mounted conversation. Closing the bubble drops them.
-const chatDrafts=new WeakMap()
-function readDraft(){
- const f=$('#conversation .composer')
- return f&&{value:f.querySelector('textarea').value,topic:topicSelection.get(f),
-  unconfirmed:thread?.unconfirmed,turn:thread?.messages?.length}
+// Keep drafts in this session, with the conversation that owns them.
+const chatDrafts=new Map()
+const draftKey=(id=current,who=persona())=>who+':'+id
+function readDraft(f=$('#conversation .composer')){
+ if(!f)return
+ const value=f.querySelector('textarea').value
+ const saved=chatDrafts.get(draftKey(f.dataset.id,f.dataset.persona))
+ return {value,topic:topicSelection.get(f),turn:saved?.turn,unconfirmed:saved?.unconfirmed,
+  rejection:saved&&(saved.unconfirmed||saved.value===value)?saved.rejection:null}
 }
 function restoreDraft(draft){
  const f=$('#conversation .composer')
@@ -1128,11 +1164,12 @@ function restoreDraft(draft){
  f.querySelector('textarea').value=draft.value
  if(draft.topic)setTopic(f,draft.topic)
 }
-function switchDraft(box,id){
- if(!chatDrafts.has(box))chatDrafts.set(box,new Map())
- const drafts=chatDrafts.get(box),draft=readDraft()
- if(draft)drafts.set(current,draft)
- return drafts.get(id)
+function saveChatDraft(){
+ const form=$('#conversation .composer')
+ if(!form)return
+ const key=draftKey(form.dataset.id,form.dataset.persona),draft=readDraft(form)
+ if(draft.value||draft.topic||draft.unconfirmed)chatDrafts.set(key,draft)
+ else chatDrafts.delete(key)
 }
 function chatBlocked(){
  return !!(sending||thread?.pending||$('#conversation[aria-busy=true]')||$('#conversation .chatRecovery[data-block]'))
@@ -1150,7 +1187,16 @@ function chatNotice(box,label,retryId,block=false){
 function syncSend(){
  const form=$('#conversation .composer')
  if(!form)return
- form.querySelector('[type=submit]').disabled=chatBlocked()
+ const send=form.querySelector('[type=submit]'),connection=chatConnection()
+ const label=connection?msg(connection.failed?'ui.retry_connection':'ui.connecting'):''
+ send.disabled=chatBlocked()||!!connection&&!connection.failed
+ send.classList.toggle('connection',!!connection)
+ send.setAttribute('aria-busy',String(!!connection&&!connection.failed))
+ send.textContent=label||'↑'
+ send.setAttribute('aria-label',label||msg('ui.send'))
+ const dials=form.querySelector('.hermesDials')
+ if(connection&&dials.contains(visibleDial?.button))closeDial()
+ dials.inert=!!connection
  const notice=$('#conversation .otherReply')
  if(sending&&sending!==current){
   if(!notice)form.insertAdjacentHTML('beforebegin','<div class="otherReply" role="status">'+esc(msg('ui.other_chat_wait'))+act('returnSending',msg('ui.other_chat_return'),'link',sending)+'</div>')
@@ -1191,7 +1237,10 @@ function changeHermes(id){
   choiceQueue=choiceQueue.catch(()=>{}).then(async()=>{
    try{
     await studio('chat-choice',{id:chat,...choice})
-    if(box.isConnected&&current===chat&&thread)thread.choice=choice
+    if(box.isConnected&&current===chat&&thread){
+     thread.choice=choice
+     initialChoices.delete(box.querySelector('.composer'))
+    }
    }catch(ex){
     if(!box.isConnected||current!==chat)return
     if(hermesChoices.get(chat)===choice){
@@ -1216,12 +1265,13 @@ function changeHermes(id){
 async function closeFloat(){
  if(!floating)return
  await choiceQueue
+ saveChatDraft()
  chatSeq++;floatId=current;current=mainId;thread=null;floating=false
  if($('#start'))$('#float')?.remove()
  else if($('#float'))$('#float').innerHTML=workLauncher()
  window.MotionAvatar?.sync()
 }
-function resetChat(){rolesRequest=null;meta={};backSteps=[];guides.clear();located=null;modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;clearTimeout(ticker);sending=sentText=''}
+function resetChat(){modelConnection=null;rolesRequest=null;meta={};backSteps=[];guides.clear();located=null;modelInfo=null;remoteChats.clear();grokAgent="";hermesChoices.clear();collapsedSections.clear();closeDial();cxRead.clear();waitingForPC=false;chatSeq++;chatMode=mainId=floatId='';cxModels.clear();cxEfforts.clear();cxSpeeds.clear();cxDrafts.clear();openGroups.clear();groupInit=false;cxHistory=[];cxHistoryState='';overviewData=null;selectedThread=selectedRoot=pendingThread='';historySeq++;clearTimeout(deskTimer);current='';thread=null;allChats={items:[],folders:[]};archive=false;floating=false;chatDrafts.clear();clearTimeout(ticker);sending=sentText=''}
 function chatPage(){
  if(!chatMode||!current&&!active()&&['hermes','workbench'].includes(chatMode))chatMode=active()?'hermes':'codex'
  if(chatMode==='codex')return codexPage()
@@ -1285,15 +1335,17 @@ function more(b,id){
  ${act('delete',msg('ui.delete'),'danger',id)}</div>`)
  $('#more').scrollIntoView({block:'nearest'})
 }
-function composer(){
+function composer(unconfirmed){
  const waiting=!!current&&sending===current
  const turns=thread?.messages||[]
  let body=turns.map((t,i)=>`<div class="mine">${esc(t.question)}</div><div class="reply">${chatPortrait()}<div>${assistantReply(t.answer,i)}</div></div>`).join('')
 
- if(thread?.unconfirmed)body+='<div class="mine">'+esc(thread.unconfirmed)+'</div>'
+ if(unconfirmed)body+='<div class="mine">'+esc(unconfirmed)+'</div>'
  if(waiting)body+=`<div class="mine">${esc(sentText)}</div><div class="reply">${chatPortrait()}<div>${msg('ui.replying')}</div></div>`
+ if(archive&&!current)return '<div class="history"></div>'
  if(!body&&!floating)body=`<div class="welcome">${chatPortrait()}<h1>${msg('ui.whats_on_your_mind')}</h1></div>`
- return `<div class="history"><div>${body}</div></div>${archive?("<small>"+msg('ui.archived_restore_to_continue')+"</small>"):`<form autocomplete="off" data-form="say" data-id="${esc(current)}" class="composer">
+ const hint=archive?'ui.archived_restore_to_continue':''
+ return `<div class="history"><div>${body}</div></div>${hint?("<small>"+msg(hint)+"</small>"):`<form autocomplete="off" data-form="say" data-persona="${persona()}" data-id="${esc(current)}" class="composer">
  <textarea autocomplete="off" name="question" rows="2" maxlength="30000" aria-label="${msg('ui.message')}" placeholder="${msg('ui.whats_on_your_mind')}"></textarea><div class="row">${assistantModels()}<button type="submit" aria-label="${msg('ui.send')}" ${sending?'disabled':''}>↑</button></div></form>`}`
 }
 function drawChat(draft){
@@ -1301,11 +1353,11 @@ function drawChat(draft){
  const input=$('#conversation .composer textarea')
  const cursor=input&&document.activeElement===input&&input.form.dataset.id===current?
   [input.selectionStart,input.selectionEnd,input.selectionDirection]:null
- if(draft?.unconfirmed&&thread?.messages?.length===draft.turn)thread.unconfirmed=draft.unconfirmed
- closeDial();$('#conversation').innerHTML=composer();paintDials($('.hermesDials'))
+ const pending=draft?.turn===thread?.messages?.length?draft:null
+ closeDial();$('#conversation').innerHTML=composer(pending?.unconfirmed);paintDials($('.hermesDials'))
  if(thread?.pending)chatNotice($('#conversation'),msg('ui.chat_pending'),current,true)
- else if(draft?.rejection&&thread?.messages?.length===draft.turn)chatNotice($('#conversation'),draft.rejection)
- else if(thread?.unconfirmed)chatNotice($('#conversation'),msg('ui.chat_missing_turn'),current)
+ else if(pending?.rejection)chatNotice($('#conversation'),pending.rejection)
+ else if(pending?.unconfirmed)chatNotice($('#conversation'),msg('ui.chat_missing_turn'),current)
  restoreDraft(draft)
  const next=$('#conversation .composer textarea')
  if(cursor&&next){
@@ -1317,8 +1369,13 @@ function drawChat(draft){
  const h=$('.history');if(thread?.messages?.length)h.scrollTop=h.scrollHeight
 }
 function listedChats(chats){
- const known=new Set(chats.items.map(c=>c.id))
- return {...chats,items:[...(chats.pending||[]).filter(c=>!known.has(c.id)),...chats.items]}
+ const items=new Map(chats.items.map(c=>[c.id,c]))
+ const first=[]
+ for(const row of chats.pending||[]){
+  if(items.has(row.id))items.get(row.id).pending=true
+  else first.push(row)
+ }
+ return {...chats,items:[...first,...chats.items]}
 }
 async function openChat(id=current,received=false){
  const box=$('#conversation')
@@ -1337,7 +1394,8 @@ async function openChat(id=current,received=false){
   if(!valid())return false
   const row=data?.chat||chats.items.find(c=>c.id===id)
   if(id&&(row?.id!==id||!!row.archived!==archive||data.persona&&data.persona!==who))throw Error(msg('api.chat_missing'))
-  const draft=switchDraft(box,id)
+  saveChatDraft()
+  const draft=chatDrafts.get(draftKey(id))
   const listed=chats.items.find(c=>c.id===id)
   if(listed&&typeof data?.pending==='boolean')listed.pending=data.pending
   delete box.dataset.awaitingRead
@@ -1355,30 +1413,55 @@ async function openChat(id=current,received=false){
   if(valid()){box.removeAttribute('aria-busy');syncSend()}
  }
 }
+const initialChoices=new WeakSet()
 async function startChat(form){
- const key=hermesKey(),who=persona()
- const {id}=await studio('chat-new',{persona:who})
- if(!form.isConnected||who!==persona())return
- const pref=hermesChoices.get(key)
- if(pref)await studio('chat-choice',{id,...pref})
- if(!form.isConnected||who!==persona())return
- current=form.dataset.id=id
- if(pref){hermesChoices.set(id,pref);hermesChoices.delete(key)}
+ if(!current){
+  const key=hermesKey(),who=persona()
+  const {id}=await studio('chat-new',{persona:who})
+  if(!form.isConnected||who!==persona())return false
+  // Creation and choice are separate writes. Reuse the created chat if choice fails.
+  const pref=hermesChoices.get(key)
+  chatDrafts.delete(draftKey())
+  current=form.dataset.id=id
+  thread={messages:[],choice:{}}
+  if(pref){
+   hermesChoices.set(id,pref)
+   hermesChoices.delete(key)
+   initialChoices.add(form)
+  }
+ }
+ if(initialChoices.has(form)){
+  const id=current,pref=hermesChoices.get(id)
+  try{await studio('chat-choice',{id,...pref})}
+  catch(e){
+   if(form.isConnected&&current===id)chatNotice(form.closest('#conversation'),e.message)
+   return false
+  }
+  if(!form.isConnected||current!==id)return false
+  thread.choice=pref
+  initialChoices.delete(form)
+ }
+ return true
 }
 async function jump(fresh=false,promote=false,confirmed=false){
- if(!confirmed&&(floating||view!=='chat')&&unsavedPage()&&!await canLeave())return
- if(fresh)backSteps=[]
  const target=floating||fresh&&chatMode==='workbench'?'workbench':'hermes'
- const draft=promote?readDraft():null
- if(floating && !promote)await closeFloat()
+ const previous=promote||fresh&&(floating||view==='chat'&&chatMode===target)?$('#conversation'):null
+ const blank=fresh&&previous&&!current?readDraft():null
+ const pageDirty=!confirmed&&(floating||view!=='chat')&&unsavedPage()
+ if((pageDirty||blank?.value.trim()||blank?.topic)&&!await canLeave())return
+ if(fresh)backSteps=[]
+ if(floating&&!promote&&!fresh)await closeFloat()
  else await choiceQueue
- if(floating && promote){
+ if(blank){
+  chatDrafts.delete(draftKey(''))
+  previous.replaceChildren()
+ }
+ if(floating){
   floatId='';mainId=current;floating=false
  }
  if(fresh||(!promote&&chatMode!==target)){current='';thread=null;hermesChoices.delete(target==='workbench'?'workbench':'personal')}
  chatMode=target;archive=false;view='chat'
  const loading=workspace(),box=$('#conversation')
- if(promote&&box&&draft)chatDrafts.set(box,new Map([[current,draft]]))
  await loading
  if(box?.isConnected)box.querySelector('.composer textarea')?.focus()
 }
@@ -1499,7 +1582,7 @@ function assistantReply(text,index){
   const {item,id}=destination(value)
   if(!item)return msg('ui.unavailable')
   const target=id.split(':',1)[0]
-  const label=item.targets&&Object.hasOwn(item.targets,target)?item.targets[target]:item.name
+  const label=item.targets&&Object.hasOwn(item.targets,target)?item.targets[target]:id&&item.recordName||item.name
   if(archive)return label
   buttons.set(value,{label,id})
   // Keep the sentence readable if a model uses an action as an inline noun.
@@ -1603,7 +1686,7 @@ async function showPanel(value,fromReply=false,back=null){
  const priorModal=$('dialog:modal')
  const fromChat=view==='chat'&&!!$('.chatShell')&&!floating&&fromReply
  const dest=id&&item.objectPage?item.objectPage(id):item.render?key:item.parent
- const draft=readDraft()
+ const draft=fromChat&&readDraft()
  await choiceQueue.catch(()=>{})
  if(!valid()||generation!==start)return false
  if(dest==='chat'){
@@ -1655,7 +1738,7 @@ async function showPanel(value,fromReply=false,back=null){
  }
  located=id?{node:target,object:{type:key,id}}:null
  if(back)await back.restore(valid)
- else if(id||item.select||item.open){
+ else if(id||item.select||item.open&&!modal){
   target.scrollIntoView({block:'center',inline:'nearest'})
   if(target.tabIndex<0)target.tabIndex=-1
   target.focus({preventScroll:true})
@@ -1685,12 +1768,14 @@ function mountBubble(){
  }
 }
 function hideRecent(focus=true){
- $('#recentChats').hidden=true
+ const panel=$('#recentChats')
+ panel.hidden=true
+ panel.recentState=null
  $('[data-x=recentChats]').setAttribute('aria-expanded','false')
  $('#conversation').hidden=false
  if(focus)$('[data-x=recentChats]')?.focus()
 }
-function renderRecent(items){
+function renderRecent({items,failure}){
  const query=$('#recentFilter').value.trim().toLowerCase()
  const fmt=new Intl.DateTimeFormat(locale,{timeZone:state.zone,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'})
  $('#recentItems').innerHTML=items.filter(c=>!c.archived&&
@@ -1700,7 +1785,8 @@ function renderRecent(items){
   const stamp=fmt.format(1000*(c.updated||c.created))
   return `<button type="button" data-x="resumeRecent" data-v="${esc(c.id)}" aria-current="${active}" title="${esc(name)}">
    <span>${icon(c.pin?'pin':'chat',16)}<b>${esc(name)}</b>${active?icon('check',16):''}</span>
-   <small><span>${esc(c.folder||'')}</span><time>${esc(stamp)}</time></small></button>`
+   <small><span>${esc(c.folder||'')}</span><time>${esc(stamp)}</time></small></button>
+   ${failure?.id===c.id?`<div class="chatRecovery" role="status">${esc(failure.message)}${act('retryRecentChat',msg('lib.retry'),'link',c.id)}</div>`:''}`
  }).join('')||`<p>${msg(query?'ui.no_matching_chats':'ui.no_chats_yet')}</p>`
 }
 async function toggleRecent(b){
@@ -1709,29 +1795,45 @@ async function toggleRecent(b){
  closeDial()
  $('#conversation').hidden=true
  panel.hidden=false
+ const recent=panel.recentState={items:[],failure:null,readSeq:0}
  b.setAttribute('aria-expanded','true')
  input.value='';input.oninput=null
  $('#recentItems').textContent=msg('ui.loading_chat')
  if(matchMedia('(pointer:fine)').matches)input.focus()
  try{
   const {items}=listedChats(await studio('chat-list',{persona:'workbench'}))
-  if(!panel.isConnected||panel.hidden)return
-  input.oninput=()=>renderRecent(items)
-  renderRecent(items)
+  if(!panel.isConnected||panel.recentState!==recent)return
+  recent.items=items
+  input.oninput=()=>renderRecent(recent)
+  renderRecent(recent)
  }catch(e){
-  if(!panel.isConnected||panel.hidden)return
-  $('#recentItems').innerHTML=`<p role="alert">${esc(e.message)}</p>${act('retryRecent',msg('ui.check_again'),'softBtn')}`
+  if(!panel.isConnected||panel.recentState!==recent)return
+  $('#recentItems').innerHTML=`<p role="alert">${esc(e.message)}</p>${act('retryRecent',msg('lib.retry'),'softBtn')}`
  }
 }
 async function resumeRecent(id){
  if(current===id)return hideRecent()
- const panel=$('#recentChats'),seq=++chatSeq
- const data=await studio('chat-read',{persona:'workbench',id})
- if(!panel.isConnected||panel.hidden||seq!==chatSeq)return
- if(data.chat?.id!==id||data.persona&&data.persona!=='workbench')throw Error(msg('api.chat_missing'))
+ const panel=$('#recentChats'),recent=panel.recentState,seq=++recent.readSeq
+ const live=()=>panel.isConnected&&panel.recentState===recent&&seq===recent.readSeq
+ let data
+ try{
+  data=await studio('chat-read',{persona:'workbench',id})
+  if(!live())return
+  if(data.chat?.id!==id||data.persona&&data.persona!=='workbench')throw Error(msg('api.chat_missing'))
+ }catch(e){
+  if(!live())return
+  recent.failure={id,message:e.message||msg('ui.chat_load_error')}
+  renderRecent(recent)
+  $('#recentItems [data-x=retryRecentChat]')?.focus()
+  return
+ }
  if(data.chat.archived){hideRecent(false);return toggleRecent($('[data-x=recentChats]'))}
  backSteps=[];returnControl()
- const draft=switchDraft($('#conversation'),id)
+ chatSeq++
+ saveChatDraft()
+ const box=$('#conversation'),draft=chatDrafts.get(draftKey(id))
+ box.removeAttribute('aria-busy')
+ delete box.dataset.awaitingRead
  thread=data;floatId=current=id
  hermesChoices.set(id,data.choice||{})
  hideRecent(false);drawChat(draft);$('.composer textarea')?.focus()
@@ -1806,7 +1908,7 @@ async function chatAction(k,id,b){
   await openChat();$('.composer textarea')?.focus();return
  }
  if(k==='recentChats')return toggleRecent(b)
- if(k==='resumeRecent')return resumeRecent(id)
+ if(k==='resumeRecent'||k==='retryRecentChat')return resumeRecent(id)
  if(k==='min')return closeFloat()
  if(k==='expand-chat')return jump(false,true)
  if(k==='new'||k==='chat')return jump(k==='new')
@@ -1818,13 +1920,26 @@ async function chatAction(k,id,b){
   if(await openChat(id)&&id===floatId)floatId=''
   return
  }
- else if(k==='archiveList'){archive=!archive;current='';return workspace()}
+ else if(k==='archiveList'){
+  archive=!archive;current='';thread=null
+  const loading=workspace()
+  if(matchMedia('(max-width:980px)').matches)$('.chatShell').classList.add('flip')
+  syncRail()
+  $('[data-x=archiveList]').focus()
+  return loading
+ }
  else if(k==='folder'||k==='rename'){
    const placeholder=k==='folder'?msg('ui.new_group_2'):msg('ui.rename_chat')
    const edit=k==='rename'?allChats.items.find(r=>r.id===id).title:''
    const box=k==='folder'?$('#threads'):b.closest('#more')||$('#threads')
+   const editing=box.querySelector(':scope > form')
+   if(editing)return editing.querySelector('input').focus()
    box.insertAdjacentHTML('afterbegin',`<form autocomplete="off" data-form="${k}" data-id="${id}" class="inline"><input name="title" required maxlength="${k==='folder'?44:100}" placeholder="${placeholder}" value="${esc(edit)}"><button>${msg('ui.save')}</button></form>`)
-   box.querySelector('input').select()
+   const form=box.querySelector('form')
+   form.onkeydown=e=>{
+    if(e.key==='Escape'){form.remove();b.focus()}
+   }
+   form.querySelector('input').select()
    return
  }else{
    if(k==='delete'&&!await askConfirm(msg('ui.delete_this_chat_extracted_knowledge_will_remain')))return
@@ -1833,8 +1948,9 @@ async function chatAction(k,id,b){
    const change=k==='archive'||k==='pin'?{enabled:row[k==='archive'?'archived':'pin']?'0':'1'}:{}
    await studio('chat-'+k,{id,...change})
    if(!$('#conversation')||!b.isConnected)return
-   if(k==='delete')guides.delete(id)
+   if(k==='delete'){guides.delete(id);chatDrafts.delete(draftKey(id))}
    if(current===id&&k!=='pin'){
+    if(k==='archive')saveChatDraft()
     $('#conversation').replaceChildren()
     current='';thread=null
    }
@@ -1842,7 +1958,9 @@ async function chatAction(k,id,b){
  await openChat()
 }
 async function manage(){
+ const prior=cfg().rev
  await latest()
+ if(cfg().rev!==prior)refreshChatOptions(cfg().rev)
  if(backSteps.length&&$('.setup'))return chatAction('pageBack')
  if(view!=='team'||!$('.setup'))view='settings'
  return workspace()
@@ -1870,7 +1988,11 @@ async function runX(b){
    if(state.step==='home'&&!['install','profile','choose'].includes(id))return showPanel(id)
    if(floating&&state.step!=='home')await closeFloat()
    if(id==='install')return setupView('install')
-   if(id==='choose')return go('choose')
+   if(id==='choose'){
+    const profile=$('.setup form[data-form=profile]')
+    if(profile&&dirtyForms([profile])&&!await canLeave())return
+    return go('choose')
+   }
    if(id==='model'&&cfg().active&&!cfg().profile)return setupView('profile')
    if(id==='channels'&&!cfg().model)return setupView(cfg().profile?'model':'profile')
    return go(id)
@@ -1893,7 +2015,7 @@ async function runX(b){
   return chooseRole(id)
  }
  if(k==='roleNew')return editRole($('.roleModal:not(.auxModels)'))
- if(k==='roleBack'){workFeedback({type:'model',id:modelRole},'cancelled',{action:true});return b.closest('dialog').close()}
+ if(k==='roleBack')return closeRoleDialog(b.closest('dialog'))
  if(['reuse','resetRole','followRole','saveExtract'].includes(k)){
   const choice=$('#extractChoice')?.value
   const change=k==='saveExtract'?(['follow','off'].includes(choice)?{mode:choice}:{mode:'fixed',reuse:choice}):
@@ -1908,7 +2030,11 @@ async function runX(b){
   return pollChannels()
  }
  if(k==='bind')return bind(id)
- if(k==='cancelBind')return cancelBind()
+ if(k==='cancelBind'){
+  const forms=$('#authPanel')?.querySelectorAll('form')
+  if(forms&&dirtyForms(forms)&&!await canLeave())return
+  if(b.isConnected)return cancelBind()
+ }
  if(k==='reloadChannels'){
   if($('#authPanel form')&&unsavedPage()&&!await canLeave())return
   return showChannels($('#authPanel').dataset.recheck==='saved')
@@ -1937,15 +2063,24 @@ async function runX(b){
   const preview=platform==='weixin'?text+'\n\n'+msg('ui.wx_intro'):text
   if(!await askConfirm(msg('ui.send_to')+platforms[platform]+(locale==='zh-CN'?'？':'?'),preview,msg('ui.send'))||!b.isConnected)return
   return channelAction(async panel=>{
-   $('#sendResult').hidden=true;b.dataset.pending='1';b.textContent=msg('ui.working_2')
+   const result=$('#sendResult')
+   result.hidden=true;result.classList.remove('pending')
+   b.dataset.pending='1';b.textContent=msg('ui.working_2')
    try{
     await studio('deliver',{text,platform,binding})
     if(!panel.isConnected)return
-    $('#sendResult').hidden=false
-    $('#sendResult').textContent=msg(platform==='weixin'?'ui.wx_accepted':'ui.sent_to',{channel:platforms[platform]})
+    result.hidden=false
+    result.textContent=msg(platform==='weixin'?'ui.wx_accepted':'ui.sent_to',{channel:platforms[platform]})
     b.textContent=msg('ui.test_again')
    }catch(e){
     if(!panel.isConnected)return
+    if(!channelRejected(e)){
+     result.hidden=false
+     result.classList.add('pending')
+     result.textContent=msg('ui.send_uncertain')
+     b.textContent=msg('ui.test_again')
+     return
+    }
     b.textContent=msg('ui.preview_and_send_a_test');$('#testSend').append($('#error'));throw e
    }finally{delete b.dataset.pending}
   })
@@ -2158,6 +2293,10 @@ root.addEventListener('submit',e=>{
  const f=e.target,k=f.dataset.form
  if(!k)return
  e.preventDefault()
+ if(k==='say'&&chatConnection()){
+  if(chatConnection().failed)refreshChatOptions(cfg().rev)
+  return
+ }
  const data=Object.fromEntries(new FormData(f))
  const b=f.querySelector('button:not([type=button])')
  const submitting=perform(b,async()=>{
@@ -2173,8 +2312,8 @@ root.addEventListener('submit',e=>{
    const updated=await studio(k,data)
    if(pageId!==generation||!f.isConnected)return
    if(!updated.assistant)return load()
+   if(state.step==='home'&&updated.assistant.model)return manage()
    Object.assign(state,updated)
-   if(state.step==='home'&&cfg().model)return manage()
    if(state.step!=='home')state.step='model'
    return setupView('model')
   }
@@ -2221,10 +2360,10 @@ root.addEventListener('submit',e=>{
    await choiceQueue
    if(!f.isConnected||f.dataset.id!==current||chatBlocked()||epoch!==sessionEpoch||selected!==hermesChoices.get(hermesKey())||!confirmTarget())return
    const model=$('#hermesModel')?.value||'',effort=$('#hermesEffort')?.value||'',speed=$('#hermesSpeed')?.value||'',context=persona()==='workbench'?assistantPage():null
-   if(!current){
+   if(!current||initialChoices.has(f)){
     const starting=choiceQueue.then(()=>startChat(f))
     choiceQueue=starting.catch(()=>{})
-    await starting
+    if(!await starting||selected!==hermesChoices.get(hermesKey()))return
    }
    if(!f.isConnected||f.dataset.id!==current||chatBlocked()||!current||epoch!==sessionEpoch||!confirmTarget())return
    const id=current
@@ -2236,7 +2375,8 @@ root.addEventListener('submit',e=>{
    const turn=thread?.messages?.length||0
    const original=readDraft()
    if(original.value===data.question)original.value=''
-   const conversation=f.closest('#conversation')
+   const key=draftKey()
+   chatDrafts.delete(key)
    sending=id;sendingPersona=persona();sentText=data.question
    drawChat({value:original.value})
    let reply
@@ -2245,25 +2385,19 @@ root.addEventListener('submit',e=>{
     if(epoch!==sessionEpoch)return
     sending=sentText=''
     const uncertain=!ex.code||ex.code==='api.reply_pending'
-    if(current===id&&$('#conversation')){
-     const draft=readDraft()||{}
-     if(uncertain||draft.value){
-      thread={...thread,messages:thread?.messages||[],unconfirmed:data.question,pending:uncertain}
-     }else draft.value=data.question
-     if(!draft.topic)draft.topic=original.topic
+    // Keep failed text and any newer draft with the conversation that sent it.
+    const visible=current===id&&$('#conversation')
+    const draft=(visible?readDraft():chatDrafts.get(key))||{value:''}
+    if(uncertain||draft.value)draft.unconfirmed=data.question
+    else draft.value=data.question
+    if(!draft.topic)draft.topic=original.topic
+    draft.turn=turn
+    if(!uncertain)draft.rejection=ex.message
+    chatDrafts.set(key,draft)
+    if(visible){
+     if(uncertain)thread={...thread,messages:thread?.messages||[],pending:true}
      drawChat(draft)
-     if(!uncertain)chatNotice($('#conversation'),ex.message)
-    }else{
-     // Keep failed text and any newer draft with A, never publish A's error into B.
-     const draft=chatDrafts.get(conversation)?.get(id)
-     if(draft){
-      if(uncertain||draft.value)draft.unconfirmed=data.question
-      else{draft.value=data.question;draft.topic=original.topic}
-      draft.turn=turn
-      if(!uncertain)draft.rejection=ex.message
-     }
-     syncSend()
-    }
+    }else syncSend()
     return
    }
    if(epoch!==sessionEpoch)return

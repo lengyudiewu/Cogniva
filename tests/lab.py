@@ -166,6 +166,11 @@ class Lab(BaseHTTPRequestHandler):
                     elif rule:reply="CORRECTION-ACK"
                     else:reply="CONTROL-ACK"
                 d["choices"][0]["message"]["content"]=reply
+            if "MIGRATE-RECALL" in str(data["messages"][-1].get("content")):
+                import re
+                picks=[m["content"] for m in data["messages"] if m["role"]=="assistant"
+                       and re.fullmatch(r"Sample-[0-9a-f]{32}",str(m.get("content")))]
+                d["choices"][0]["message"]["content"]="Remembered "+",".join(picks)
             if data.get("stream"):
                 d["choices"][0]["delta"]=d["choices"][0].pop("message")
                 d["object"]="chat.completion.chunk"

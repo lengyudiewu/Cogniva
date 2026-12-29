@@ -211,6 +211,22 @@ function fixture(preview){
    view='chat';chatMode='workbench';current='A'
    await workspace()
    check(!$('.history').textContent.includes('undefined'),'undefined chat label')
+   const ready=pause('studio/status')
+   account.assistant.rev=state.assistant.rev='switching'
+   const updated=refreshChatOptions('switching')
+   input().value='while restarting'
+   const submit=$('.composer [type=submit]')
+   check(submit.disabled&&submit.textContent===msg('ui.connecting'),'can submit before new model is ready')
+   check($('.hermesDials').inert,'old capabilities available while connecting')
+   ready({failed:true,rev:'switching'});await updated;await wait()
+   check(!submit.disabled&&submit.textContent===msg('ui.retry_connection'),'no retry on a failed model update')
+   routes['studio/status']={online:true,rev:'switching'}
+   await click('.composer [type=submit]')
+   check(!calls('studio/chat-say').length&&!$('.hermesDials').inert,'connection retry sent text or left options locked')
+   delete routes['studio/status']
+   check(!submit.disabled&&input().value==='while restarting','model readiness lost draft or kept send disabled')
+   input().value=''
+   delete account.assistant.rev;delete state.assistant.rev
    const dash=document.createElement('div')
    dash.className='dashboard hDash'
    dash.innerHTML=healthCard()
@@ -234,7 +250,23 @@ function fixture(preview){
    first(responses['studio/chat-read']({id:'B',persona:'workbench'}));await wait()
    check(current==='C'&&$('.history').textContent.includes('Reply C'),'late B replaced C')
    await select('A')
+   if(!$('.rail').getClientRects().length)await click('.talkTop [data-x=rail]')
+   for(const action of ['folder','rename']){
+    if(action==='rename')await click('[data-x=more][data-v=A]')
+    const button='[data-x='+action+']',field='[data-form='+action+'] input'
+    await click(button)
+    $(field).value='Keep'
+    await click(button)
+    check(document.querySelectorAll(field).length===1&&$(field).value==='Keep','duplicate '+action)
+    $(field).dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}))
+    check(!$(field)&&document.activeElement===$(button),'escape '+action)
+   }
    input().value='draft A'
+   await click('[data-x=archiveList]')
+   check(archive&&$('.rail').getClientRects().length&&!$('.composer')&&!$('.welcome'),'archive opened into empty chat')
+   await click('[data-x=archiveList]')
+   await select('A')
+   check(input()?.value==='draft A','archive lost current text')
    const read=pause('studio/chat-read')
    await select('B')
    check(current==='A','optimistic target switch')
@@ -319,6 +351,15 @@ function fixture(preview){
     if($('[data-x=reloadChat]'))await click('[data-x=reloadChat]')
     if($('.stepTopic'))await click('.stepTopic')
    }
+   const declined=pause('studio/chat-say')
+   input().value='earlier question'
+   await send()
+   input().value='next thought'
+   declined({...fail,status:400,code:'api.chat_history_unsupported'});await wait()
+   const reason=$('.chatRecovery')?.textContent
+   await select('B');await select('A')
+   check(reason&&$('.chatRecovery')?.textContent===reason&&!$('[data-x=reloadChat]'),'definite rejection became uncertain')
+   check(input().value==='next thought'&&$('.history').textContent.includes('earlier question'),'lost a draft after rejection')
    const oldReply=pause('studio/chat-say')
    input().value='before switching'
    await send()
@@ -397,6 +438,11 @@ function fixture(preview){
    Portal.dirty=()=>true;askConfirm=async()=>{confirms++;return true}
    await showPanel('chat',true)
    check(confirms===1&&view==='chat','duplicate confirmation')
+   view='settings';await workspace();floatId='';await chatAction('float')
+   input().value='unsent question'
+   confirms=0
+   await click('.bubble [data-x=new]')
+   check(confirms===1&&view==='chat'&&!input().value,'one confirmation for the page and unsent question')
    Portal.dirty=dirty
    view='settings';await workspace();floatId='A';await chatAction('float')
    // U3 #3. The bubble stays mounted while an object changes.
@@ -457,7 +503,34 @@ function fixture(preview){
     dialog.close();dialog.remove();$('.navFailure')?.remove()
    }
    workFeatures=retryFeatures
+   const childPage=p=>({items:[{id:'child-'+p,title:'Child page '+p,status:'todo',at:1}],more:p<3})
+   routes['portal/task']={id:'parent',title:'Parent',messages:[],children:childPage(1).items,more:true,status:'todo',at:1}
+   responses['portal/children']=d=>childPage(Number(d.page))
+   await Portal.detail('parent')
+   const page=n=>click('.hChildren [data-lib=page][data-val="'+n+'"]')
+   await page(2)
+   const third=pause('portal/children')
+   await page(3);delete routes['portal/children']
+   await page(1)
+   third(childPage(3));await wait()
+   const showingChild=$('.hChildren .hLine b')?.textContent
+   check(showingChild==='Child page 1','late child page result: '+showingChild+' for '+JSON.stringify(calls('portal/children').map(x=>x.data)))
+   $('.hDialog[open]').close();await wait()
+   delete routes['portal/task'];delete responses['portal/children']
    floatId='A'
+   await askAbout({type:'task',id:'x'},'Sample task',()=>{})
+   const earlierChat=current
+   input().value='keep while switching'
+   await click('[data-x=recentChats]')
+   const recentId=current==='B'?'C':'B'
+   $('#recentFilter').value='Chat '+recentId
+   $('#recentFilter').dispatchEvent(new Event('input',{bubbles:true}))
+   routes['studio/chat-read']=fail
+   await click('[data-x=resumeRecent][data-v='+recentId+']')
+   check($('#recentFilter').value==='Chat '+recentId&&$('#recentItems [data-x=retryRecentChat]')?.dataset.v===recentId&&$('#error').hidden,'recent read failure escaped the selected row')
+   delete routes['studio/chat-read']
+   await click('[data-x=retryRecentChat]')
+   check(current===recentId&&$('#recentChats').hidden&&$('.history').textContent.includes('Reply '+recentId),'recent read retry failed')
    await askAbout({type:'task',id:'x'},'Sample task',()=>{})
    input().value='expand me'
    routes['studio/chat-list']=fail
@@ -471,6 +544,47 @@ function fixture(preview){
    await click('.stepTopic')
    check(!assistantPage().reference,'reference not removed')
    delete routes['studio/chat-say']
+   await select(earlierChat)
+   check(input().value==='keep while switching','opening in chats dropped another draft from the bubble')
+   const newChat={id:'new-fixture',created:1,folder:'',title:''}
+   responses['studio/chat-new']=()=>{items.push(newChat);history[newChat.id]=[];return {id:newChat.id}}
+   await jump(true)
+   await change('#hermesModel','extra')
+   input().value='new chat draft'
+   const created=calls('studio/chat-new').length,beforeChoiceRetry=calls('studio/chat-say').length
+   routes['studio/chat-choice']=fail
+   await send()
+   check(current===newChat.id&&input()?.value==='new chat draft'&&$('.chatRecovery')?.textContent.includes('Fixture failure')&&calls('studio/chat-say').length===beforeChoiceRetry,'choice failure lost the new chat or sent its draft')
+   delete routes['studio/chat-choice']
+   await send()
+   check(calls('studio/chat-new').length===created+1&&calls('studio/chat-choice').at(-1)?.data.id===newChat.id&&calls('studio/chat-say').at(-1)?.data.id===newChat.id&&calls('studio/chat-say').length===beforeChoiceRetry+1,'choice retry created a second chat')
+   await select('A')
+   input().value='leave as a draft'
+   await click('.rail [data-x=new]')
+   check(!current&&!input().value,'new chat did not start blank')
+   await select('A')
+   check(input().value==='leave as a draft','new chat discarded the previous conversation draft')
+   await showPanel('settings')
+   await showPanel('chat')
+   check(input().value==='leave as a draft','settings round trip discarded the chat draft')
+   await click('[data-desk=to-hermes]')
+   await select('A')
+   check(!input().value,'another assistant received the draft')
+   input().value='separate draft'
+   await click('[data-desk=to-workbench]')
+   await select('A')
+   check(input().value==='leave as a draft','switching assistant discarded the draft')
+   view='home';await workspace()
+   floatId='A'
+   await askAbout({type:'task',id:'draft-fixture'},'Draft reference',()=>{})
+   input().value='keep in the bubble'
+   await click('.bubble [data-x=min]')
+   await click('[data-x=float]')
+   check(input().value==='keep in the bubble'&&assistantPage().reference?.object.id==='draft-fixture','collapsing discarded the draft or reference')
+   await click('.bubble [data-x=new]')
+   check(!current&&!input().value,'new from bubble should open an empty chat')
+   await select('A')
+   check(input().value==='keep in the bubble','new from bubble lost the active draft')
    account.assistant.active=state.assistant.active=false
    check(chatPage().includes(msg('ui.hermes_is_disabled')),'silent codex fallback')
    account.assistant.active=state.assistant.active=true
@@ -495,6 +609,44 @@ function fixture(preview){
    }else check(details===1,'usage details')
    check($('#usageSummary').textContent.includes('Demo-sample')&&document.documentElement.scrollWidth<=innerWidth,'usage summary')
    if(preview==='model')return
+   const confirmBeforeModel=askConfirm
+   const cancelRole=async()=>{$('.modelDialog').dispatchEvent(new Event('cancel',{cancelable:true}));await wait()}
+   let leavePrompts=0
+   askConfirm=async()=>{leavePrompts++;return false}
+   const savedRoutes=cfg().routes
+   cfg().routes={...savedRoutes,workbench:{...model,id:'fixed-workbench'}}
+   await click('[data-x=role][data-v=workbench]')
+   check($('#reuse').value==='workbench'&&$('#reuse').selectedOptions[0].textContent.includes('fixed-workbench'),'fixed Workbench model was not selected')
+   await change('#reuse','main')
+   check($('#reuse').selectedOptions[0].textContent.includes(model.id),'main model cannot be picked for Workbench')
+   await change('#reuse','workbench')
+   await cancelRole()
+   cfg().routes=savedRoutes
+   await click('[data-x=role][data-v=main]')
+   await cancelRole()
+   check(!$('.modelDialog[open]')&&leavePrompts===0,'untouched model prompted for discard')
+   await click('[data-x=role][data-v=main]')
+   $('[name=model]').value='draft'
+   await cancelRole()
+   await click('.modelDialog [data-x=roleBack]')
+   check($('.modelDialog[open]')&&$('[name=model]').value==='draft'&&leavePrompts===2,'close or Escape did not preserve model draft')
+   $('[name=model]').value='sample'
+   await click('.modelDialog [data-x=roleBack]')
+   check(!$('.modelDialog[open]')&&leavePrompts===2,'restored model field prompted for discard')
+   await click('[data-x=role][data-v=main]')
+   await change('[name=provider]','自定义')
+   $('[name=url]').value='https://draft.invalid/v1'
+   $('[name=model]').value='provider draft'
+   await change('[name=provider]','Demo')
+   await cancelRole()
+   check(!!$('.modelDialog[open]')&&leavePrompts===3,'editing another provider was not protected')
+   await change('[name=provider]','自定义')
+   check($('[name=url]').value==='https://draft.invalid/v1'&&$('[name=model]').value==='provider draft','return to provider lost its draft')
+   $('[name=url]').value=$('[name=model]').value=''
+   await change('[name=provider]','Demo')
+   await cancelRole()
+   check(!$('.modelDialog[open]')&&leavePrompts===3,'return from a restored provider prompted for discard')
+   askConfirm=confirmBeforeModel
    await click('[data-x=role][data-v=main]')
    await change('[name=ref]','two')
    await change('[name=ref]','')
@@ -591,7 +743,9 @@ function fixture(preview){
    const pendingAsset=$('.assetChooser[open] .assetUpload')
    const closedProgress=pendingAsset.querySelector('small')
    const beforeClose=closedProgress.textContent
-   await click('.assetChooser[open] header [data-action=close]')
+   check($('.assetChooser[open] header [data-action=close]').disabled,'picker permits closing during upload')
+   // Ending the session can still close the dialog while the response is in flight.
+   $('.assetChooser[open]').close()
    await wait(330)
    check(!$('.assetChooser[open]')&&closedProgress.textContent===beforeClose&&!$('.cropper .primary').disabled,
     'late upload response changed the closed picker or the active crop')

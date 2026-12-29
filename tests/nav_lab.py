@@ -251,6 +251,7 @@ async function run(){
  await send('[[navigate:team:b]]')
  $('[data-x=pageBack]').click();await pause()
  verify(view==='schedule'&&$('[data-plan=about]').dataset.v==='j2','restore page 2')
+ verify(assistantReply('[[cogniva:task:t1]]',0).includes(msg('hub.record')),'task record label')
  verify(await showPanel('task:t1')&&currentObject()?.id==='t1','task')
  $('dialog[open]').close();await pause()
  verify(!await showPanel('team:gone')&&!currentObject(),'removed')

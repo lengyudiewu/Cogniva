@@ -1,4 +1,5 @@
 """Workspace views over OpenViking. Local receipts track recent submissions separately from native memory."""
+from concurrent.futures import ThreadPoolExecutor
 from functools import lru_cache
 from http.client import IncompleteRead
 import hashlib
@@ -740,6 +741,107 @@ def pin_rows(db,rows):
     for scope,uri in db.execute(sql,[r["uri"] for r in rows]):
         if (scope,uri) in by_key:by_key[(scope,uri)]["starred"]=True
 
+def visible_message(line):
+    try:
+        msg=json.loads(line)
+    except (TypeError,ValueError):
+        return None
+    if not isinstance(msg,dict) or msg.get("role") not in ("user","assistant"):
+        return None
+    parts=msg.get("parts")
+    if not isinstance(parts,list):return None
+    body="\n".join(p["text"] for p in parts if isinstance(p,dict) and p.get("type")=="text"
+                   and isinstance(p.get("text"),str) and p["text"])
+    if body.strip():
+        return dict(role=msg["role"],text=body,time=msg.get("created_at") or msg.get("timestamp"))
+
+
+def session_caption(text):
+    return " ".join(text.split())[:96]
+
+
+def session_lines(c,uri,segment,offset,limit,*,timeout=25):
+    src=uri+("/history/"+segment if segment else "")+"/messages.jsonl"
+    try:
+        return c("content/read",uri=src,raw="true",offset=offset,limit=limit,timeout=timeout).splitlines()
+    except HTTPError as e:
+        if e.code!=404:raise
+        return []
+
+
+def session_preview(c,row):
+    # Native archived messages are the most stable source for a title.
+    uri=row["uri"]
+    row["title"]=""
+    try:
+        parts=c.raw("fs/ls",uri=uri+"/history",simple="true",limit=1,sort_by="name",sort_order="asc",timeout=2)
+        first=next(iter(parts["result"]),"").rsplit("/",1)[-1]
+        segment=first if re.fullmatch(r"archive_\d{1,12}",first) else ""
+    except HTTPError as e:
+        if e.code!=404:return row
+        segment=""
+    except (OSError,RuntimeError):
+        return row
+    try:
+        messages=[m for line in session_lines(c,uri,segment,0,8,timeout=2) if (m:=visible_message(line))]
+        item=next((m for m in messages if m["role"]=="user"),next(iter(messages),None))
+        if item:row["title"]=session_caption(item["text"])
+    except (OSError,RuntimeError):
+        pass  # A title timeout must not hide an existing session.
+    return row
+
+
+def session_matches(c,role,query,*,offset,size):
+    root=shelves(role)["sessions"]
+    # Native grep returns file and line addresses. Search both forms of JSON
+    # string encoding, then require a match in visible message text.
+    serialized={json.dumps(query,ensure_ascii=encode_unicode)[1:-1]
+                for encode_unicode in (False,True)}
+    pattern="|".join(re.escape(q) for q in sorted(serialized))
+    try:
+        result=c("search/grep",dict(uri=root,pattern=pattern,case_insensitive=True,
+                                    node_limit=256,level_limit=4,strict=True),timeout=8)
+    except HTTPError as e:
+        if e.code!=404:raise
+        result={}
+    address=re.compile(re.escape(root)+r"/([^/]+)(?:/history/(archive_\d{1,12}))?/messages\.jsonl")
+    selected={}
+    needle=query.casefold()
+    for hit in result.get("matches",[]):
+        path=hit.get("uri","")
+        ref=address.fullmatch(path)
+        line=hit.get("line")
+        if (not ref or not path_ok(path,[root]) or type(line) is not int or
+                not 1<=line<=2000000):
+            continue
+        uid=root+"/"+ref[1]
+        if uid in selected:continue
+        msg=visible_message(hit.get("content"))
+        if not msg:continue
+        text=msg["text"]
+        # JSON encoding and metadata also contain searchable strings. Ignore
+        # matches outside the same text shown by the session reader.
+        if needle not in text.casefold():continue
+        start=max(0,text.casefold().find(needle)-22)
+        selected[uid]=dict(uri=uid,title=("…" if start else "")+session_caption(text[start:]),
+                           time=msg["time"],kind="session",role=role,author=role,folder=False,
+                           segment=ref[2] or "",page=(line-1)//20+1,matchLine=line)
+    items=list(selected.values())
+    items.sort(key=lambda r:(str(r["time"] or ""),r["uri"]),reverse=True)
+    return dict(items=items[offset:offset+size],more=len(items)>offset+size,offset=offset,
+                partial=bool(result.get("limit_reached") or len(result.get("matches",[]))>=256))
+
+
+def search_sessions(db,query,size=8):
+    """Search the signed-in owner's saved Codex sessions."""
+    term=query.strip()
+    ensure(0<len(term)<=600 and 1<=size<=100,"api.invalid")
+    bookmarks(db)
+    result=session_matches(Client("archive"),"archive",term,offset=0,size=size)
+    pin_rows(db,result["items"])
+    return result
+
+
 def listing(db,c,role,data):
     size,offset=page_args(data)
     view=data.get("shelf","all")
@@ -773,13 +875,22 @@ def listing(db,c,role,data):
     info={}
     query=data.get("query","").strip()
     sort=data.get("sort","newest")
-    if query and view!="sessions":
+    if query and view=="sessions":
+        ensure(len(query)<=600 and folder==root,"api.invalid")
+        hit_page=session_matches(c,role,query,offset=offset,size=size)
+        pin_rows(db,hit_page["items"])
+        return hit_page
+    if query:
         ensure(len(query)<=600,"api.invalid")
         opts=dict(query=query,target_uri=folder if view!="all" else list(ROOTS),limit=min(500,offset+size+1))
         if tags:opts["tags"]=tags
         if view=="skills" and root==folder:
             opts["limit"]=min(100,opts["limit"])
-            found=c("skills/find",opts)
+            hits=c("skills/find",opts)["skills"]
+            # Native search can match a package's auxiliary files. Open the
+            # registered skill, as the same shelf does when browsing folders.
+            found={"skills":[dict(hit,uri=uri) for hit in hits
+                            if skill_path(root,uri:=hit.get("skill_md_uri"))]}
         elif resource and role=="owner" and autolearn.snapshot(db).get("documentSearch")=="literal":
             opts["limit"]=offset+size+1
             hits=literal_documents(c,opts,offset)
@@ -809,6 +920,10 @@ def listing(db,c,role,data):
             for r in rows:
                 if r["folder"]:
                     r.update(uri=r["uri"]+"/SKILL.md",folder=False)
+        if role=="archive" and view=="sessions" and rows:
+            unnamed=[r for r in rows if r["kind"]=="session" and r["title"]==title(r["uri"])]
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                list(pool.map(lambda r:session_preview(c,r),unnamed))
         more=page["has_more"]
     pin_rows(db,rows)
     return dict(items=rows,more=more,offset=offset,**info)
@@ -833,24 +948,18 @@ def session_page(c,role,uri,d):
         parts=[]
     choices=sorted((k.rsplit("/",1)[-1] for k in parts if re.search(r"/archive_\d+$",k)),
                    key=lambda s:int(s.split("_")[1]),reverse=True)
-    def lines(s):
-        src=uri+("/history/"+s if s else "")+"/messages.jsonl"
-        try:return c("content/read",uri=src,raw="true",offset=offset,limit=size+1).splitlines()
-        except HTTPError as e:
-            if e.code!=404:raise
-            return []
-    rows=lines(segment)
+    rows=session_lines(c,uri,segment,offset,size+1)
     if not rows and not segment and choices and not offset:
         segment=choices[0]
-        rows=lines(segment)
+        rows=session_lines(c,uri,segment,offset,size+1)
     result=[]
-    for line in rows[:size]:
-        msg=json.loads(line)
-        if msg.get("role") not in ("user","assistant"):continue
-        body="\n".join(p["text"] for p in msg.get("parts",[]) if p.get("type")=="text" and p.get("text"))
-        if body:result.append(dict(role=msg["role"],text=body,time=msg.get("created_at")))
-    return dict(uri=uri,role=role,kind="session",title=title(uri),segments=choices,segment=segment,
+    for index,line in enumerate(rows[:size],offset+1):
+        if msg:=visible_message(line):
+            result.append(dict(msg,line=index))
+    label=next((m["text"] for m in result if m["role"]=="user"),result[0]["text"] if result else "")
+    return dict(uri=uri,role=role,kind="session",title=session_caption(label),segments=choices,segment=segment,
                 messages=result,more=len(rows)>size,page=offset//size+1)
+
 
 def skill_path(root,uri):
     return path_ok(uri,[root]) and uri.removeprefix(root+"/").count("/")==1 and uri.endswith("/SKILL.md")
@@ -1065,7 +1174,7 @@ def _handle(db,action,d,new_uri=None):
         tags=[ORIGIN,"kind="+d["kind"],"by=owner"]
         if not uri:
             create_document(c,new_uri,body,tags+["title="+d["title"].strip()])
-            autolearn.submit(db,stamp,role,"document",d["title"],d["title"],body)
+            autolearn.defer(db,stamp,role,"document",d["title"],d["title"],body)
             return saved_detail(db,c,role,new_uri)
         ensure(path_ok(uri,[LIBRARY]),"api.object_denied")
         old=detail(db,c,role,uri)
@@ -1076,7 +1185,7 @@ def _handle(db,action,d,new_uri=None):
         result=c.write(uri,body,acl=None,tags=tags+["title="+old["title"]],version=int(old["version"]))
         ensure(isinstance(result,dict) and result.get("uri")==uri,"api.operation_failed")
         db.execute("UPDATE library_stars SET category=?,author='owner' WHERE role=? AND uri=?",(d["kind"],role,uri))
-        autolearn.submit(db,stamp,role,"document",old["title"],old["title"],body)
+        autolearn.defer(db,stamp,role,"document",old["title"],old["title"],body)
         return saved_detail(db,c,role,uri)
     ensure(allowed(role,uri),"api.object_denied")
     if action in ("report-status","report-run"):
@@ -1111,11 +1220,14 @@ def _handle(db,action,d,new_uri=None):
         ensure(role=="owner" and path_ok(uri,ROOTS) and d.get("value") in ("0","1"),"api.object_denied")
         old=detail(db,c,role,uri)
         ensure(old["managed"],"api.object_denied")
-        if d["value"]=="1":
+        shared=d["value"]=="1"
+        if shared:
             check_document(old,d)
             ensure(not old["shared"],"api.object_conflict")
-        mark_shared(c,uri,d["value"]=="1")
-        return detail(db,c,role,uri)
+        mark_shared(c,uri,shared)
+        item=saved_detail(db,c,role,uri)
+        if item.get("readPending"):item["shared"]=shared
+        return item
     if action=="star":
         ensure("/sessions/" not in uri,"api.invalid")
         if d.get("value")=="1":

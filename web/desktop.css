@@ -103,6 +103,20 @@ main:has(.cxPage){height:100dvh;display:flex;flex-direction:column;position:rela
 .memberLimit{display:flex;align-items:center;justify-content:center;gap:12px;flex-wrap:wrap;color:var(--secondary);font-size:14px;margin:12px 0}
 #cxManage label,#cxManage small{display:block;margin:12px 0}
 #cxManage label select{margin-top:6px;width:100%;min-width:0}
+#cxDialog.cxManageDialog{padding-top:0}
+#cxDialog.cxManageDialog>.row:first-child{position:sticky;top:0;z-index:1;background:#fff;margin-inline:-26px;padding:14px 26px 9px;border-bottom:1px solid var(--line)}
+#cxManageMemory{margin-top:18px;padding:16px 0 0;border:0;border-top:1px solid var(--line);border-radius:0}
+#cxManageMemory [role=status]{display:block;color:var(--secondary)}
+#cxManageMemory [data-cx-history-note]:not([hidden]){display:block;margin:8px 0;color:var(--secondary)}
+#cxManageMemory [data-cx-memory-help]:not([hidden]){display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin-top:8px}
+#cxManageMemory .memberActions{margin-top:12px}
+.cxMemoryOptions{min-width:0;margin:12px 0;padding:10px 14px;border:1px solid var(--line);border-radius:12px}
+.cxMemoryOptions label{display:flex;align-items:center;gap:8px;min-height:26px;font-size:14px;font-weight:600}
+.cxMemoryOptions input[type=checkbox]{flex:none;width:17px;height:17px;min-height:0;margin:0;padding:0;accent-color:var(--blue)}
+.cxMemoryOptions label:has(input:focus-visible){outline:2px solid var(--blue);outline-offset:3px;border-radius:3px}
+.cxMemoryOptions small{display:block;color:var(--secondary);line-height:1.55}
+.cxMemoryOptions small+small,.cxMemoryOptions [data-cx-history],.cxMemoryOptions [data-cx-history]+small{margin-top:8px}
+.cxMemoryOptions [hidden]{display:none}
 #cxManage .memberActions,#cxDialog h2,.confirmBox h2,.confirmBox p,#dotWarning{overflow-wrap:anywhere}
 #cxDialog h2{min-width:0}
 #cxDialog .toggle{flex-shrink:0}
@@ -164,7 +178,6 @@ main:has(.cxPage)>#error{position:absolute;top:65px;right:20px;z-index:3}
  .memberState{gap:8px}
  .rosterCards{gap:13px}
  .cxTop .cxMark{display:none}
- #cxGuide .row{flex-wrap:wrap}
 }
 
 
@@ -259,10 +272,10 @@ img.cxMark{display:block;background:transparent;object-fit:contain;border-radius
 .composer .row>button[type=submit]{flex-shrink:0}
 .dialButton,.composer .dialButton,.composer .dialButton:disabled{width:auto;min-width:0;min-height:32px;height:32px;padding:0 7px;max-width:100%;font-size:13px;font-weight:500;background:transparent;color:#53617c;border-radius:8px;display:inline-flex;align-items:center;gap:5px;line-height:1.2;opacity:1}
 .dialButton svg{flex:none}
+.hermesDials[inert] .dialButton :is(em,svg){display:none}
 .dialButton span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .dialButton:not(:disabled):is(:hover,[aria-expanded=true]){background:#eff3fa;color:#162f57}
 .dialButton[hidden]{display:none}
-#language{width:100%}
 #clock{font-variant-numeric:tabular-nums;white-space:normal}
 @media(max-width:680px){.dialButton,.composer .dialButton{font-size:12px;padding:0 4px}.dialButton[data-dial$=Model]{max-width:100%}.cxToolbar{flex-wrap:nowrap}.cxToolbar:has(#cxFollow:not([hidden])){flex-wrap:wrap}}
 :lang(en) .steps span{font-size:12px}
@@ -348,7 +361,7 @@ select:disabled{cursor:default}
  select,.languageSwitch #language,select::picker(select){appearance:base-select}
  select{display:flex;align-items:center;justify-content:space-between;gap:8px}
  select::picker-icon{content:"";width:7px;height:7px;flex:none;border:solid #7485a5;border-width:0 1.5px 1.5px 0;transform:rotate(45deg);margin:-4px 3px 0 auto}
- #language::picker-icon{display:none}
+ .languageSwitch #language::picker-icon{display:none}
  select::picker(select){
   margin-block:5px;border-radius:14px;padding:5px;border:1px solid #dae3f0;
   background:white;color:#243751;box-shadow:0 16px 38px #182e551a,0 2px 7px #1625440a;

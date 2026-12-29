@@ -4,9 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
 import json
-import os
 import re
-import secrets
 import threading
 import time
 import uuid
@@ -15,8 +13,8 @@ from zoneinfo import ZoneInfo
 
 import archive, autolearn, desktop, knowledge, locker, portal, studio, team, viking
 from studio import ensure
+from hermes_control import control
 
-CONTROL=threading.Lock()
 MUTATE=threading.Lock()
 # Native OVPack exports may take minutes. Keep one exporter and let
 # Paperclip accept and return assignments independently of that work.
@@ -63,25 +61,10 @@ def publication(db,*,issue=None,document=None):
     row=publication_record(db,issue=issue,document=document)
     if row:return row["document"] if issue else row["issue"]
 
-def control(op,**fields):
-    # Exactly one editor. The runner has access only to the native cron API.
-    with CONTROL:
-        nonce=secrets.token_hex(14)
-        locker.write("clock-in.json",dict(args=dict(op=op,**fields),nonce=nonce,until=time.time()+17))
-        end=time.monotonic()+18
-        while time.monotonic()<end:
-            time.sleep(.11)
-            reply=locker.read("clock-out.json",{}) or {}
-            if reply.get("nonce")!=nonce:continue
-            locker.write("clock-out.json",None)
-            if reply.get("error"):raise studio.Issue(reply["error"])
-            return reply["data"]
-        raise studio.Issue("api.plan_slow")
-
 def zone(db):
     return db.execute("SELECT zone FROM owner WHERE id=1").fetchone()[0] or "UTC"
 
-def timing(data,tz):
+def timing(data,tz,row=None):
     cadence=data["repeat"]
     if cadence=="cron":
         expression=data.get("expression","")
@@ -94,10 +77,21 @@ def timing(data,tz):
     h,m=map(int,value.split(":"))
     if cadence=="once":
         at=dt.datetime.fromisoformat(data["date"]+"T"+value)
-        local=at.replace(tzinfo=ZoneInfo(tz))
-        ensure(at.tzinfo is None and local.timestamp()>time.time()+2 and
-               dt.datetime.fromtimestamp(local.timestamp(),local.tzinfo)==local,"api.plan_time")
-        return local.isoformat()
+        zone=ZoneInfo((row or {}).get("zone") or tz)
+        earliest=time.time()+2
+        saved=(row or {}).get("schedule") or {}
+        if saved.get("kind")=="once" and saved.get("run_at"):
+            old=dt.datetime.fromisoformat(saved["run_at"]).astimezone(zone)
+            if old.replace(tzinfo=None,second=0,microsecond=0)==at:
+                ensure(old.timestamp()>earliest,"api.plan_time")
+                return old.isoformat()
+        # The same wall time can occur twice when clocks go back.
+        for fold in (0,1):
+            local=at.replace(tzinfo=zone,fold=fold)
+            when=local.timestamp()
+            if when>earliest and dt.datetime.fromtimestamp(when,zone).replace(tzinfo=None)==at:
+                return local.isoformat()
+        raise studio.Issue("api.plan_time")
     dom=dow="*"
     if cadence=="weekly":
         values=sorted(set(int(v) for v in data.get("week","").split(",") if v))
@@ -110,26 +104,45 @@ def timing(data,tz):
     else:ensure(cadence=="daily","api.plan_time")
     return f"{m} {h} {dom} * {dow}"
 
-def options(db,*,listing=False):
-    # Include only enrolled members and never a device whose owner has not
-    # enabled independent work.
+def options(db,*,listing=False,include_offline=False):
+    # Show offline, still-authorized bindings for retained selections only.
     ids,c=portal.identities(db)
     ensure(c,"api.paperclip_read")
-    eligible={m["id"]:m["adapter"] for m in team.members(db,adapters=True)}
-    result=[]
+    offline=listing or include_offline
+    eligible={m["id"]:m["adapter"] for m in team.members(db,adapters=True,include_offline=offline)}
     roster=portal.roster(db,ids,{},[],False)
+    result=[]
     for m in roster:
         uid=m["id"]
-        if uid not in eligible or m["status"] in ("offline","unknown"):continue
+        if uid not in eligible:continue
+        unavailable=m["status"] in ("offline","unknown")
         entry=dict(id=uid,name=m["name"],role=m["role"])
-        if uid==c["agent"] and m["role"]=="codex" and eligible[uid]=="http":
-            models=desktop.team_models(desktop.device(db))
-            if models:entry["models"]=models
+        if unavailable:
+            if not offline or m["role"] not in ("codex","hermes"):continue
+            entry["available"]=False
+        if uid==c["agent"] and m["role"]=="codex":
+            device=desktop.device(db)
+            if not device:continue
+            entry["binding"]=desktop.avatar_id(device)
+            if eligible[uid]=="http" and not unavailable:
+                models=desktop.team_models(device)
+                if models:entry["models"]=models
         result.append(entry)
     if listing:
         known=bool(roster) or any(role in ('dot','grok') for role in ids.values())
-        return dict(members=result,unavailable=known and not result)
+        return dict(members=result,unavailable=known and not any(p.get("available",True) for p in result))
     return result
+
+
+def route_members(route):
+    return [route["agent"],*route["partners"]]
+
+
+def check_binding(saved,member):
+    # The native Codex agent ID survives changing the paired computer.
+    binding=saved.get("bindings",{}).get(member["id"])
+    ensure(not binding or binding==member.get("binding"),"api.plan_member")
+    return binding
 
 def check_models(route,people):
     models=route.get("models",{})
@@ -146,7 +159,8 @@ def scopes(d):
     ensure(values and set(values)<=set(SCOPES),"api.plan_scope")
     return sorted(set(values))
 
-def spec(db,d):
+def spec(db,d,row=None):
+    previous=row and row["target"]
     name=d["name"].strip()
     ensure(0<len(name)<=80 and not re.search(r"[\r\n\x00]",name),"api.plan_input")
     kind=d["kind"]
@@ -157,12 +171,25 @@ def spec(db,d):
         ensure(kind=="agent","api.plan_input")
         text=d["prompt"].strip()
         ensure(0<len(text)<=13500 and "\0" not in text,"api.plan_input")
-        eligible={p["id"]:p for p in options(db)}
+        eligible={p["id"]:p for p in options(db,include_offline=previous is not None)}
         target=d["agent"]
         partners=sorted({p for p in d.get("partners","").split(",") if p})
         ensure(target in eligible and target not in partners and set(partners)<=eligible.keys(),"api.plan_member")
         route=dict(kind=kind,agent=target,partners=partners,edition=d.get("edition")=="1",
                    lang="en" if d.get("lang")=="en" else "zh")
+        saved=previous or {}
+        bindings={}
+        for uid in route_members(route):
+            member=eligible[uid]
+            saved_binding=check_binding(saved,member)
+            if not member.get("available",True):
+                retained=saved.get("agent")==uid if uid==target else uid in saved.get("partners",[])
+                ensure(retained and (not member.get("binding") or saved_binding),"api.plan_member")
+                if value:=saved.get("models",{}).get(uid):
+                    eligible[uid]={**member,"models":[value]}
+            if member.get("binding"):
+                bindings[uid]=member["binding"]
+        if bindings:route["bindings"]=bindings
         if route["edition"]:
             ensure(d["repeat"]!="cron","api.plan_cron")
             route["period"]=d["repeat"]
@@ -181,7 +208,7 @@ def spec(db,d):
     ensure(not archive.SENSITIVE.search(name+"\n"+text),"api.plan_secret")
     tz=zone(db)
     ensure(d.get("zone",tz)==tz,"api.plan_zone")
-    return route,dict(name=name,prompt=text,expression=timing(d,tz))
+    return route,dict(name=name,prompt=text,expression=timing(d,tz,row))
 
 def notice_context(db):
     import delivery
@@ -255,7 +282,7 @@ def save(db,d,row=None):
         ensure(d.get("revision",None if row.get("needsReview") else row["revision"])==row["revision"],"api.plan_changed")
         ensure(not row.get("busy") and not row.get("requested"),"api.plan_busy")
         ensure(not row.get("terminal"),"api.plan_input")
-    route,params=spec(db,d)
+    route,params=spec(db,d,row)
     expected=route["_proof"]=proof(**params)
     if row:ensure(route["kind"]==row["target"]["kind"],"api.plan_input")
     if prior:
@@ -298,7 +325,7 @@ def change(db,d):
             tz=zone(db)
             ensure(d.get("zone",tz)==tz,"api.plan_zone")
             args={"custom_cron":True} if d["repeat"]=="cron" else {}
-            return control("edit",id=ident,expression=timing(d,row["zone"] or tz),**args)
+            return control("edit",id=ident,expression=timing(d,tz,row),**args)
         pending=db.execute("SELECT proof FROM plan_writes WHERE ref=? AND route IS NOT NULL",(row["ref"],)).fetchone()
         if pending and pending[0]==native_proof(row):reconcile(db,row)
         return save(db,d,data_for(db,row))
@@ -421,7 +448,8 @@ def dispatch(db,record):
     people={p["id"]:p for p in options(db)}
     available={uid:p["name"] for uid,p in people.items()}
     target=route["agent"]
-    ensure(all(i in available for i in [target,*route["partners"]]),"api.plan_member")
+    ensure(all(uid in available for uid in route_members(route)),"api.plan_member")
+    for uid in route_members(route):check_binding(route,people[uid])
     models=check_models(route,people)
     contributor=next((uid for uid in route["partners"] if uid in models),None)
     day=dt.datetime.fromtimestamp(portal.decode(record["instant"]),ZoneInfo(route["zone"])).date()
@@ -745,6 +773,9 @@ def receipt_rows(db,d):
     for row in rows:
         day=row.pop("edition_day")
         row["edition"]=bool(day or row["document"]) if day is not None or row["document"] else None
+        if row["kind"]=="backup" and row["state"]=="done" and row["bytes"]:
+            import parcels
+            row["copyAvailable"]=parcels.location(row["id"]).is_file()
         meta=row.pop("inventory")
         if meta:
             row["inventory"]=json.loads(meta)
@@ -804,6 +835,9 @@ def handle(db,action,d):
     schema(db)
     delivery.schema(db)
     if action=="receipts":return receipt_rows(db,d)
+    if action=="discard":
+        import parcels
+        return parcels.discard(db,d)
     if action=="context":
         return dict(zone=zone(db),**notice_context(db))
     if action=="backup":

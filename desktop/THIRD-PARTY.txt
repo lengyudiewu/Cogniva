@@ -512,3 +512,7 @@ OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
 
+OpenViking Context 1.0.6 (OpenViking v0.5.10)
+https://github.com/volcengine/OpenViking/tree/v0.5.10/examples/agent-hook-plugin
+Apache License 2.0. Runtime subset with adapted manifests and a Cogniva launcher.
+The bundled plugin includes its original LICENSE.

@@ -7,15 +7,16 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import tempfile
 import time
 import zipfile
 from urllib.parse import urlsplit
 
 # These are bind-mounted program files. Database migrations and new dependencies
 # need a reviewed release. Never archive the whole installation or .local.
-WEB = {"ops/retention.py","ops/resources.py","ops/workspace_status.py","studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/autolearn.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_resources.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/public_site.py","ops/i18n.py"}
+WEB = {"ops/retention.py","ops/resources.py","ops/workspace_status.py","studio.py","app.py","ops/cloud.py","ops/team.py","ops/viking.py","ops/knowledge.py","ops/autolearn.py","ops/vector_api.py","ops/portal.py","ops/plans.py","ops/parcels.py","ops/migration.py","ops/migration_local.py","ops/migration_resources.py","ops/migration_ov.py","ops/migration_safe.py","ops/delivery.py","ops/synthesis.py","ops/archive.py","ops/cabinet.py","ops/desktop.py","ops/codex_memory.py","ops/public_site.py","ops/i18n.py"}
 ENGINE = {"ops/engine.py","ops/plan_fire.py","ops/plan_native.py","ops/hermes_models.py","ops/codex_tools.py","ops/weixin_send.py"}
-SHARED = {"ops/locker.py","ops/meter.py"}
+SHARED = {"ops/locker.py","ops/meter.py","ops/hermes_control.py"}
 STATIC = {"ops/install_view.py","desktop/cogniva-codex.exe","install.py","ops/download.py","ops/index-model.json"}
 FIXED = ("compose.yaml","edge.yaml","Caddyfile","wheels.json","ops/bao.hcl","ops/site.mjs","ops/https_setup.py",
          "ops/prepare.py","ops/prepare_safe.py","ops/tls_import.py","ops/vector_worker.py","ops/board.py","ops/team_setup.py","ops/knowledge_setup.py","ops/ingest.py","paperclip/package.json","paperclip/package-lock.json",
@@ -60,16 +61,21 @@ def files(root):
 def build(old,new,out):
     old,new=old.resolve(),new.resolve()
     fixed=set(FIXED)
+    python_sources=set()
     for base in (old,new):
+        if not (base/"app.py").is_file():raise ValueError("无效的源码目录")
         fixed.update(p.relative_to(base).as_posix() for p in (base/"ops/plugins").rglob("*") if p.is_file())
         fixed.update(p.relative_to(base).as_posix() for folder in ("ops","ops/wheels") for p in (base/folder).glob("*.whl"))
-        if not (base/"app.py").is_file():raise ValueError("无效的源码目录")
-    changed=[n for n in sorted(fixed) if fingerprint(old,n)!=fingerprint(new,n)]
+        python_sources.update(p.relative_to(base).as_posix() for p in (base/"ops").rglob("*.py") if p.is_file())
+    candidates=files(old)|files(new)
+    # The generator itself runs on the build machine. Guard unassigned modules at build time.
+    guarded=fixed|(python_sources-candidates-{"ops/increment.py"})
+    changed=[n for n in sorted(guarded) if fingerprint(old,n)!=fingerprint(new,n)]
     if changed:
         raise ValueError("以下组件需走正式升级，未生成增量包 "+", ".join(changed))
     payload={}
     diff={}
-    for name in sorted(files(old)|files(new)):
+    for name in sorted(candidates):
         before=fingerprint(old,name)
         data=contents(new,name)
         if data is None:
@@ -145,13 +151,17 @@ def docker(root):
     return reload
 
 def replace(path,data):
-    tmp=path.with_name(path.name+".cogniva-part")
-    with tmp.open("xb") as f:
-        f.write(data)
-        f.flush()
-        os.fsync(f.fileno())
-    tmp.chmod(0o644)
-    tmp.replace(path)
+    staging=tempfile.NamedTemporaryFile(dir=path.parent,prefix=".cogniva-",delete=False)
+    tmp=Path(staging.name)
+    try:
+        with staging:
+            staging.write(data)
+            staging.flush()
+            os.fsync(staging.fileno())
+        tmp.chmod(0o644)
+        tmp.replace(path)
+    finally:
+        tmp.unlink(missing_ok=True)
 
 def apply(root,archive,mode,connect=docker):
     root=root.resolve()
@@ -172,6 +182,10 @@ def apply(root,archive,mode,connect=docker):
     ident=sha(json.dumps(manifest,sort_keys=True).encode())
     backup=root/".local"/"updates"/ident
     if backup.resolve()!=backup:raise ValueError("备份路径异常")
+    pending=backup/".reload-pending"
+    if pending.resolve()!=pending or (pending.exists() and not pending.is_file()):
+        raise ValueError("更新回执路径异常")
+    resuming=pending.is_file()
     reverse=mode=="rollback"
     plan={}
     original={}
@@ -186,21 +200,30 @@ def apply(root,archive,mode,connect=docker):
             if (sha(b) if b is not None else None)!=pair[0]:raise ValueError("原件校验失败 "+name)
             plan[name]=b
         else:plan[name]=new[name]
-    if not plan:services.clear()
+    if not plan and not resuming:services.clear()
     print("需要重建的服务",", ".join(sorted(services)) or "无")
     print("待变更文件",", ".join(plan) or "无")
-    if mode=="plan" or not plan:return
+    if mode=="plan" or not (plan or resuming):return
     reload=connect(root)
-    reload(set())
+    if not plan:
+        reload(services)
+        pending.unlink()
+        print("服务检查通过")
+        return
+    if not resuming:reload(set())
     if not reverse:
         for name,data in original.items():
             if data is None:continue
             dest=backup/name
             if dest.resolve()!=dest:raise ValueError("备份路径异常")
             dest.parent.mkdir(parents=True,exist_ok=True,mode=0o700)
-            if not dest.exists():
-                with dest.open("xb") as f:f.write(data)
+            if not dest.exists():replace(dest,data)
             if contents(backup,name)!=data:raise ValueError("备份校验失败 "+name)
+    if services and not resuming:
+        # A file hash can confirm replacement, but the last restart may not
+        # have happened. Keep the marker until services have been checked.
+        backup.mkdir(parents=True,exist_ok=True,mode=0o700)
+        pending.touch(exist_ok=True)
     moved=[]
     try:
         for name,data in plan.items():
@@ -216,7 +239,9 @@ def apply(root,archive,mode,connect=docker):
         if moved:
             print("变更未通过，已恢复程序文件，重新检查服务")
             reload(services)
+        if not resuming:pending.unlink(missing_ok=True)
         raise
+    pending.unlink(missing_ok=True)
     print("服务检查通过")
 
 def main():

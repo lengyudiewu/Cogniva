@@ -76,7 +76,9 @@ def team(db,cfg,uid,*,page=1):
             locked("codex")
         else:
             local=desktop.listing(db)
-            people.append(dict(id="codex",connectionTarget="codex",phase=portal.desktop_phase(db,local),
+            device=desktop.device(db)
+            memory=desktop.memory_view(device,desktop.memory_model(db)) if device else {}
+            people.append(dict(id="codex",**memory,connectionTarget="codex",phase=portal.desktop_phase(db,local),
                                pairing=bool(desktop.recent(desktop.device(db,2)))))
     if page==1 and not sep and (not uid or uid=="hermes"):
         try:live=gateway_status(studio.report(cfg))
@@ -99,7 +101,7 @@ def team(db,cfg,uid,*,page=1):
         for item in bots[12*(page-1):12*page]:
             key=item.get("id","")
             try:
-                state=cloud.handle(db,"state",dict(provider=provider,bot=key))
+                state=cloud.handle(db,"state",dict(provider=provider,bot=key),include_roster=False)
                 if state.get("agent") and state["agent"]!=key:raise ValueError()
                 data=pick(state,"phase","busy","hasGuide","subscribed","grokWake","queued","approvalId","cleanup")
                 if not data.get("phase"):data["phase"]="unknown"
@@ -162,7 +164,7 @@ def task(db,cfg,uid,*,page=1,q=""):
     ident=str(uuid.UUID(uid))
     _,client=portal.identities(db)
     item=portal.details(client,dict(id=ident))
-    studio.ensure(item["id"]==ident,"api.invalid")
+    studio.ensure(item["id"]==ident and portal.task_rows(db,[item]),"api.invalid")
     reply=next((r for r in item["messages"] if item["agent"] and r["agent"]==item["agent"]),None)
     result=task_label(item)
     # An assignee comment can indicate progress, never proof of delivery.
@@ -185,7 +187,7 @@ def customize(db,cfg,uid):
 
 
 def usage(db,cfg,uid):
-    """Known CNY costs and tokens for 7 days (id 1, 7 or 30). Partial totals are not bills or remaining credit."""
+    """Known CNY costs and tokens for 7 days (id 1, 7 or 30). Null means no amount confirmed. Partial totals are not bills or remaining credit."""
     data=portal.handle(db,"usage",dict(days=uid or "7"))
     rows=data["rows"]
     result=pick(data,"days","missing","legacyDays","sources","paperclipMissingDays")
@@ -196,6 +198,13 @@ def usage(db,cfg,uid):
     for key in ("estimated","unpriced","usageUnknown"):
         result[key]=any(r.get(key) for r in rows)
     result["partial"]=bool(data["missing"] or data["legacyDays"] or result["unpriced"] or result["usageUnknown"])
+    if result["partial"]:
+        usage_rows=[row for row in rows if row["agent"]!="plan"]
+        if not any(row.get("priced") or not row.get("unpriced") for row in usage_rows):
+            if not result["metered"]:result["metered"]=None
+            if not result["total"]:result["total"]=None
+        if not any(not row.get("usageUnknown") for row in usage_rows):
+            result.update(input=None,output=None,cached=None)
     return result
 
 
@@ -233,7 +242,7 @@ def article(uri):
 def library(db,cfg,uid):
     """Knowledge setup and shared metadata only."""
     ready=bool(locker.read("knowledge-ready.json"))
-    result=dict(source="OpenViking setup and workspace settings",ready=ready,
+    result=dict(source="OpenViking setup and workspace settings",ready=ready,sharedSearch=ready,
                 workbenchRecall="workbench" in cfg.get("recall",[]),learning=cfg.get("learning",[]))
     if "autoLearning" in cfg:
         result.update(knowledge.learning_state(db,cfg,ready))
@@ -241,7 +250,7 @@ def library(db,cfg,uid):
         result["legacyLearning"]=bool(cfg.get("learning") or cfg.get("recall"))
     if ready and uid:
         # A reference is not a grant. Only check shared material as the workbench.
-        if not result["workbenchRecall"] or not viking.path_ok(uid,knowledge.ROOTS):raise ValueError()
+        if not viking.path_ok(uid,knowledge.ROOTS):raise ValueError()
         info=viking.Client("workbench")("fs/stat",uri=uid,timeout=3)
         if info.get("uri")!=uid or info.get("access")=="denied":raise ValueError()
         result["sharedItem"]=pick(info,"uri","modTime","isDir")

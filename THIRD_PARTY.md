@@ -90,3 +90,7 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ```
+
+### OpenViking Context for Codex
+
+The Windows client embeds the [OpenViking agent hook plugin](https://github.com/volcengine/OpenViking/tree/v0.5.10/examples/agent-hook-plugin) 1.0.6 from v0.5.10, Apache-2.0. The original license is included in the plugin. Cogniva packages the Codex runtime only, adapts the manifests and launches the upstream hooks and MCP proxy through `desktop/cogniva.mjs`. Usage-report hooks are omitted. Rebuild `desktop/openviking.json` with `python desktop/pack_openviking.py <OpenViking checkout>` before recompiling the client if the launcher changes.

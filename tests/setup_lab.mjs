@@ -61,7 +61,7 @@ function fixture(){
  const first='11111111-1111-4111-8111-111111111111',second='22222222-2222-4222-8222-222222222222'
  const bots=[first,second].map(id=>({id,name:'Twin'}))
  let vectorWrites=0,stale=false,assistantStatus={online:true,installed:true,live:{}}
- let failedRead='',wrongId='',logoutCalls=0,expired=false
+ let failedRead='',wrongId='',logoutCalls=0,expired=false,deferredSession,deferredIdle
  let multiple=false,phase='reconnect',failure=false,passwordError,estimate=0,vectorChange
  const model={name:'Example',key:'sample',id:'embedding',endpoint:'https://vector.example.invalid/v1',revision:'ab'.repeat(32)}
  let vector={stage:'ready',model:'BGE',local:true,dim:512}
@@ -78,6 +78,17 @@ function fixture(){
   }
   if(name===wrongId){wrongId='';return ok({id:second,title:'Wrong object',summary:'Wrong object',children:[],messages:[],items:[]})}
   switch(name){
+   case 'session':{
+    const info={idle_minutes:account.idle_minutes,remaining:account.idle_minutes*60}
+    const wait=deferredSession
+    deferredSession=null
+    if(wait)await wait
+    return ok(info)
+   }
+   case 'idle':
+    if(deferredIdle)await deferredIdle
+    account.idle_minutes=Number(data.minutes)
+    return ok({idle_minutes:account.idle_minutes,remaining:account.idle_minutes*60})
    case 'logout':logoutCalls++;return ok({})
    case 'studio/assistant-options':
     account.assistant.assistantOptions={review:data.review,compression:data.compression}
@@ -207,6 +218,19 @@ function fixture(){
    delete account.site.collaborationStarting
    await loading
    assert(!$('#siteStarting')&&calls.slice(atSwitch).filter(k=>k==='state').length===3,'resume even after a transient read failure')
+   failedRead='session'
+   reconnect()
+   await recover()
+   assert(visible($('#reconnect'))&&reconnectTimer&&!visible($('#error')),'busy session check keeps retrying')
+   const atProbe=calls.length
+   let finishProbe
+   deferredSession=new Promise(resolve=>finishProbe=resolve)
+   const probe=recover()
+   window.dispatchEvent(new Event('online'))
+   finishProbe()
+   await probe
+   assert(!$('#reconnect')&&!reconnectTimer&&!visible($('#error')),'reconnected without reloading')
+   assert(calls.slice(atProbe).filter(k=>k==='session').length===1,'online and retry timer share one session probe')
    assert(await showPanel('services'),'service destination')
    const prior=calls.filter(k=>k==='checks').length
    if(Portal.dirty){
@@ -295,10 +319,24 @@ function fixture(){
    view='settings';await load()
    assert(workEntries().some(e=>e.target==='channels:weixin'),'unbound channel')
    const panel=$('#assistantOptions')
-   panel.open=true;change($('#assistant-review'),'off');panel.open=false
+   panel.open=true;change($('#assistant-review'),'off')
+   let finishOldSession,finishIdle
+   deferredSession=new Promise(resolve=>finishOldSession=resolve)
+   deferredIdle=new Promise(resolve=>finishIdle=resolve)
+   const oldSession=api('session')
+   change($('#idleMinutes'),'15')
    change($('#language'),language==='en'?'zh-CN':'en');await pause()
-   assert(!$('#assistantOptions').open&&$('#assistant-review').value==='off'&&!$('#assistantOptions [type=submit]').disabled,'folded settings')
+   assert($('#assistantOptions').open&&$('#assistant-review').value==='off','open settings keep edits')
+   assert($('#idleMinutes').disabled&&$('#idleMinutes').value==='15','language redraw keeps the in-progress idle choice')
+   finishIdle();deferredIdle=null
+   await waitFor(()=>state.idle_minutes===15&&$('#idleMinutes').value==='15'&&!$('#idleMinutes').disabled)
+   const newExpiry=expiryTimer
+   finishOldSession()
+   await oldSession
+   assert(state.idle_minutes===15&&$('#idleMinutes').value==='15'&&expiryTimer===newExpiry,'earlier session reply cannot overwrite saved idle setting or expiry')
+   $('#assistantOptions').open=false
    change($('#language'),language);await pause()
+   assert(!$('#assistantOptions').open&&$('#assistant-review').value==='off'&&!$('#assistantOptions [type=submit]').disabled,'folded settings')
    assert(wouldBlockClose(),'unload prompts for folded assistant settings')
    exit();await waitFor(()=>$('.confirmBox[open]'))
    assert(logoutCalls===0,'changed settings require explicit discard')

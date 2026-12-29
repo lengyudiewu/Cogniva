@@ -73,6 +73,30 @@ certificate_limit
         self.assertIn("2099-01-01 10:00:00", result.stdout)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash required")
+    def test_runtime_installs_curl_when_docker_and_python_are_present(self):
+        script=(ROOT/"install.sh").read_text("utf8")
+        fragment=script[script.index("    if ! command -v python3"):script.index("    boot_run docker_probe info")]
+        harness="""
+set -eu
+command(){ [[ "$2" != "$missing" ]]; }
+boot_run(){ "$@"; }
+docker_probe(){ return 0; }
+apt_run(){ printf '%s\\n' "$*"; }
+runtime(){
+""" + fragment + """
+}
+missing=curl
+runtime
+missing=
+runtime
+"""
+        result=subprocess.run([shutil.which("bash"),"-c",harness],capture_output=True,encoding="utf8")
+        self.assertEqual(result.returncode,0,result.stderr)
+        update,install=result.stdout.splitlines()
+        self.assertTrue(update.endswith(" update"))
+        self.assertIn("curl",install.split())
+
+    @unittest.skipUnless(shutil.which("bash"), "Bash required")
     def test_resume_when_engine_is_stopped(self):
         # Run the original fragment with in-process shell doubles only.
         script = (ROOT / "install.sh").read_text("utf8")
@@ -95,6 +119,7 @@ docker(){
     esac
 }
 python3(){ :; }
+curl(){ :; }
 apt-get(){ exit 34; }
 """
         with tempfile.TemporaryDirectory() as tmp:

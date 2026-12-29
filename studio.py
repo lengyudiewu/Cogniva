@@ -2,15 +2,17 @@
 import hashlib, base64, io, json, os, re, secrets, sys, threading, time
 from contextlib import contextmanager
 from pathlib import Path
-from urllib.request import Request, urlopen, build_opener, HTTPRedirectHandler
+from urllib.request import Request, build_opener, HTTPRedirectHandler
 from http.client import IncompleteRead
 from urllib.error import HTTPError
+from socket import gaierror
 from urllib.parse import urlencode,urlsplit
 
 OPS=Path(__file__).parent/"ops"
 sys.path.insert(0,str(OPS))
 sys.path.extend(str(p) for p in (OPS/"wheels").glob("*.whl"))
 from locker import read,write,vault,workbench_key,chat_routes
+from hermes_control import restore_turns
 
 providers={"DeepSeek":"https://api.deepseek.com","OpenAI":"https://api.openai.com/v1",
            "OpenRouter":"https://openrouter.ai/api/v1","硅基流动":"https://api.siliconflow.cn/v1"}
@@ -40,10 +42,13 @@ def dbinit(db):
     CREATE TABLE IF NOT EXISTS turns(id INTEGER PRIMARY KEY AUTOINCREMENT,chat TEXT,question TEXT,answer TEXT,ts INTEGER);
     CREATE INDEX IF NOT EXISTS chat_index ON turns(chat,id);
     CREATE TABLE IF NOT EXISTS folders(name TEXT PRIMARY KEY);
-    CREATE TABLE IF NOT EXISTS pending_chat(chat TEXT PRIMARY KEY, question_hash TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS pending_chat(chat TEXT PRIMARY KEY, question_hash TEXT NOT NULL,
+        after_turn INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS pending_runtime(id INTEGER PRIMARY KEY CHECK(id=1));
     CREATE TABLE IF NOT EXISTS retired_channels(ref TEXT PRIMARY KEY, staging INTEGER NOT NULL DEFAULT 0);
     """)
+    if not any(row[1]=="after_turn" for row in db.execute("PRAGMA table_info(pending_chat)")):
+        db.execute("ALTER TABLE pending_chat ADD COLUMN after_turn INTEGER NOT NULL DEFAULT 0")
     # At startup there are no in-flight binds. A staged key left over from an
     # interrupt never became the committed credential for this account.
     if db.execute("SELECT 1 FROM retired_channels WHERE staging=1").fetchone():
@@ -137,11 +142,17 @@ class Direct(HTTPRedirectHandler):
     def redirect_request(self,*args):
         raise Issue("api.redirect")
 
+class ResponseTooLarge(OSError):
+    pass
+
 def http(url,body=None,headers=None,timeout=12,meta=False,method=None):
     req=Request(url,json.dumps(body).encode() if body is not None else None,
                 {"Content-Type":"application/json",**(headers or {})},method=method)
     with build_opener(Direct()).open(req,timeout=timeout) as response:
-        data=json.loads(response.read(4000000))
+        limit=4_000_000
+        raw=response.read(limit+1)
+        if len(raw)>limit:raise ResponseTooLarge()
+        data=json.loads(raw)
         return (data,response.headers) if meta else data
 
 def gateway(path,body=None,headers=None,timeout=4,meta=False,method=None):
@@ -261,10 +272,11 @@ def verify_compatible(endpoint,name,key):
     try:
         result=http(endpoint+"/chat/completions",{"model":name,"messages":[{"role":"user","content":"只回复 OK"}],
             "max_tokens":80,"stream":False},{"Authorization":"Bearer "+key},40)
-        ensure(result["choices"][0]["message"].get("content"),"api.model_empty")
+        content=result["choices"][0]["message"].get("content")
     except HTTPError as e:
         raise Issue("api.verify_http",{"status":e.code}) from None
-    except Exception:raise Issue("api.invalid_response") from None
+    except (OSError,IncompleteRead,ValueError,KeyError,TypeError,IndexError,AttributeError):raise Issue("api.invalid_response") from None
+    ensure(content,"api.model_empty")
 
 def model(db,cfg,data):
     provider=data.get("provider","")
@@ -588,20 +600,26 @@ def question_with_page(question,page,*,continuing=True):
             "Only when explicitly asked to open one clear destination, end with a single [[navigate:动作键]] or [[navigate:动作键:对象ID]]. "
             "Let the page confirm the outcome. Never modify data to answer a question.\n【用户问题】"+question)
 
-def native_turns(prefix,sid,*,complete=False):
-    try:return read_transcript(prefix,sid,complete)
+def native_turns(prefix,sid,*,complete=False,saved=0):
+    try:return read_transcript(prefix,sid,complete,saved)
     except (OSError,IncompleteRead,ValueError,TypeError,KeyError,AttributeError,OverflowError):return []
 
-def read_transcript(prefix,sid,complete):
+def read_transcript(prefix,sid,complete,saved):
     # Read the native display transcript, never the reasoning or tool payload.
     # A partial page, rollover to another session or incomplete turn cannot replace history.
     deadline=time.monotonic()+2
-    offset=0
+    offset,limit=0,500
     question=None
     turns=[]
     while (remaining:=deadline-time.monotonic())>0:
-        page=gateway(prefix+"/api/sessions/"+sid+"/messages?"+urlencode(dict(
-            order="oldest",limit=500,offset=offset,include_compacted="true",tool_preview_chars=1)),timeout=remaining)
+        try:
+            page=gateway(prefix+"/api/sessions/"+sid+"/messages?"+urlencode(dict(
+                order="oldest",limit=limit,offset=offset,include_compacted="true",tool_preview_chars=1)),timeout=remaining)
+        except ResponseTooLarge:
+            # Hermes paginates by row count. Retry only this read, at the same offset.
+            if limit==1:return []
+            limit//=2
+            continue
         if not isinstance(page,dict) or page.get("session_id")!=sid:return []
         rows=page["data"]
         for m in rows:
@@ -619,46 +637,73 @@ def read_transcript(prefix,sid,complete):
                     text=text.partition("\n【用户问题】")[2]
                     if not text:return []
                 question=text
-            elif question is not None and m.get("finish_reason") in ("stop","length"):
+            elif question is not None:
+                # Compaction can drop a marker on an old answer. Only accept that
+                # inside the prefix compared verbatim against saved turns below.
+                end=m.get("finish_reason")
+                if end not in ("stop","length") and not (end is None and len(turns)<saved):continue
                 turns.append((question,text,int(m.get("timestamp") or now())))
                 question=None
-        if len(rows)<500:return [] if complete and question is not None else turns
+        if len(rows)<limit:return [] if complete and question is not None else turns
         offset+=len(rows)
     return []
 
 def pending_reply(db,cid):
-    return db.execute("SELECT question_hash FROM pending_chat WHERE chat=?",(cid,)).fetchone()
+    return db.execute("SELECT question_hash,after_turn FROM pending_chat WHERE chat=?",(cid,)).fetchone()
 
-def recover_first(db,cid,prefix,pending):
-    # A session alone cannot distinguish a previous answer from a pending retry.
-    if not config(db).get("active"):return False
-    sid="cogniva-"+cid
-    turns=native_turns(prefix,sid,complete=True)
-    if len(turns)!=1:return False
-    question,answer,ts=turns[0]
-    if hashlib.sha256(question.encode()).hexdigest()!=pending[0]:return False
-    if not db.execute("DELETE FROM pending_chat WHERE chat=? AND question_hash=?",(cid,pending[0])).rowcount:return False
-    ensure(db.execute("""UPDATE chats SET session=?,updated=?,title=CASE WHEN title='' THEN ? ELSE title END
-                         WHERE id=? AND session=''""",(sid,ts,question[:32],cid)).rowcount,"api.chat_missing")
+def transcript_suffix(db,cid,prefix,sid,*,complete=False):
+    rows=db.execute("SELECT id,question,answer FROM turns WHERE chat=? ORDER BY id",(cid,)).fetchall()
+    turns=native_turns(prefix,sid,complete=complete,saved=len(rows))
+    if len(turns)<=len(rows) or any(tuple(r)[1:]!=t[:2] for r,t in zip(rows,turns)):return 0,[]
+    return (rows[-1][0] if rows else 0),turns[len(rows):]
+
+def recover_reply(db,chat,prefix,pending):
+    # Bind the answer to the original native session and the next turn after
+    # the exact visible prefix, even when consecutive questions are identical.
+    if config(db).get("active") is False:return
+    cid=chat["id"]
+    sid=chat["session"] or "cogniva-"+cid
+    if not re.fullmatch(r"[A-Za-z0-9_.:-]+",sid):return
+    last,following=transcript_suffix(db,cid,prefix,sid,complete=True)
+    question_hash,after_turn=pending
+    if last!=after_turn or len(following)!=1:return
+    question,answer,ts=following[0]
+    if hashlib.sha256(question.encode()).hexdigest()!=question_hash:return
+    if not db.execute("""DELETE FROM pending_chat WHERE chat=? AND question_hash=? AND after_turn=?""",
+                      (cid,question_hash,after_turn)).rowcount:return
+    ensure(db.execute("""UPDATE chats SET session=?,updated=max(updated,?),title=CASE WHEN title='' THEN ? ELSE title END
+                         WHERE id=? AND session=?""",(sid,ts,question[:32],cid,chat["session"])).rowcount,"api.chat_missing")
     db.execute("INSERT INTO turns(chat,question,answer,ts) VALUES(?,?,?,?)",(cid,question,answer,ts))
-    return True
+    return answer
+
+def resume_history(db,chat,who):
+    # Content backups contain visible turns only. Materialize them on the first
+    # follow-up, not while browsing or importing an archive without an assistant.
+    cid=chat["id"]
+    rows=db.execute("SELECT id,question,answer,ts FROM turns WHERE chat=? ORDER BY id",(cid,)).fetchall()
+    if not rows:return chat
+    # The first local turn id survives retries but changes on delete and re-import.
+    sid="cogniva-"+cid+"-r"+str(rows[0][0])
+    restore_turns(sid,who,[tuple(r)[1:] for r in rows])
+    with db:
+        ensure(db.execute("UPDATE chats SET session=? WHERE id=? AND session=''",(sid,cid)).rowcount,"api.chat_missing")
+    return dict(chat,session=sid)
 
 def sync_chat(db,chat,prefix):
     cid=chat["id"]
     sid=chat["session"]
-    if sid!="cogniva-"+cid or not config(db).get("active"):return
-    turns=native_turns(prefix,sid)
-    if not turns:return
-    rows=db.execute("SELECT id,question,answer FROM turns WHERE chat=? ORDER BY id",(cid,)).fetchall()
-    if len(turns)<=len(rows) or any(tuple(r)[1:]!=t[:2] for r,t in zip(rows,turns)):return
+    if not (sid=="cogniva-"+cid or sid.startswith("cogniva-"+cid+"-r")) or not config(db).get("active"):return
+    last,following=transcript_suffix(db,cid,prefix,sid)
+    if not following:return
     # Append only after the visible prefix agrees. A simultaneous refresh must not
-    # append the same reply twice or resurrect a chat that was just removed.
-    last=rows[-1][0] if rows else 0
+    # append the same reply twice, race a newly marked pending turn or
+    # resurrect a chat that was just removed.
     if not db.execute("""UPDATE chats SET updated=max(updated,?) WHERE id=? AND session=?
+            AND NOT EXISTS(SELECT 1 FROM pending_chat WHERE chat=?)
             AND coalesce((SELECT max(id) FROM turns WHERE chat=?),0)=?""",
-            (turns[-1][2],cid,sid,cid,last)).rowcount:return
+            (following[-1][2],cid,sid,cid,cid,last)).rowcount:return
     db.executemany("INSERT INTO turns(chat,question,answer,ts) VALUES(?,?,?,?)",
-                   [(cid,*turn) for turn in turns[len(rows):]])
+                   [(cid,*turn) for turn in following])
     return True
 
 @contextmanager
@@ -708,9 +753,11 @@ def chats(db,action,d):
     prefix="/p/workbench" if who=="workbench" else ""
     pending=pending_reply(db,cid)
     if action=="read":
-        if cid not in busy and (recover_first(db,cid,prefix,pending) if pending else sync_chat(db,chat,prefix)):
+        if cid not in busy and (recover_reply(db,chat,prefix,pending) if pending else sync_chat(db,chat,prefix)):
             chat=db.execute("SELECT id,title,folder,pin,archived,created,updated,session FROM chats WHERE id=?",(cid,)).fetchone()
-        return {"chat":dict(chat),"pending":bool(pending_reply(db,cid)),"persona":who,"choice":json.loads(pref[1]) if pref else {},"messages":[dict(r) for r in db.execute("SELECT question,answer FROM turns WHERE chat=? ORDER BY id",(cid,))]}
+        messages=[dict(r) for r in db.execute("SELECT question,answer FROM turns WHERE chat=? ORDER BY id",(cid,))]
+        return {"chat":dict(chat),"pending":bool(pending_reply(db,cid)),"persona":who,
+                "choice":json.loads(pref[1]) if pref else {},"messages":messages}
     if action=="delete":
         with chat_slot(db,chat,"api.wait_reply"):
             if chat["session"] or pending:
@@ -756,8 +803,6 @@ def chats(db,action,d):
             if settings.get("rev"):ensure(report(settings)["online"],"api.runtime_pending")
             # Never hold a SQLite write lock while the model responds.
             if sync_chat(db,chat,prefix):db.commit()
-            headers={"X-Hermes-Session-Key":"cogniva:"+cid}
-            headers["X-Hermes-Session-Id"]=chat["session"] or "cogniva-"+cid
             if pref and not any(k in d for k in ("model","effort","speed")):
                 d={**d,**json.loads(pref[1])}
             catalog=chat_routes(settings)
@@ -773,17 +818,20 @@ def chats(db,action,d):
                 ensure(native and selected in chat_models(settings),"api.model_gone")
                 route={"provider":native,"model":selected}
             if d.get("speed") or d.get("effort"):apply_options(settings,route,{**d,"model":selected})
+            if not chat["session"]:
+                chat=resume_history(db,chat,who)
+            sid=chat["session"] or "cogniva-"+cid
+            headers={"X-Hermes-Session-Key":"cogniva:"+cid,"X-Hermes-Session-Id":sid}
             import autolearn
             stamp=autolearn.ticket(settings)
             hint=autolearn.recall(settings,who,value,db=db)
             question=question_with_page(value,d.get("page"),continuing=bool(chat["session"])) if who=="workbench" else value
-            sid=headers["X-Hermes-Session-Id"]
-            first=not chat["session"] and not db.execute("SELECT 1 FROM turns WHERE chat=?",(cid,)).fetchone()
-            # The first write can itself wait for another page to close learning.
+            # The receipt write can itself wait for another page to close learning.
             # Read the grant after that wait and release the writer before sending.
             with db:
-                if first:
-                    db.execute("INSERT INTO pending_chat VALUES(?,?)",(cid,hashlib.sha256(value.encode()).hexdigest()))
+                receipt=(hashlib.sha256(value.encode()).hexdigest(),
+                         db.execute("SELECT coalesce(max(id),0) FROM turns WHERE chat=?",(cid,)).fetchone()[0])
+                db.execute("INSERT INTO pending_chat(chat,question_hash,after_turn) VALUES(?,?,?)",(cid,*receipt))
                 current=config(db)
                 ensure(current.get("active") is not False and current.get("rev")==settings.get("rev"),"api.setup_changed")
             # Recall can outlive the grant that authorized it, even without a gateway restart.
@@ -796,20 +844,22 @@ def chats(db,action,d):
             try:
                 response,h=gateway(prefix+"/v1/chat/completions",payload,headers,150,True)
             except HTTPError as exc:
-                if first and 400<=exc.code<500 and exc.code!=408:
+                if 400<=exc.code<500 and exc.code!=408:
                     db.execute("DELETE FROM pending_chat WHERE chat=?",(cid,))
                     db.commit()
                 raise
-            except (OSError,IncompleteRead,json.JSONDecodeError):
-                # A lost first response has no local session yet. Read once, never resubmit.
-                if chat["session"] or db.execute("SELECT 1 FROM turns WHERE chat=?",(cid,)).fetchone():raise
-                turns=native_turns(prefix,sid,complete=True)
-                if len(turns)!=1 or turns[0][0]!=value:raise
-                answer,session=turns[0][1],""
+            except (OSError,IncompleteRead,json.JSONDecodeError) as exc:
+                if isinstance(getattr(exc,"reason",exc),(ConnectionRefusedError,gaierror)):
+                    with db:db.execute("DELETE FROM pending_chat WHERE chat=?",(cid,))
+                    raise
+                answer=recover_reply(db,chat,prefix,receipt)
+                if not answer:raise
+                if learning:autolearn.defer(db,stamp,who,"conversation",cid[:8]+" · "+value,value,answer)
+                return {"answer":answer}
             else:
                 answer=response["choices"][0]["message"]["content"]
                 session=h.get("X-Hermes-Session-Id","")
-            ensure(isinstance(answer,str) and answer.strip(),"api.reply_pending" if first else "api.assistant_empty")
+            ensure(isinstance(answer,str) and answer.strip(),"api.reply_pending")
             title=value[:32]
             if not chat["title"] and session and re.fullmatch(r"[A-Za-z0-9_.:-]+",session):
                 try:
@@ -818,14 +868,13 @@ def chats(db,action,d):
                         title=native.strip()[:100]
                 except (OSError,IncompleteRead,ValueError,KeyError,TypeError,AttributeError):
                     pass  # A delayed title must never discard an already received reply.
-            if first:db.execute("DELETE FROM pending_chat WHERE chat=?",(cid,))
+            db.execute("DELETE FROM pending_chat WHERE chat=?",(cid,))
             db.execute("INSERT INTO turns(chat,question,answer,ts) VALUES(?,?,?,?)",(cid,value,answer,now()))
             db.execute("""UPDATE chats SET session=?,title=CASE WHEN title IN ('','新对话') THEN ? ELSE title END,
                  updated=? WHERE id=?""",
                  (session or sid,title,now(),cid))
             if learning:
-                db.commit()
-                autolearn.submit(db,stamp,who,"conversation",cid[:8]+" · "+value,value,answer)
+                autolearn.defer(db,stamp,who,"conversation",cid[:8]+" · "+value,value,answer)
             return {"answer":answer}
     else:raise Issue("api.chat_action")
     return {}
@@ -977,6 +1026,11 @@ def handle(db,row,action,d):
         avatar=d.get("avatar","")
         work_avatar=d.get("workAvatar",cfg.get("workAvatar",""))
         for src in (avatar,work_avatar):validate_avatar(src)
+        def persona_text():
+            profile=cfg.get("profile",{})
+            return (profile.get("name"),profile.get("call",""),profile.get("style",""),
+                    cfg.get("workName",""),cfg.get("workStyle",""))
+        previous=persona_text()
         cfg["workAvatar"]=work_avatar
         cfg["workName"]=d.get("workName",cfg.get("workName","")).strip()[:28]
         work_style=d.get("workStyle",cfg.get("workStyle",""))
@@ -985,7 +1039,11 @@ def handle(db,row,action,d):
         link_avatar(db,"work",work_avatar,d.get("workResource"))
         cfg["workStyle"]=work_style.strip()
         cfg["profile"]=dict(name=name,avatar=avatar,call=d.get("call","")[:50],style=d.get("style","")[:1600])
-        activate(db,cfg,(row,"model"))
+        if previous==persona_text() and not cfg.pending_runtime:
+            save(db,cfg)
+            wizard(db,row,"model")
+        else:
+            activate(db,cfg,(row,"model"))
     elif action=="model":
         if d.get("role")=="extract":
             ensure(row["step"] in ("model","roles","home"),"api.step")

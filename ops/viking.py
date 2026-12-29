@@ -1,7 +1,6 @@
 """Small client for the pinned OpenViking HTTP API. Keys never cross the browser boundary."""
 import json
 import re
-from urllib.error import HTTPError
 from urllib.parse import urlencode
 from urllib.request import Request, build_opener, ProxyHandler, HTTPRedirectHandler
 from locker import vault

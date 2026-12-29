@@ -19,7 +19,9 @@ def catalog(role):
               else "Optional current issue UUID to create a related subtask.")
         delegate["inputSchema"]["properties"]["parent"]=dict(type="string",description=hint)
         delegate["inputSchema"]["properties"]["requestId"]=dict(type="string",
-            description="Fresh UUID per independent assignment. Reuse only to check the exact same request after a timeout.")
+            description="Fresh UUID per independent assignment. Reusing it only checks the exact same request unless mode is execute.")
+        delegate["inputSchema"]["properties"]["mode"]=dict(type="string",enum=["check","execute"],
+            description="Use check to look up a saved request without assigning work. After the parent finishes, read a known child issue with result. Use execute with the same UUID only when the owner explicitly asks to retry.")
         tools.extend([delegate,tool("result","Read your own delegation and its replies.",issue="Issue UUID")])
     if role=="hermes":
         tools.append(tool("finish","Complete the current delegated Paperclip task.",False,
@@ -56,7 +58,7 @@ def catalog(role):
         description="Required for a shared source. Digest from knowledge_read. Only the reference is recorded.")
     return tools
 
-def members(db,*,adapters=False):
+def members(db,*,adapters=False,include_offline=False):
     import studio
     c=vault("paperclip-codex")
     remote=desktop.remote_enabled()
@@ -66,13 +68,14 @@ def members(db,*,adapters=False):
     if studio.config(db).get("active"):
         known[vault("paperclip-hermes")["agent"]]="Hermes"
     d=desktop.device(db) if remote else None
-    if desktop.recent(d) and d["team"]=="yes" and json.loads(d["roots"])==["*"]:known[c["agent"]]="Codex"
+    if d and d["team"]=="yes" and json.loads(d["roots"])==["*"]:
+        if desktop.recent(d) or (include_offline and not desktop.moved(d)):known[c["agent"]]="Codex"
     for agent in desktop.pc(c,"companies/"+c["company"]+"/agents"):
         if agent["id"] in known and agent.get("lifecycleState")=="ready" and agent.get("status") in ("idle","running","active"):
             if agent["id"] in linked:
                 import cloud
                 try:
-                    info=cloud.handle(db,"state",dict(provider=linked[agent["id"]][0],bot=agent["id"]))
+                    info=cloud.handle(db,"state",dict(provider=linked[agent["id"]][0],bot=agent["id"]),include_roster=False)
                 except (cloud.Problem,OSError,ValueError,KeyError):continue
                 if info["phase"]!="ready":continue
             member=dict(id=agent["id"],name=known[agent["id"]])
@@ -104,7 +107,7 @@ def execute(db,role,name,args):
         stamp=autolearn.ticket(autolearn.snapshot(db))
         result=knowledge.collaborate(role,name,args)
         if result.get("shared") and not autolearn.excluded(*args.values()):
-            autolearn.submit(db,stamp,role,"outcome",args["title"],args["title"],args["text"])
+            autolearn.defer(db,stamp,role,"outcome",args["title"],args["title"],args["text"])
         return result
     import cloud
     c=vault("paperclip-"+role)
@@ -112,8 +115,12 @@ def execute(db,role,name,args):
     if (not mapping.get(role) or mapping[role]!=c.get("agent") or not mapping.get("company")
         or mapping["company"]!=c.get("company")):raise ValueError()
     if name=="delegate":
+        mode=args.get("mode")
+        if mode not in (None,"check","execute") or mode=="check" and not args.get("requestId"):
+            raise ValueError()
         target=args["member"]
-        if target==c["agent"] or not any(m["id"]==target for m in members(db)):raise ValueError()
+        if target==c["agent"] or mode!="check" and not any(m["id"]==target for m in members(db)):
+            raise ValueError()
         parent=args.get("parent")
         run=None
         if parent:
@@ -133,13 +140,14 @@ def execute(db,role,name,args):
             run=str(uuid.UUID(root["checkoutRunId"]))
         text=args["task"].strip()
         request,retry,known=cloud.reserve(db,args.get("requestId"),"delegate",c["company"],c["agent"],
-                                          target,text,parent,run)
+                                          target,text,parent,run,check=mode=="check")
         def create(path,body=None):
             if body is None:return desktop.pc(c,path)
             if run:return desktop.pc(c,path,body,run,method="POST")
             return desktop.pc(c,path,body)
         issue=cloud.create_task(db,create,"companies/"+c["company"]+"/",c["agent"],target,text,
-                                request,retry,known,scope="delegate",parent=parent)
+                                request,retry,known,scope="delegate",parent=parent,
+                                check=mode=="check" or retry and mode!="execute")
         return dict(issue=issue["id"],number=issue["identifier"])
     uid=str(uuid.UUID(args["issue"]))
     path="issues/"+uid
@@ -260,6 +268,8 @@ def upstream(env,start,connect):
                 message="Member action not confirmed"
                 if p.get("name")=="delegate":
                     message+=". Check the original assignment. Do not create a new request."
+                    if str(exc)=="api.member_unconfirmed":
+                        message+=" Only retry execution with the same request ID when the owner asks."
                 if isinstance(exc,HTTPError):
                     message+=". Check the existing task before retrying."
                     if exc.code==409 and p.get("name")=="delegate":

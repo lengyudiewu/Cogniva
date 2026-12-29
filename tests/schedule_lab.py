@@ -244,4 +244,35 @@ def run():
     until(balanced,40)
     print("PASS native Hermes ledger vs fixture calls including delegated work. Calls",calls())
 
+    migrated_conversations()
+
+def migrated_conversations():
+    # Only the old assistant answer contains the sample. The model fixture
+    # returns it only when Hermes actually supplies that prior assistant turn.
+    import migration_local
+    for persona in ("personal","workbench"):
+        cid=uuid.uuid4().hex
+        answer="Sample-"+uuid.uuid4().hex
+        args=dict(id=cid,persona=persona)
+        row=dict(args,title="Imported",folder="",pin=0,archived=0,created=1700000000,
+                 turn=1,question="Which sample?",answer=answer,ts=1700000001)
+        data=io.BytesIO()
+        with zipfile.ZipFile(data,"w") as f:
+            f.writestr("workspace/conversations.jsonl",json.dumps(row))
+        with app.connect() as db,zipfile.ZipFile(data) as f:
+            migration_local.conversations(db,f,migration_local.Result(True))
+            db.commit()
+            assert not studio.chats(db,"read",args)["chat"]["session"]
+            for i in range(2):
+                reply=studio.chats(db,"say",dict(args,value="MIGRATE-RECALL "+str(i)))
+                assert reply["answer"]=="Remembered "+answer
+                db.commit()
+            chat=studio.chats(db,"read",args)
+            assert len(chat["messages"])==3
+            s=chat["chat"]["session"]
+            prefix="/p/workbench" if persona=="workbench" else ""
+            assert len(studio.native_turns(prefix,s))==3
+            assert not studio.native_turns("" if prefix else "/p/workbench",s)
+            print("PASS imported answers supplied to two follow-ups in",persona,"and absent in other profile")
+
 if __name__=="__main__":run()

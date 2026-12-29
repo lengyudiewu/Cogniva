@@ -54,6 +54,11 @@ class Recovery(unittest.TestCase):
     def call(self,op,**data):
         with self.db:return studio.handle(self.db,dict(step="home",zone="UTC"),op,data)
 
+    def test_empty_model_reply_is_distinct_from_invalid_format(self):
+        for result,code in (({"choices":[{"message":{"content":""}}]},"api.model_empty"),({},"api.invalid_response")):
+            with patch.object(studio,"http",return_value=result), self.assertRaisesRegex(studio.Issue,code):
+                studio.verify_compatible("https://model.invalid","test","example")
+
     def test_slow_model_preserves_newer_choices(self):
         def pause(*args):
             with self.connect() as other:
@@ -175,7 +180,7 @@ class Recovery(unittest.TestCase):
             observed.append(args[0]["messages"][0]["content"])
             return {"choices":[{"message":{"content":"answer"}}]},{}
         self.gateway.side_effect=request
-        with patch.object(autolearn,"recall",return_value="private hint"),patch.object(autolearn,"submit"):
+        with patch.object(autolearn,"recall",return_value="private hint"),patch.object(autolearn,"defer"):
             self.call("chat-say",id=cid,value="original")
         self.assertEqual(observed,["off","original"])
 
@@ -200,7 +205,7 @@ class Recovery(unittest.TestCase):
                         studio.save(other,changed)
                 return "private hint"
             cid=self.call("chat-new")["id"]
-            with patch.object(autolearn,"recall",recall),patch.object(autolearn,"submit") as submit:
+            with patch.object(autolearn,"recall",recall),patch.object(autolearn,"defer") as submit:
                 self.call("chat-say",id=cid,value="original")
                 if event=="unchanged":
                     self.assertIn("private hint",source[-1])
@@ -349,6 +354,63 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.call("chat-read",id=cid)["messages"],[dict(question="question",answer="answer")])
         self.assertEqual(self.call("chat-list")["items"][0]["id"],cid)
         self.assertEqual(sum("completions" in c.args[0] for c in self.gateway.call_args_list),1)
+
+    def test_refused_connection_does_not_block_retry(self):
+        from urllib.error import URLError
+        cid=self.call("chat-new")["id"]
+        def gateway(path,*args,**kwargs):
+            if "completions" in path:
+                return {"choices":[{"message":{"content":"answer"}}]}, {}
+            return dict(status="ok")
+        self.gateway.side_effect=gateway
+        self.call("chat-say",id=cid,value="first")
+        def refused(path,*args,**kwargs):
+            if "completions" in path:raise URLError(ConnectionRefusedError(10061))
+            return gateway(path,*args,**kwargs)
+        self.gateway.side_effect=refused
+        with self.assertRaisesRegex(studio.Issue,"api.operation_failed"):
+            self.call("chat-say",id=cid,value="second")
+        self.assertFalse(studio.pending_reply(self.db,cid))
+        self.gateway.side_effect=gateway
+        self.assertEqual(self.call("chat-say",id=cid,value="second")["answer"],"answer")
+
+    def test_second_reply_timeout_requires_the_exact_next_native_turn(self):
+        cid=self.call("chat-new")["id"]
+        sid="cogniva-"+cid
+        def row(role,content,**extra):
+            return dict(role=role,session_id=sid,content=content,**extra)
+        first=[row("user","same question"),row("assistant","first answer",finish_reason="stop")]
+        second=[first[0],row("assistant","second answer",finish_reason="stop")]
+        transcript=first[:]
+        requests=[]
+        def gateway(path,*args,**kwargs):
+            if "completions" in path:
+                requests.append(args[0]["messages"][0]["content"])
+                if len(requests)==2:raise TimeoutError()
+                return {"choices":[{"message":{"content":"first answer"}}]}, {"X-Hermes-Session-Id":sid}
+            if "messages?" in path:return dict(session_id=sid,data=transcript)
+            return dict(status="ok")
+        self.gateway.side_effect=gateway
+        self.call("chat-say",id=cid,value="same question")
+        with self.assertRaisesRegex(studio.Issue,"api.reply_pending"):
+            self.call("chat-say",id=cid,value="same question")
+        self.db=self.connect()
+        for visible in (first,first+second[:1],first+second[:1]+[dict(second[1],session_id="other")],
+                        [first[0],dict(first[1],content="different old answer"),*second]):
+            transcript[:]=visible
+            self.assertTrue(self.call("chat-read",id=cid)["pending"])
+        with self.assertRaisesRegex(studio.Issue,"api.reply_pending"):
+            self.call("chat-say",id=cid,value="same question")
+        transcript[:]=first+second
+        # A regular history read begun before the send must leave the
+        # pending turn to the recovery path, even if native data is now visible.
+        chat=self.db.execute("SELECT * FROM chats WHERE id=?",(cid,)).fetchone()
+        self.assertFalse(studio.sync_chat(self.db,chat,""))
+        for _ in range(2):
+            result=self.call("chat-read",id=cid)
+            self.assertFalse(result["pending"])
+            self.assertEqual([m["answer"] for m in result["messages"]],["first answer","second answer"])
+        self.assertEqual(requests,["same question","same question"])
 
     def test_crash_before_channel_commit_cleans_only_staged_ref(self):
         self.http.side_effect=None

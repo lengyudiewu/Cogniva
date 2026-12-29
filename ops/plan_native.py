@@ -5,14 +5,11 @@ missed occurrences, leases, cancellation and execution history.
 """
 import contextlib
 from datetime import datetime, timezone
-import json
 import os
 from pathlib import Path
 import re
 import sqlite3
-import sys
 
-sys.path.insert(0, "/opt/hermes")
 HOME=Path(os.environ.get("HERMES_HOME","/opt/data"))
 REF=r"[0-9a-f]{32}"
 SCRIPT=r"^cogniva-("+REF+r")\.py$"
@@ -214,10 +211,9 @@ def one(req):
     else:raise ValueError()
     return job(row)
 
-def respond(line):
+def respond(request):
     try:
-        request=json.loads(line)
-        with contextlib.redirect_stdout(sys.stderr):answer=dict(data=main(request))
+        answer=dict(data=main(request))
     except PermissionError:answer={"error":"api.plan_proof"}
     except BlockingIOError:answer={"error":"api.plan_busy"}
     except LookupError:answer={"error":"api.plan_missing"}
@@ -225,8 +221,4 @@ def respond(line):
     except InvalidCron:answer={"error":"api.plan_cron"}
     except (ValueError,TypeError):answer={"error":"api.plan_input"}
     except (OSError,sqlite3.Error):answer={"error":"api.plan_native"}
-    print(json.dumps(answer),flush=True)
-
-if __name__=="__main__":
-    for line in sys.stdin:
-        respond(line)
+    return answer

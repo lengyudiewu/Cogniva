@@ -1,8 +1,7 @@
 """The bootstrap container alone has access to OpenBao recovery material."""
 import json, os, secrets
 from pathlib import Path
-from urllib.request import Request, urlopen, build_opener, ProxyHandler
-from urllib.error import HTTPError
+from urllib.request import Request, build_opener, ProxyHandler
 
 LINK=Path("/link")
 CONTROL=Path("/state")
@@ -127,6 +126,10 @@ def team_key(scope):
     import hmac
     if scope=="runs":return read("runs.json")
     return hmac.digest(read("authority.json").encode(),("cogniva-team-"+scope).encode(),"sha256").hex()
+
+def channel_learning_key():
+    import hmac
+    return hmac.digest(read("internal.json").encode(),b"cogniva-channel-learning","sha256").hex()
 
 def workbench_key():
     import hmac

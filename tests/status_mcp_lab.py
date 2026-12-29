@@ -61,6 +61,7 @@ async def check(home):
         db.execute("CREATE TABLE owner(id INTEGER,zone TEXT)")
         db.execute("INSERT INTO owner VALUES(1,'Asia/Shanghai')")
         studio.dbinit(db)
+        app.desktop.init(db)
         studio.save(db,cfg)
         plans.schema(db)
         delivery.schema(db)

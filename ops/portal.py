@@ -23,6 +23,8 @@ def prefs(db):
 def update(db,data):
     payload=json.loads(data["value"])
     ensure(isinstance(payload,dict),"api.invalid")
+    # Cards and seating share one row. Read it under the same write lock as the merge.
+    if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     found=prefs(db)
     if data.get("scope")=="seats":
         seats=payload["seats"]
@@ -102,6 +104,24 @@ def task_rows(db,rows):
     direct.update(r[0] for r in db.execute("SELECT issue FROM dot_delivery WHERE issue IN "+slots,keys))
     return [r for r in rows if r["id"] not in direct]
 
+def task_page(db,c,size,offset=0,*,preview=False,**filters):
+    """Apply Cogniva's origin rule before taking the requested page."""
+    rows=[]
+    remaining=offset
+    native_offset=0
+    needed=size if preview else size+1
+    while len(rows)<needed:
+        batch=work(c,limit=100,offset=native_offset,**filters)
+        filtered=task_rows(db,batch)
+        skip=min(remaining,len(filtered))
+        remaining-=skip
+        rows.extend(filtered[skip:])
+        if len(batch)<100:break
+        native_offset+=len(batch)
+        if preview and native_offset>=1000 and len(rows)<size:
+            return dict(items=rows,partial=True)
+    return dict(items=rows[:size],more=len(rows)>size)
+
 def recent_tasks(db,c,results):
     items={r["id"]:r for r in results}
     # Bound the scan just like pages(), even for a busy chat-only site.
@@ -161,12 +181,12 @@ def pending_sources(c,start=0):
         missing.append("approvals")
     return rows,requests,missing,limited
 
-def pending(c,d):
+def pending(db,c,d):
     size,offset=knowledge.page_args(d)
     start=int(d.get("cursor") or 0)
     ensure(0<=start<=10000000 and start%1000==0,"api.invalid")
     rows,reviews,missing,limited=pending_sources(c,start)
-    items=[dict(a,kind="approval") for a in reviews]+[dict(r,kind="task") for r in owner_tasks(rows)]
+    items=[dict(a,kind="approval") for a in reviews]+[dict(r,kind="task") for r in owner_tasks(task_rows(db,rows))]
     more=len(items)>offset+size
     return dict(items=items[offset:offset+size],more=more,total=len(items),missing=missing,
                 partial=limited or bool(missing),cursor=start+1000 if limited and not more else None)
@@ -215,9 +235,8 @@ def roster(db,ids,agents,rows,issues_ok):
             listing=desktop.listing(db)
             if listing:people[a]=dict(id=a,role=k,name="Codex",status=listing[0]["status"],phase=desktop_phase(db,listing),description=listing[0]["task"])
         elif k in ("grok","dot"):
-            row=db.execute("SELECT name FROM external_members WHERE agent=?",(a,)).fetchone()
             try:
-                bind=cloud.handle(db,"state",dict(provider=k,bot=a))
+                bind=cloud.handle(db,"state",dict(provider=k,bot=a),include_roster=False)
                 if bind.get("agent") and bind["agent"]!=a:raise ValueError()
                 status=bind.get("phase")
                 if status not in ("ready","expired","recovery","reconnect") and agents.get(a,{}).get("lifecycleState")!="ready":
@@ -226,8 +245,15 @@ def roster(db,ids,agents,rows,issues_ok):
                 current=("busy" if bind.get("busy") else "idle") if status=="ready" else "offline"
             except (*UNAVAILABLE,cloud.Problem):
                 if agents.get(a,{}).get("lifecycleState")!="ready":continue
+                bind={}
                 current=status="unknown"
-            people[a]=dict(id=a,name=row[0],role=k,status=current,phase=status,description="")
+            if "name" in bind:
+                name=bind["name"]
+            else:
+                row=db.execute("SELECT name FROM external_members WHERE agent=?",(a,)).fetchone()
+                if not row:continue
+                name=row[0]
+            people[a]=dict(id=a,name=name,role=k,status=current,phase=status,description="")
     for ident,person in people.items():
         agent=agents.get(ident,{})
         tasks=[r for r in rows if r["agent"]==ident and r["status"] in ACTIVE]
@@ -406,7 +432,10 @@ def find(db,c,d,ids=None):
         result["sessions"]=[dict(id=r["id"],name=r.get("name"),root=r.get("root"))
             for r in desktop.public(person)["threads"] if query.casefold() in str(r.get("name","")).casefold()][:8]
     try:
-        if c:result["tasks"]=work(c,limit=8,q=query)
+        if c:
+            found=task_page(db,c,8,preview=True,q=query)
+            result["tasks"]=found["items"]
+            if found.get("partial"):result["missing"].append("Paperclip")
         else:result["missing"].append("Paperclip")
     except UNAVAILABLE:result["missing"].append("Paperclip")
     try:
@@ -425,6 +454,11 @@ def find(db,c,d,ids=None):
                 result["knowledge"].extend(page["items"])
                 if page.get("partial"):result["missing"].append("OpenViking")
             except (studio.Issue,*UNAVAILABLE):result["missing"].append("OpenViking")
+    except UNAVAILABLE:result["missing"].append("OpenViking")
+    try:
+        saved=knowledge.search_sessions(db,query)
+        result["archives"]=saved["items"]
+        if saved.get("partial"):result["missing"].append("OpenViking")
     except UNAVAILABLE:result["missing"].append("OpenViking")
     result["missing"]=sorted(set(result["missing"]))
     import cabinet
@@ -552,12 +586,12 @@ def handle(db,action,d):
         count=int(d.get("days","7"))
         ensure(count in (1,7,30),"api.invalid")
         return dict(meter.report(db,zone,count,ids,c),names=labels(db,ids) if ids else {})
-    if action=="pending":return pending(c,d)
+    if action=="pending":return pending(db,c,d)
     if action=="approval":return approval(c,d["id"])
     if action=="tasks":
         ensure(c,"api.paperclip_read")
         size,offset=knowledge.page_args(d)
-        filters=dict(limit=size+1,offset=offset)
+        filters={}
         if d.get("agent"):filters["assigneeAgentId"]=str(uuid.UUID(d["agent"]))
         if d.get("status"):
             ensure(d["status"] in ACTIVE|{"done","cancelled"},"api.invalid")
@@ -567,12 +601,9 @@ def handle(db,action,d):
             day=d["day"]
             ensure(day in meter.days(zone,8) and filters.get("status")=="done","api.invalid")
             # A completed task may receive later comments. updatedBefore would drop it.
-            filters.pop("limit")
-            filters.pop("offset")
             rows,partial=pages(c,updatedSince=utc(meter.bounds(day,zone)[0]),**filters)
             rows=[r for r in task_rows(db,rows) if meter.date_of(decode(r["finished"] or r["at"]),zone)==day]
             return dict(items=rows[offset:offset+size],more=len(rows)>offset+size,partial=partial,
                         total=None if partial else len(rows))
-        items=work(c,**filters)
-        return dict(items=items[:size],more=len(items)>size)
+        return task_page(db,c,size,offset,**filters)
     raise studio.Issue("api.invalid")

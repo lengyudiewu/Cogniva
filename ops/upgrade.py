@@ -2,6 +2,17 @@
 from pathlib import Path
 import hashlib,json,os,shutil,sys,tempfile
 
+BUILD_HASHES={
+    "v0.3.0-preview.16":"9d5f91818731af69da57997704cee7143a3af34aaf281750c7d64aca32996f5f",
+    "v0.3.0-preview.15":"04247b820d7d40f9876486181bcdba349cd12e07a8c555e45bcb8779d06b5d44",
+    "v0.3.0-preview.14":"84fc964ab1345cd128584a9dff2bb661a5050fc492898c0b80b9d3c9192ab70f",
+    "v0.3.0-preview.13":"2228a1cad851b9167619be818e6339a597e6d4dd7e4c8ccddef343edf555262b",
+    "v0.3.0-preview.12":"6a37d70dca0cb1a1f8d7b524895be9438086cd80dc76f070caf8aa89b3a434d5",
+    "v0.3.0-preview.11":"fbb914adfd7305247420167aa379eee21b6fbe3cfa8cfa283ca68f7a5774da8b",
+    "v0.3.0-preview.10-r2":"d9382850509f87143f61a67c5289fb697c6f40124b29b8d23441d3ae50dfe473",
+    "v0.3.0-preview.10":"697c433a3581508df0ba3eca0216ad69b5090f1dfd01960a41b2b5e0e1661357",
+}
+
 def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
@@ -28,26 +39,8 @@ def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
     release=(root/".release").read_text("ascii").splitlines()
     version=release[0].split()[0]
-    if version=="v0.3.0-preview.15":
-        if release[1:]!=["04247b820d7d40f9876486181bcdba349cd12e07a8c555e45bcb8779d06b5d44"]:
-            raise SystemExit("Unsupported build")
-    elif version=="v0.3.0-preview.14":
-        if release[1:]!=["84fc964ab1345cd128584a9dff2bb661a5050fc492898c0b80b9d3c9192ab70f"]:
-            raise SystemExit("Unsupported build")
-    elif version=="v0.3.0-preview.13":
-        if release[1:]!=["2228a1cad851b9167619be818e6339a597e6d4dd7e4c8ccddef343edf555262b"]:
-            raise SystemExit("Unsupported build")
-    elif version=="v0.3.0-preview.12":
-        if release[1:]!=["6a37d70dca0cb1a1f8d7b524895be9438086cd80dc76f070caf8aa89b3a434d5"]:
-            raise SystemExit("Unsupported build")
-    elif version=="v0.3.0-preview.11":
-        if release[1:]!=["fbb914adfd7305247420167aa379eee21b6fbe3cfa8cfa283ca68f7a5774da8b"]:
-            raise SystemExit("Unsupported build")
-    elif version=="v0.3.0-preview.10-r2":
-        if release[1:]!=["d9382850509f87143f61a67c5289fb697c6f40124b29b8d23441d3ae50dfe473"]:
-            raise SystemExit("Unsupported build")
-    elif version=="v0.3.0-preview.10":
-        if release[1:]!=["697c433a3581508df0ba3eca0216ad69b5090f1dfd01960a41b2b5e0e1661357"]:
+    if version in BUILD_HASHES:
+        if release[1:]!=[BUILD_HASHES[version]]:
             raise SystemExit("Unsupported build")
     elif version not in ("v0.3.0-preview.2","v0.3.0-preview.3","v0.3.0-preview.4","v0.3.0-preview.5","v0.3.0-preview.6","v0.3.0-preview.7"):
         raise SystemExit("Unsupported release")

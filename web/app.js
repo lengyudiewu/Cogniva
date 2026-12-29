@@ -38,25 +38,30 @@ function translateWorkspace(){
 translations.push(translateWorkspace)
 let state,view='home',generation=0,zoneQueue=Promise.resolve()
 translateWorkspace()
-let expiryTimer,activityTimer,lastActivity=0,sessionEpoch=0,reconnectTimer
+let expiryTimer,activityTimer,lastActivity=0,sessionEpoch=0,reconnectTimer,idleRequest
 function clearReconnect(){
  clearTimeout(reconnectTimer);reconnectTimer=null
  $('#reconnect')?.remove()
 }
 function reconnect(){
  if(!state||reconnectTimer)return
- if(!$('#reconnect')){
-  const note=document.createElement('div')
+ let note=$('#reconnect')
+ if(note?.recovering)return
+ if(!note){
+  note=document.createElement('div')
   note.id='reconnect';note.setAttribute('role','status');note.textContent=msg('ui.reconnecting')
   document.body.append(note)
  }
  reconnectTimer=setTimeout(recover,5000)
 }
 async function recover(){
- if(!state||!$('#reconnect'))return
- clearTimeout(reconnectTimer)
+ const note=$('#reconnect'),epoch=sessionEpoch
+ if(!state||!note||note.recovering)return
+ clearTimeout(reconnectTimer);reconnectTimer=null
+ note.recovering=true
  try{
-  await api('session')
+  try{await api('session')}finally{note.recovering=false}
+  if(!note.isConnected)return
   clearReconnect()
   if($('#siteStarting'))await load()
   else if($('#health'))await refresh()
@@ -64,13 +69,22 @@ async function recover(){
   else if($('#services'))await check()
   else if($('.channelList'))await pollChannels()
   else if($('#conversation')&&!$('.composer')&&!archive)await openChat()
- }catch(e){if(state){if(e.reconnecting){reconnectTimer=null;reconnect()}else error(e)}}
+ }catch(e){
+  if(!state||epoch!==sessionEpoch)return
+  if(e.reconnecting||e.status>=500&&$('#reconnect'))return reconnect()
+  clearReconnect()
+  error(e)
+ }
 }
 window.addEventListener('online',recover)
 window.addEventListener('offline',reconnect)
 function scheduleExpiry(info){
  if(!info?.remaining)return
- if(state)state.idle_minutes=info.idle_minutes
+ if(state&&state.idle_minutes!==info.idle_minutes){
+  state.idle_minutes=info.idle_minutes
+  const idle=$('#idleMinutes')
+  if(idle&&!idle.disabled)idle.value=info.idle_minutes
+ }
  clearTimeout(expiryTimer)
  expiryTimer=setTimeout(checkExpiry,info.remaining*1000+100)
 }
@@ -92,8 +106,9 @@ function activity(event){
 for(const type of ['pointerdown','keydown','wheel','touchmove','input'])document.addEventListener(type,activity,{capture:true,passive:true})
 document.addEventListener('visibilitychange',()=>{if(!document.hidden&&state)checkExpiry()})
 function idlePicker(){
- const options=[5,15,30,60,120,240,720].map(n=>`<option value="${n}" ${n===state.idle_minutes?'selected':''}>${n<60?n:n/60} ${msg(n<60?'ui.minutes':n===60?'ui.hour':'ui.hours')}</option>`)
- return `<label for="idleMinutes">${msg('ui.idle_logout')}</label><select id="idleMinutes">${options.join('')}</select>`
+ const current=idleRequest?.pending?Number(idleRequest.minutes):state.idle_minutes
+ const options=[5,15,30,60,120,240,720].map(n=>`<option value="${n}" ${n===current?'selected':''}>${n<60?n:n/60} ${msg(n<60?'ui.minutes':n===60?'ui.hour':'ui.hours')}</option>`)
+ return `<label for="idleMinutes">${msg('ui.idle_logout')}</label><select id="idleMinutes" ${idleRequest?.pending?'disabled':''}>${options.join('')}</select>`
 }
 // Plain HTTP lacks randomUUID but still exposes the browser's secure random source.
 function requestId(){
@@ -105,10 +120,11 @@ function requestId(){
 }
 async function api(name,payload){
  const epoch=sessionEpoch
+ const idleAtStart=idleRequest,idleWasPending=idleAtStart?.pending
  const read=!payload||['studio/status','studio/chat-list','studio/chat-read','codex/status','members/state'].includes(name)
  // Bound other reads without replaying POSTs that may refresh native state.
  const dialogRead=!!payload&&/^portal\/(task|approval|pending)$/.test(name)
- const timed=read||dialogRead||name==='activity'||
+ const timed=read||dialogRead||name==='activity'||name==='knowledge/settings'||
   /^portal\/(home|tasks|children|usage|search|activity|perspectives)$/.test(name)||
   /^(knowledge|cabinet)\/(list|read|history|revisions|jobs|report-status|document-search|recent-learning)$/.test(name)||
   /^plans\/(list|targets|receipts|history|answer)$/.test(name)||
@@ -131,6 +147,7 @@ async function api(name,payload){
   // The originating dialog owns its retry. A session probe cannot restore its contents.
   if(!dialogRead)reconnect()
   const failure=Error(msg('ui.cannot_reach_your_workspace_check_the_connection'))
+  failure.unconfirmed=!read
   failure.reconnecting=read&&!!state
   if(res&&!res.ok)failure.status=res.status
   throw failure
@@ -146,7 +163,10 @@ async function api(name,payload){
   if(name==='state')return null
   throw Error(msg('api.login_required'))
  }
- if(res.ok&&['state','session','activity','idle'].includes(name))scheduleExpiry(data)
+ if(res.ok&&['state','session','activity','idle'].includes(name)){
+  if(name==='idle'||idleAtStart===idleRequest&&!idleWasPending)scheduleExpiry(data)
+  else if(name==='state')data.idle_minutes=state.idle_minutes
+ }
  if(!res.ok){
   throw Object.assign(Error(data.error||msg('ui.action_failed_try_again')),{code:data.code,status:res.status})
  }
@@ -158,6 +178,7 @@ function error(e){
  if(bar){bar.classList.remove('success');bar.textContent=e instanceof TypeError?msg('ui.something_went_wrong_refresh_the_page'):e.message;bar.hidden=false;bar.scrollIntoView({block:'nearest'})}
 }
 function page(html,title){
+ if(active())saveChatDraft()
  window.clearQuote?.()
  window.Library?.leave()
  window.Resources?.leave()
@@ -211,7 +232,7 @@ function frame(content,title,step,scenic=true){
 }
 const pwd=(title,id,ac)=>`<label for="${id}">${title}</label><div class="pwd"><input id="${id}" name="${id}" type="password" autocomplete="${ac}" maxlength="256" required><button type="button" data-act="show" title="${msg('ui.show_password')}" aria-label="${msg('ui.show_password')}">${icon('eye')}</button></div>`
 function login(){
- clearReconnect();sessionEpoch++;clearTimeout(expiryTimer);clearTimeout(activityTimer);activityTimer=null;lastActivity=0
+ clearReconnect();sessionEpoch++;clearTimeout(expiryTimer);clearTimeout(activityTimer);activityTimer=null;lastActivity=0;idleRequest=null
  view='home';state=null;resetChat()
  window.MotionAvatar?.dispose()
  frame(`<p class="lead">${msg('ui.your_private_ai_workspace')}</p>
@@ -327,7 +348,7 @@ function domainFields(){
   <div class="certHeader"><h2 id="certTitle">${msg('ui.cert_import')}</h2><button type="button" class="certIcon" data-cert="done" aria-label="${esc(msg('ui.close'))}">&times;</button></div>
   <div class="certBody">
    <div class="fieldHelpRow"><span>${msg('ui.cert_documents')}</span>${fieldHelp('certTypes',msg('ui.cert_hint'))}</div>
-   <input id="certFiles" type="file" multiple hidden accept=".pem,.crt,.cer,.der,.key,.pfx,.p12,.cert,.ca-bundle,.zip">
+   <input id="certFiles" type="file" multiple hidden accept=".pem,.crt,.cer,.der,.key,.pfx,.p12,.p7b,.cert,.ca-bundle,.zip">
    <button type="button" class="certDrop" data-cert="browse">${uploadMark()}<span><b>${msg('ui.cert_drop')}</b><small>${msg('ui.cert_browse')}</small></span></button>
    <ul class="certList" id="certList" aria-label="${esc(msg('ui.cert_documents'))}"></ul>
    <p id="certNextStep" role="status" hidden></p>
@@ -411,6 +432,11 @@ function certDerFields(bytes){
   if(i+2>bytes.length)return []
   const tag=bytes[i++]
   let length=bytes[i++]
+  // Streamed PKCS#7 can end in an indefinite-length constructed field.
+  if(length===128&&(tag&32)&&i+2<=bytes.length&&bytes.at(-2)===0&&bytes.at(-1)===0){
+   fields.push({tag,body:bytes.subarray(i,-2)})
+   break
+  }
   if(length>=128){
    const width=length-128
    if(width<1||width>3||i+width>bytes.length)return []
@@ -440,6 +466,7 @@ function certBinaryKind(bytes){
   const ca=value?.tag===4&&certDerFields(certDerFields(value.body)[0]?.body||[])[0]
   return ca?.tag===1&&ca.body[0]!==0&&!extension(17)?'chain':'certificate'
  }
+ if(signature==='6,160'&&certSameBytes(fields[0].body,[42,134,72,134,247,13,1,7,2]))return 'pkcs7'
  if(fields[0]?.tag===2&&fields[0].body[0]===3&&fields[1]?.tag===48){
   const oid=certDerFields(fields[1].body)[0]
   if(oid?.tag===6&&oid.body.length===9&&certSameBytes(oid.body.subarray(0,8),[42,134,72,134,247,13,1,7]))return 'archive'
@@ -451,8 +478,8 @@ function certBinaryKind(bytes){
 function certFileKind(bytes){
  if(bytes[0]===48)return certBinaryKind(bytes)
  const text=new TextDecoder().decode(bytes)
- let leaf=false,chain=false,key=false
- for(const [,label,body] of text.matchAll(/-----BEGIN (CERTIFICATE|(?:RSA |EC |ENCRYPTED |DSA )?PRIVATE KEY)-----([\s\S]*?)-----END \1-----/g)){
+ let leaf=false,chain=false,key=false,pkcs7=false
+ for(const [,label,body] of text.matchAll(/-----BEGIN (CERTIFICATE|PKCS7|(?:RSA |EC |ENCRYPTED |DSA )?PRIVATE KEY)-----([\s\S]*?)-----END \1-----/g)){
   if(label!=='CERTIFICATE'&&/^\s*Proc-Type: 4,ENCRYPTED\s/m.test(body)){key=true;continue}
   try{
    const der=Uint8Array.from(atob(body),c=>c.charCodeAt(0))
@@ -460,12 +487,14 @@ function certFileKind(bytes){
    if(label==='CERTIFICATE'){
     leaf||=kind==='certificate'
     chain||=kind==='chain'
-   }else key||=kind==='key'
+   }else if(label==='PKCS7')pkcs7||=kind==='pkcs7'
+   else key||=kind==='key'
   }catch{/* A malformed block cannot determine the file type. */}
  }
- if(leaf&&key)return 'bundle'
+ if((leaf||pkcs7)&&key)return 'bundle'
  if(key)return 'key'
  if(leaf)return 'certificate'
+ if(pkcs7)return 'pkcs7'
  return chain?'chain':''
 }
 const certEntries=form=>form.certDocuments||[]
@@ -475,10 +504,13 @@ function certNextMessage(form){
  if(!entries.length)return ''
  const keys=entries.filter(({kind})=>['key','bundle'].includes(kind))
  const archives=entries.filter(({kind})=>kind==='archive')
- if(keys.length>1||archives.length>1)return 'ui.cert_multiple_keys'
+ const archiveOf=entry=>entry?.source?.split(' / ',1)[0]
+ const keyArchive=archiveOf(keys[0])
+ // A ZIP may carry the same key in several encodings. OpenSSL compares the normalized keys on save.
+ if(archives.length>1||keys.length>1&&(!keyArchive||keys.some(key=>archiveOf(key)!==keyArchive)))return 'ui.cert_multiple_keys'
  // A PKCS#12 file may contain only certificates. Allow a separate key and let OpenSSL inspect the bundle.
  if(archives.length)return ''
- if(!entries.some(({kind})=>['certificate','bundle'].includes(kind)))return 'ui.cert_add_certificate'
+ if(!entries.some(({kind})=>['certificate','bundle','pkcs7'].includes(kind)))return 'ui.cert_add_certificate'
  if(!keys.length)return 'ui.cert_add_key'
  return ''
 }
@@ -490,7 +522,7 @@ function certificateMessage(form,message=''){
 }
 const certTypeLabel={
  certificate:'ui.cert_kind_certificate',chain:'ui.cert_kind_chain',key:'ui.cert_kind_key',
- bundle:'ui.cert_kind_bundle',archive:'ui.cert_kind_archive'
+ bundle:'ui.cert_kind_bundle',archive:'ui.cert_kind_archive',pkcs7:'ui.cert_kind_pkcs7'
 }
 function renderCertFiles(form){
  const entries=certEntries(form),list=form.querySelector('#certList')
@@ -736,7 +768,15 @@ async function bindSite(form){
    status.replaceChildren(msg(payload.mode==='import'?'ui.cert_check':'ui.site_check'),document.createElement('progress'))
    // The server saves the initial zone on publication, before revoking the old session.
    if(setup&&state.step==='choose'&&change)payload.zone=zone
-   const site=await api('site',payload)
+   let site
+   try{site=await api('site',payload)}
+   catch(e){
+    if(!change||!e.unconfirmed)throw e
+    // Switching origins revokes this session, so the old URL cannot confirm success.
+    clearReconnect()
+    status.textContent=msg('ui.site_uncertain',{address:next})
+    return
+   }
    if(!state)return
    state.site=site
    const origin=site.origin||siteUrl(site)
@@ -893,7 +933,8 @@ async function checkServices(seq,refreshing,attempt){
   result.timezone=validZone
   $('#services').insertAdjacentHTML('beforeend',`<div class="service"><span>${msg('ui.time_zone')} <small>${esc(zoneLabel(state.zone))}</small></span><span class="state ${validZone?'good':'bad'}">${validZone?msg('ui.ready'):msg('ui.unavailable')}</span></div>`)
   const limited=memberRestricted()
-  const {device,request}=limited?{}:await desktopApi('status')
+  const desktop=limited?{}:await desktopApi('status').catch(()=>null)
+  const {device,request}=desktop||{}
   if(seq!==generation||!$('#finish'))return
   const rows=$('#services')
   const readyState=`<span class="state good">${msg('ui.ready')}</span>`
@@ -902,7 +943,10 @@ async function checkServices(seq,refreshing,attempt){
    if(attentionFor)rows.lastElementChild.dataset.receipt=attentionFor
    return rows.lastElementChild
   }
-  if(device){
+  if(!desktop){
+   attention=true
+   member(msg('ui.local_codex'),livePill(msg('ui.check_failed'),'pending'),'')
+  }else if(device){
    result.desktop=!!device.online&&!device.reconnect
    const badge=result.desktop?readyState:livePill(msg(device.reconnect?'ui.site_pending':'ui.offline_2'),'bad')
    const disconnect=device.reconnect?deskButton('members',msg('ui.site_recover'),'link','codex'):device.online?'':deskButton('forget',msg('ui.disconnect_2'),'link',device.code)
@@ -911,7 +955,7 @@ async function checkServices(seq,refreshing,attempt){
    attention=true
    member(msg('ui.local_codex'),livePill(msg(request?'ui.cx_pending':'ui.cx_no_signal'),'pending'),request?esc(request.machine)+' · '+esc(request.code)+'<br>'+pcScope(request)+deskButton('members',msg('ui.connect_members'),'link'):'')
   }
-   const clouds=cloudMembersRestricted()?[]:await setupMembers()
+  const clouds=cloudMembersRestricted()?[]:await setupMembers()
   if(seq!==generation||!$('#finish'))return
   clouds.forEach(item=>{
    if(['local','new','disabled'].includes(item.phase))return
@@ -967,7 +1011,7 @@ function settings(){
 // Render, mount and expose each destination from the same definition.
 // Child actions use the parent page's ordinary read and selection paths.
 function workFeatures(){
- const hub=()=>{memberPage=0;connectionState=null;return Portal.mount()}
+ const hub=()=>{memberPage=0;return Portal.mount()}
  const service=()=>$('.dashboard .health')
  const features={
   home:{name:msg('ui.home'),nav:true,render:overview,mount:hub},
@@ -988,7 +1032,7 @@ function workFeatures(){
   customize:{name:msg('hub.custom'),parent:'home',inPlace:true,select:()=>Portal.customize()},
   pending:{name:msg('hub.attention'),parent:'home',inPlace:true,select:()=>Portal.pending()},
   approval:{name:msg('hub.approval'),parent:'home',inPlace:true,select:()=>Portal.pending(),locate:id=>Portal.approval(id)},
-  task:{name:msg('hub.tasks'),icon:'doc',parent:'home',select:()=>Portal.tasks(),locate:id=>Portal.detail(id)},
+  task:{name:msg('hub.tasks'),recordName:msg('hub.record'),icon:'doc',parent:'home',select:()=>Portal.tasks(),locate:id=>Portal.detail(id)},
   report:{name:msg('lib.briefing'),icon:'book',parent:'library',select:Library.reports,locate:Library.reportAt},
   model:{name:msg('ui.model_settings'),icon:'sliders',open:openModelSettings,targets:modelTargets(),placement:'settings',
    section(){
@@ -1012,9 +1056,10 @@ function workspace(){
  const sections=view==='settings'?'':Object.values(features).filter(f=>f.placement===view).map(f=>f.section()).join('')
  const nav=Object.entries(features).filter(([,f])=>f.nav).map(([k,f])=>`<button title="${esc(f.name)}" data-act="${k}" class="nav ${k===view||k===item.parent?'selected':''}">${icon(f.icon||k)}<span>${esc(f.name)}</span></button>`).join('')
  page(`<div id="desk" class="${state.collapsed?'compact':''}"><button class="veil" data-act="menu" aria-label="${msg('ui.close_menu')}"></button><aside><div class="row">${brand}<button class="toggle" data-act="collapse" aria-label="${msg('ui.toggle_navigation')}">${icon('collapse')}</button></div>
- <nav>${Portal.searchButton()}${nav}</nav><div id="account"><div id="popup" hidden><button data-act="settings">${icon('settings')}${esc(features.settings.name)}</button>${logout}</div>
- <button class="accountEntry" aria-expanded="false" aria-controls="popup" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button></div></aside>
- <main><button class="mobile" data-act="menu" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}${sections}</main></div>`,item.name)
+ <nav>${Portal.searchButton()}${nav}</nav><div id="account">
+ <button class="accountEntry" aria-expanded="false" aria-controls="popup" aria-label="${msg('ui.my_workspace')}" data-act="account"><i>${msg('ui.me')}</i><span>${msg('ui.my_workspace')}</span>${icon('expand',15)}</button>
+ <div id="popup" hidden><button data-act="settings">${icon('settings')}${esc(features.settings.name)}</button>${logout}</div></div></aside>
+ <main><button class="mobile" data-act="menu" aria-expanded="false" aria-label="${msg('ui.open_menu')}">${icon('menu')}</button><p id="error" role="alert" hidden></p>${item.render()}${sections}</main></div>`,item.name)
  clock()
  if(view==='home'||view==='server')scanSiteMembers()
  return mounted()
@@ -1089,7 +1134,16 @@ root.onsubmit=e=>{
  perform(e.target.querySelector('[type=submit]'),async()=>{
   if(e.target.id==='certExport')return exportCert(e.target)
   if(['siteSetup','siteSettings'].includes(e.target.id))return bindSite(e.target)
-  if(e.target.id==='auth'){await api('login',data);await load()}
+  if(e.target.id==='auth'){
+   try{await api('login',data)}
+   catch(e){
+    if(!e.unconfirmed)throw e
+    await load()
+    if(!state)throw e
+    return
+   }
+   await load()
+  }
   else{
    if(data.new!==data.confirm)throw Object.assign(Error(msg('ui.passwords_do_not_match')),{code:'mismatch'})
    if(e.target.id==='initialPassword'){
@@ -1102,9 +1156,15 @@ root.onsubmit=e=>{
 }
 root.onchange=e=>{
  if(e.target.id==='idleMinutes'){
-  const field=e.target,old=state.idle_minutes
-  field.disabled=true
-  api('idle',{minutes:field.value}).catch(e=>{field.value=old;error(e)}).finally(()=>field.disabled=false)
+  if(idleRequest?.pending)return
+  const request=idleRequest={minutes:e.target.value,pending:true}
+  e.target.disabled=true
+  api('idle',{minutes:request.minutes}).catch(e=>{if(idleRequest===request)error(e)}).finally(()=>{
+   request.pending=false
+   if(idleRequest!==request)return
+   const field=$('#idleMinutes')
+   if(field){field.value=state.idle_minutes;field.disabled=false}
+  })
   return
  }
  if(e.target.id!=='zone')return
@@ -1115,7 +1175,13 @@ root.onchange=e=>{
    if($('#zone')){$('#zone').value=active.zone||local;clock()}
    return
   }
-  await api('zone',{zone});active.zone=zone;clock()
+  const result=await api('zone',{zone})
+  active.zone=zone
+  if(result.assistantRev&&active.assistant){
+   active.assistant.rev=result.assistantRev
+   refreshChatOptions(result.assistantRev)
+  }
+  clock()
  }).catch(e=>{error(e);if($('#zone')){$('#zone').value=active.zone||local;clock()}})
 }
 root.onclick=e=>{
@@ -1126,7 +1192,7 @@ root.onclick=e=>{
   const el=b.previousElementSibling;el.type=el.type==='text'?'password':'text'
   b.title=el.type==='text'?msg('ui.hide_password'):msg('ui.show_password');b.setAttribute('aria-label',b.title);return
  }
- if(act==='menu'){$('#desk').classList.toggle('open');return}
+ if(act==='menu')return toggleSidebar(b.classList.contains('mobile'))
  if(act==='account'){$('#popup').hidden=!$('#popup').hidden;b.setAttribute('aria-expanded',String(!$('#popup').hidden));return}
  perform(b,async()=>{
   await zoneQueue
@@ -1152,9 +1218,9 @@ root.onclick=e=>{
    if(unsavedPage()&&!await canLeave())return
    await choiceQueue;await api('logout',{});login();return
   }
-  if(Object.hasOwn(workFeatures(),act)){closeMenu();return showPanel(act)}
+  if(Object.hasOwn(workFeatures(),act)){closeMenu();toggleSidebar(false);return showPanel(act)}
   if(act==='collapse'){
-   if(matchMedia('(max-width:850px)').matches){$('#desk').classList.remove('open');return}
+   if(narrowDesk.matches)return toggleSidebar(false)
    const row=await api('sidebar',{collapsed:state.collapsed?'0':'1'});state.collapsed=row.collapsed;$('#desk').classList.toggle('compact',!!row.collapsed);return
   }
   if(act==='siteBack')return enrollment()
@@ -1168,7 +1234,24 @@ root.onclick=e=>{
  })
 }
 function closeMenu(){if($('#popup')){$('#popup').hidden=true;$('[data-act=account]').setAttribute('aria-expanded','false')}}
-document.onkeydown=e=>{if(e.key==='Escape'){closeMenu();$('#desk')?.classList.remove('open')}}
+const narrowDesk=matchMedia('(max-width:850px)')
+function toggleSidebar(open){
+ const desk=$('#desk')
+ if(!desk||desk.classList.contains('open')===open)return
+ const trigger=desk.querySelector('.mobile')
+ desk.classList.toggle('open',open)
+ desk.querySelector('main').inert=open
+ trigger.setAttribute('aria-expanded',String(open))
+ if(open)(desk.querySelector('aside nav .selected')||desk.querySelector('aside nav button'))?.focus()
+ else if(narrowDesk.matches)trigger.focus()
+}
+narrowDesk.addEventListener('change',()=>toggleSidebar(false))
+document.onkeydown=e=>{
+ if(e.key!=='Escape'||document.querySelector('dialog[open]'))return
+ const account=$('[data-act=account][aria-expanded=true]')
+ if(account){closeMenu();account.focus({preventScroll:true})}
+ toggleSidebar(false)
+}
 window.addEventListener('beforeunload',event=>{
  if(state&&unsavedPage()){event.preventDefault();event.returnValue=true}
 })
@@ -1177,11 +1260,12 @@ window.addEventListener('pageshow',e=>{if(e.persisted)load().catch(error)})
 function protectDraft(dialog,closeButtons,fields,close=()=>dialog.close()){
  const check=async event=>{
   if(event.defaultPrevented||event.type==='click'&&!event.target.closest(closeButtons))return
-  const edited=[...dialog.querySelectorAll(fields)].some(el=>!el.readOnly&&!el.disabled&&el.value!==el.defaultValue)
+  const edited=typeof fields==='function'?fields():
+   [...dialog.querySelectorAll(fields)].some(el=>!el.readOnly&&!el.disabled&&el.value!==el.defaultValue)
   if(!edited)return
   event.preventDefault()
   event.stopImmediatePropagation()
-  if(await askConfirm(msg('ui.guide_discard'),'',msg('ui.guide_leave'))&&dialog.open)close()
+  if(await askConfirm(msg('ui.guide_discard'),'',msg('ui.guide_leave'))&&dialog.open)close(event)
  }
  dialog.addEventListener('cancel',check)
  dialog.addEventListener('click',check,true)
@@ -1238,6 +1322,26 @@ document.addEventListener('click',e=>{
   alert.textContent=e.message;alert.hidden=false
   alert.scrollIntoView({block:'nearest'})
  }
+ function retryRead(e){
+  if(!box.open)return
+  fail(e)
+  const refresh=document.createElement('button')
+  refresh.type='button';refresh.className='primary';refresh.dataset.vectorRefresh='';refresh.textContent=vText('refresh')
+  const form=body.querySelector('form')
+  refresh.onclick=()=>readJob(form?'options':'status')
+  if(form)form.append(refresh)
+  else{
+   body.querySelector('[role=status]')?.remove()
+   refresh.textContent=msg('lib.readAgain')
+   body.append(refresh)
+  }
+ }
+ async function readJob(action){
+  alert.hidden=true
+  body.querySelector('[data-vector-refresh]')?.remove()
+  try{await show(await vectorApi(action))}
+  catch(e){retryRead(e)}
+ }
  async function show(s){
   if(!box.open)return
   if(!vectorPending(s)&&!s.models)s=await vectorApi('options')
@@ -1248,7 +1352,7 @@ document.addEventListener('click',e=>{
   const active=s.model?`<div class="vectorCurrent"><small>${vText(s.available===false?'indexed':'current')}</small><strong>${esc(s.model)} · ${vText('dim',{n:s.dim})}</strong><small>${esc(s.endpoint)}</small></div>`:''
   if(running){
    body.innerHTML=active+`<div role="status"><b>${progressText} ${!duringSetup&&s.stage==='index'?s.count+' / '+s.total:''}</b><progress ${!duringSetup&&s.stage==='index'?'value="'+s.count+'" max="'+s.total+'"':''}></progress>${duringSetup?'':`<small>${vText('background')}</small>`}</div>`
-   timer=setTimeout(()=>vectorApi('status').then(show).catch(fail),2200)
+   timer=setTimeout(()=>readJob('status'),2200)
    return
   }
   body.innerHTML=active+(notice?`<p class="vectorNote" role="status">${esc(notice)}</p>`:'')
@@ -1328,16 +1432,8 @@ document.addEventListener('click',e=>{
     if(!box.open)return
     if(e.code==='api.connection_changed'||!e.status||e.status>=500){
      // Look up the current binding or in-flight job. Never repeat a write on a lost response.
-     fail(Error(vText(e.code==='api.connection_changed'?'changed':'unconfirmed')))
      apply.hidden=true
-     const refresh=document.createElement('button')
-     refresh.type='button';refresh.className='primary';refresh.dataset.vectorRefresh='';refresh.textContent=vText('refresh')
-     refresh.onclick=async()=>{
-      refresh.disabled=true
-      try{await show(await vectorApi('options'));alert.hidden=true}
-      catch(err){refresh.disabled=false;fail(err)}
-     }
-     apply.after(refresh)
+     retryRead(Error(vText(e.code==='api.connection_changed'?'changed':'unconfirmed')))
      return
     }
     fail(e)
@@ -1346,7 +1442,7 @@ document.addEventListener('click',e=>{
    }
   }
  }
- vectorApi('options').then(show).catch(fail)
+ readJob('options')
 })
 
 async function trashSettings(area,trigger){

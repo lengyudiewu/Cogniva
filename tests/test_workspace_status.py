@@ -7,7 +7,7 @@ import sys
 import unittest
 import uuid
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT),str(ROOT/"ops")]
@@ -26,6 +26,7 @@ class Workbench(unittest.TestCase):
         studio.dbinit(db)
         desktop.init(db)
         delivery.schema(db)
+        cloud.delivery_schema(db)
         plans.schema(db)
         knowledge.bookmarks(db)
         self.cfg=dict(active=True,model=dict(id="main",url="https://private.invalid",ref="private"),
@@ -183,6 +184,28 @@ class Workbench(unittest.TestCase):
             self.assertNotIn("rates",data)
             self.assertTrue(self.rpc("usage",id="99")[1]["result"]["isError"])
 
+    def test_usage_without_any_priced_record_does_not_report_zero_cost(self):
+        import meter
+        with patch("meter.read",return_value={}),patch.object(desktop,"pc",return_value=[]):
+            empty=self.read("usage",id="1")
+            self.assertIsNone(empty["total"])
+            self.assertIsNone(empty["metered"])
+            self.assertIsNone(empty["input"])
+            meter.record(self.db,"knowledge","fixture",dict(inputTokens=4,outputTokens=5))
+            unknown=self.read("usage",id="1")
+            self.assertTrue(unknown["partial"] and unknown["unpriced"])
+            self.assertIsNone(unknown["total"])
+            self.assertIsNone(unknown["metered"])
+            self.assertEqual((unknown["input"],unknown["output"]),(4,5))
+            meter.record(self.db,"knowledge","confirmed-zero",dict(inputTokens=7,outputTokens=0,cost=0))
+            known=self.read("usage",id="1")
+            self.assertEqual((known["metered"],known["total"],known["input"]),(0,0,11))
+            meter.save(self.db,"prices",dict(exchange=7,plans=[dict(start="2020-01-01",end="",
+                       fee=31,members=["codex"],label="fixture plan")]))
+            with_plan=self.read("usage",id="1")
+            self.assertGreater(with_plan["share"],0)
+            self.assertEqual(with_plan["total"],with_plan["share"])
+
     def test_exact_member_state_and_later_pages(self):
         self.db.execute("INSERT INTO desktop(slot,fingerprint,seen,endpoint) VALUES(1,'fixture',0,'old')")
         with patch.object(desktop,"moved",return_value=True):
@@ -197,6 +220,28 @@ class Workbench(unittest.TestCase):
             self.assertEqual(native.call_args.args[1],"state")
         self.control.return_value["jobs"]=[dict(id=str(i),name="Same",ref="") for i in range(21)]
         self.assertEqual(self.read("schedule",page=2)["jobs"][0]["id"],"20")
+
+    def test_team_grok_reads_roster_once_for_all_statuses(self):
+        agents=[str(uuid.UUID(int=i)) for i in range(1,13)]
+        self.db.executemany("INSERT INTO external_members VALUES(?,?,'Twins')",
+                            [("grok" if i==0 else "grok:"+agent,agent) for i,agent in enumerate(agents)])
+        statements=[]
+        prefix="/api/companies/sample/"
+        native=Mock(return_value={"enabled":False})
+        self.db.set_trace_callback(statements.append)
+        try:
+            with (patch.object(cloud,"management",return_value=(prefix,native)),
+                  patch.object(cloud,"ORIGIN","https://fixture.invalid"),
+                  patch.object(cloud.public_site,"ENABLED",False)):
+                result=self.read("team",id="grok")
+        finally:
+            self.db.set_trace_callback(None)
+        self.assertEqual([row["id"] for row in result["members"]],agents)
+        self.assertTrue(all(row["phase"]=="disabled" for row in result["members"]))
+        self.assertEqual([c.args[0] for c in native.call_args_list],
+                         [prefix+"agents/"+agent+"/grok-binding" for agent in agents])
+        self.assertEqual(sum("WHERE kind='grok' OR kind LIKE 'grok:%'" in s for s in statements),1)
+        self.assertFalse(any("SELECT agent FROM grok_route" in s for s in statements))
 
     def test_task_search_and_pending_sanitize_content(self):
         issues=[dict(id=str(uuid.uuid4()),title=title,status="todo",assigneeUserId="user",
@@ -356,14 +401,18 @@ class Workbench(unittest.TestCase):
             task=self.read("task",id=self.issue)
             self.assertTrue(task["assigneeReply"])
             self.assertEqual(task["report"]["id"],doc)
+        self.assertFalse(self.read("library",id=doc)["ready"])
         self.ready.return_value=True
-        self.assertTrue(self.rpc("library",id=doc)[1]["result"]["isError"])
-        studio.save(self.db,dict(self.cfg,recall=["workbench"],autoLearning="private"))
+        studio.save(self.db,dict(self.cfg,recall=[],autoLearning="private"))
         self.assertTrue(self.read("library")["automatic"])
         self.assertTrue(self.rpc("library",id="viking://user/personal/sessions/private")[1]["result"]["isError"])
         with patch.object(viking,"Client",return_value=self.client) as factory:
             self.assertEqual(self.read("library",id=doc)["sharedItem"]["uri"],doc)
             factory.assert_called_once_with("workbench")
+
+    def test_task_read_excludes_direct_conversation(self):
+        with patch.object(portal,"details",return_value=dict(id=self.issue,privateChat=True)):
+            self.assertTrue(self.rpc("task",id=self.issue)[1]["result"]["isError"])
 
     def test_automatic_learning_not_a_shared_read_grant(self):
         self.ready.return_value=True
@@ -371,7 +420,12 @@ class Workbench(unittest.TestCase):
         flags=self.read("library")
         self.assertTrue(flags["automatic"] and flags["experienceRecall"])
         self.assertFalse(flags["workbenchRecall"])
-        self.assertTrue(self.rpc("library",id=viking.LIBRARY+"/sample.md")[1]["result"]["isError"])
+        self.assertTrue(flags["sharedSearch"])
+        uid=viking.LIBRARY+"/sample.md"
+        self.client.return_value=dict(uri=uid,access="read")
+        self.assertEqual(self.read("library",id=uid)["sharedItem"]["uri"],uid)
+        self.client.return_value=dict(uri=uid,access="denied")
+        self.assertTrue(self.rpc("library",id=uid)[1]["result"]["isError"])
         studio.save(self.db,dict(self.cfg,autoLearning="private",knowledge=None))
         self.assertTrue(self.read("library")["extractionPaused"])
 

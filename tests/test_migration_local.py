@@ -106,12 +106,16 @@ class Test(unittest.TestCase):
         self.enterContext(patch.object(desktop,"recent",return_value=True))
         secret="s"*64
         key=hashlib.sha256(secret.encode()).hexdigest()
-        self.db.execute("CREATE TABLE desktop(slot,feed_status,feed,machine,fingerprint,roots)")
-        self.db.execute("INSERT INTO desktop VALUES(1,?,'','demo',?,?)",
+        desktop.init(self.db)
+        self.db.execute("INSERT INTO desktop(slot,feed_status,machine,fingerprint,roots) VALUES(1,?,'demo',?,?)",
                         (json.dumps(dict(seen=2)),key,json.dumps(["*"])))
         archive.switch(True)
         archive.authorize(self.db,True,key[:20])
         self.assertTrue(archive.poll(self.db,dict(seen=2),secret))
+        generation=archive.ACTIVE.read_text()
+        with patch.object(knowledge,"settings",return_value=dict(model="fixture")):
+            self.assertEqual(knowledge.handle(self.db,"capture",dict(enable="1"))["generation"],generation)
+        self.assertTrue(archive.device_status(self.db)["enabled"])
         ingest.snapshot("failed",archive.ACTIVE.read_text())
         with patch.object(knowledge,"settings",return_value=dict(model=None)):
             self.assertFalse(archive.poll(self.db,dict(seen=3),secret))
@@ -238,7 +242,7 @@ class Test(unittest.TestCase):
 
     def test_archive_race_desktop_and_web(self):
         archive.switch(True)
-        self.enterContext(patch.object(archive,"approved",return_value=dict(feed=archive.active_generation())))
+        self.enterContext(patch.object(archive,"approved",return_value=dict(memory="",feed=archive.active_generation())))
         self.enterContext(patch.object(knowledge,"settings",return_value=dict(model="fixture")))
         def device(offset=0,items=None):
             return archive.receive(self.db,dict(id=SID,offset=offset,items=items),"fixture")
@@ -643,6 +647,7 @@ class Test(unittest.TestCase):
         self.db.execute("insert into chats(id,title) values(?,?)",(self.cid,"keep"))
         r=self.call(True)
         self.assertEqual(r["conflicts"],3)
+        self.assertIn("记录",r["items"])
         self.assertEqual(self.path.read_bytes(),b"different")
         self.assertFalse(ingest.HOME.exists())
         self.assertEqual(self.db.execute("select title from chats").fetchone()[0],"keep")
@@ -797,8 +802,103 @@ class Test(unittest.TestCase):
         self.assertEqual(migration.run(self.db,item,data,True)["added"],0)
         self.assertEqual(local.summary(self.db)["models"],[dict(role="main",id="demo")])
 
+    def test_settings_checkpoint_survives_resource_failure(self):
+        import migration, migration_resources
+        for active in (True,False):
+            with self.subTest(active=active), workspace() as db:
+                self.addCleanup(db.close)
+                studio.save(db,dict(active=active,profile={}))
+                db.commit()
+                path=self.root / ("test-"+str(active)+".zip")
+                scopes=["settings","resources"]
+                with zipfile.ZipFile(path,"w") as bundle:
+                    bundle.writestr("manifest.json",json.dumps(dict(self.meta,scopes=scopes)))
+                    bundle.writestr("workspace/preferences.json",json.dumps(dict(zone="Asia/Shanghai")))
+                item=dict(id="test",kind="content",seen=0,path=path,size=path.stat().st_size,
+                          meta=migration.inspect_content(path))
+                args=dict(id="test",scopes=",".join(scopes))
+                with patch.object(migration,"uploads",{"test":item}), patch.object(studio,"write") as publish:
+                    def request(action,data):return migration.handle(db,self.root,"test",action,data,{})
+                    def resources_step(db,bundle,out,*,settings):
+                        if out.apply:raise studio.Issue("api.resource_storage")
+                    with patch.object(migration_resources,"restore",side_effect=resources_step):
+                        preview=request("preview",args)
+                        failure="api.migration_partial" if active else "api.resource_storage"
+                        with self.assertRaisesRegex(studio.Issue,failure):
+                            request("apply",dict(args,proof=preview["proof"]))
+                    self.assertEqual(db.execute("SELECT zone FROM owner").fetchone()[0],"Asia/Shanghai" if active else None)
+                    status=request("status",{})
+                    self.assertEqual(status.get("partial",False),active)
+                    self.assertEqual(status.get("partialScopes"),scopes if active else None)
+                    with patch.object(migration_resources,"restore"):
+                        preview=request("preview",args)
+                        result=request("apply",dict(args,proof=preview["proof"]))
+                    self.assertEqual((result["added"],result["skipped"]),(0,1) if active else (1,0))
+                    self.assertEqual(publish.call_count,int(active))
+
+    def test_retry_migrated_settings_publication_after_upload_expires(self):
+        import migration
+        for expires in (False,True):
+            with self.subTest(expires=expires), workspace() as db, patch.object(migration,"uploads",{}):
+                self.addCleanup(db.close)
+                studio.save(db,dict(active=True,profile={}))
+                db.commit()
+                scope=["settings","resources"]
+                content=io.BytesIO()
+                with zipfile.ZipFile(content,"w") as bundle:
+                    bundle.writestr("manifest.json",json.dumps(dict(self.meta,scopes=scope)))
+                    bundle.writestr("workspace/preferences.json",json.dumps(dict(zone="Asia/Shanghai")))
+
+                def stage(sid,uid):
+                    path=self.root/(uid+".zip")
+                    path.write_bytes(content.getvalue())
+                    migration.uploads[sid]=dict(id=uid,kind="content",seen=0,path=path,
+                                                size=path.stat().st_size,meta=migration.inspect_content(path))
+
+                def apply(sid,selected):
+                    args=dict(id=migration.uploads[sid]["id"],scopes=selected)
+                    preview=migration.handle(db,self.root,sid,"preview",args,{})
+                    return migration.handle(db,self.root,sid,"apply",dict(args,proof=preview["proof"]),{})
+
+                sid="owner"
+                stage(sid,"settings-"+str(expires))
+                with patch.object(studio,"write",side_effect=OSError),self.assertRaisesRegex(studio.Issue,"api.migration_partial"):
+                    apply(sid,"settings")
+                self.assertTrue(studio.config(db).pending_runtime)
+                self.assertEqual(db.execute("SELECT zone FROM owner").fetchone()[0],"Asia/Shanghai")
+                if expires:
+                    migration.uploads[sid]["seen"]=0
+                    with patch.object(migration.time,"monotonic",return_value=3601):
+                        migration.expire()
+                    self.assertNotIn(sid,migration.uploads)
+                    stage(sid,"replacement")
+                    latest=studio.config(db)
+                    latest["model"]={"id":"newer-choice"}
+                    with patch.object(studio,"write",side_effect=OSError),self.assertRaisesRegex(studio.Issue,"api.runtime_pending"):
+                        studio.activate(db,latest)
+
+                with patch.object(local.studio,"write") as publish, patch("migration_resources.restore"):
+                    stage("other","resources-"+str(expires))
+                    apply("other","resources")
+                    publish.assert_not_called()
+                    self.assertTrue(studio.config(db).pending_runtime)
+                    result=apply(sid,"settings")
+                    self.assertEqual((result["added"],result["skipped"]),(0,1))
+                    publish.assert_called_once()
+                    self.assertEqual(publish.call_args.args[1]["zone"],"Asia/Shanghai")
+                    if expires:
+                        self.assertEqual(publish.call_args.args[1]["model"],{"id":"newer-choice"})
+                    self.assertFalse(studio.config(db).pending_runtime)
+
+    def test_archive_line_limit_counts_json_escapes(self):
+        with self.assertRaisesRegex(studio.Issue,"api.too_long"):
+            archive.encode(SID,0,[dict(role="user",text="\x01"*(archive.MAX_LINE//6))])
+
     def test_legacy(self):
         data=[dict(id=SID,version=2,category="main",messages=[dict(role="user",content="虚构",created_at=1700000000)])]
+        # HY1 allowed bodies larger than a live connector upload block.
+        answer="长文片段。" * 15000
+        data[0]["messages"].append(dict(role="assistant",content=answer,created_at=1700000001))
         compressed=zlib.compress(json.dumps(data).encode())
         source=self.root/("batch-"+hashlib.sha256(compressed).hexdigest()+".txt")
         source.write_bytes(b"HY1:"+base64.b64encode(compressed))
@@ -808,7 +908,9 @@ class Test(unittest.TestCase):
             meta=json.loads(b.read("manifest.json"))
             result=local.run(self.db,b,meta,["history"],apply=True)
             self.assertEqual((result["added"],result["warnings"]),(1,["api.migration_no_cursor"]))
-        self.assertEqual(archive.position(self.path),1)
+        self.assertEqual(archive.position(self.path),2)
+        recovered=json.loads(self.path.read_bytes().splitlines()[-1])
+        self.assertEqual(recovered["payload"]["content"][0]["text"],answer)
         source.write_bytes(b"HY1:"+base64.b64encode(b"changed"))
         with self.assertRaises(studio.Issue):convert_hy1.convert(source,self.root/"bad.zip")
 

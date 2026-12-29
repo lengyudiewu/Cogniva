@@ -1,5 +1,5 @@
 // Paperclip reads its public OAuth URL during startup. Only this container
-// restarts on a verified hostname change, via its existing restart policy.
+// restarts on a verified public address change, via its existing restart policy.
 import {readFileSync, watchFile} from 'node:fs'
 import {registerHooks} from 'node:module'
 import {createHash} from 'node:crypto'
@@ -9,27 +9,32 @@ if (process.env.COGNIVA_SITE === '1') {
     try { return readFileSync(file,'ascii').trim() }
     catch (err) { if (err.code==='ENOENT') return ''; throw err }
   }
-  const domain=readDomain()
   // Match public_site.origin: deployment ports override stored ports, including
   // explicit default ports. A bare domain always means HTTPS.
-  const base = new URL(process.env.PAPERCLIP_PUBLIC_URL)
+  const configured = process.env.PAPERCLIP_PUBLIC_URL
+  const ports = {'https:':process.env.COGNIVA_HTTPS_PORT, 'http:':process.env.COGNIVA_HTTP_PORT}
   const valid = name => name.length <= 253 && /^(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/.test(name)
-  let selected = base
-  if (valid(domain)) {
-    selected = new URL('https://'+domain)
-    if (base.protocol==='https:') selected.port=base.port
-  } else if (/^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(domain) && URL.canParse(domain)) {
-    const saved = new URL(domain)
-    if (saved.origin===domain && saved.port!=='0' && (saved.hostname===base.hostname || valid(saved.hostname))) selected=saved
+  function siteOrigin(domain) {
+    const base = new URL(configured)
+    let selected = base
+    if (valid(domain)) {
+      selected = new URL('https://'+domain)
+      if (base.protocol==='https:') selected.port=base.port
+    } else if (/^https?:\/\/[a-z0-9.-]+(?::\d{1,5})?$/.test(domain) && URL.canParse(domain)) {
+      const saved = new URL(domain)
+      if (saved.origin===domain && saved.port!=='0' && (saved.hostname===base.hostname || valid(saved.hostname))) selected=saved
+    }
+    const port = ports[selected.protocol]
+    if (port) {
+      if (!/^\d+$/.test(port) || +port<1 || +port>65535) throw Error('Invalid site port')
+      selected.port=port
+    }
+    return selected.origin
   }
-  const port = process.env[selected.protocol==='https:'?'COGNIVA_HTTPS_PORT':'COGNIVA_HTTP_PORT']
-  if (port) {
-    if (!/^\d+$/.test(port) || +port<1 || +port>65535) throw Error('Invalid site port')
-    selected.port=port
-  }
-  process.env.PAPERCLIP_PUBLIC_URL=selected.origin
+  const origin = siteOrigin(readDomain())
+  process.env.PAPERCLIP_PUBLIC_URL=origin
   watchFile(file,{interval:1500,persistent:false},()=>{
-    if (readDomain()!==domain) process.kill(process.pid,'SIGTERM')
+    if (siteOrigin(readDomain())!==origin) process.kill(process.pid,'SIGTERM')
   })
 }
 

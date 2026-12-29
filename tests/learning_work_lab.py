@@ -7,7 +7,7 @@ from learning_lab import fixture_gateway
 
 def run():
     check(sys.argv[1:] in ([],["--prepare-restart"],["--check-restart"]),"unexpected arguments")
-    with app.connect() as db:
+    with app.connect() as db, autolearn.launch(app.connect):
         def api(action,**params):
             return knowledge.handle(db,action,params)
 
@@ -34,7 +34,7 @@ def run():
 
         def learned(before,role,kind,label,stamp):
             db.commit()
-            delta=ids()-before
+            delta=wait_for("commit receipt",lambda:ids()-before)
             check(len(delta)==1,"expected one native commit receipt")
             sid=next(iter(delta))
             item=db.execute("SELECT role,kind,source,task FROM learning_receipts WHERE session=?",(sid,)).fetchone()

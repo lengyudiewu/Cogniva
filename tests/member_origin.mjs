@@ -36,6 +36,13 @@ let signals=[]
 process.kill=(pid,signal)=>signals.push([pid,signal])
 onChange()
 assert.deepEqual(signals,[])
+saved='demo.example.org'
+process.env.COGNIVA_HTTPS_PORT='8443'
+process.env.PAPERCLIP_PUBLIC_URL=initial
+await import('../ops/site.mjs?case='+index++)
+saved='https://demo.example.org:8443'
+onChange()
+assert.deepEqual(signals,[],'saving an equivalent address must keep Paperclip running')
 saved=initial
 onChange()
 assert.deepEqual(signals,[[process.pid,'SIGTERM']])

@@ -29,7 +29,7 @@ def run():
     if (not __debug__ or os.getenv("COGNIVA_TEAM_LAB")!="1" or
             os.getenv("TEST_MODEL")!=LAB or cloud.ORIGIN!="https://audit.invalid"):
         raise SystemExit("Requires isolated tests/lab.yml + tests/team_lab.yml")
-    with app.connect() as db:
+    with app.connect() as db, autolearn.launch(app.connect):
         def api(action,**args):
             return knowledge.handle(db,action,args)
 
@@ -98,7 +98,7 @@ def run():
             print("PASS one-time and synthetic secret excluded",flush=True)
             cid,reply=say(correction)
             check("CORRECTION-ACK" in reply,"correction not acknowledged")
-            delta=receipts()-before[0]
+            delta=wait_for("correction receipt",lambda:receipts()-before[0])
             check(len(delta)==1,"expected one new receipt")
             sid=next(iter(delta))
             row=db.execute("SELECT role,kind,source,task,state FROM learning_receipts WHERE session=?",(sid,)).fetchone()
@@ -129,7 +129,9 @@ def run():
             check(mark not in autolearn.recall(studio.config(db),"personal",question),"identity leak")
             wait_for("native search index",lambda:mark in autolearn.recall(studio.config(db),ROLE,question),90)
             print("PASS new experience and same-role search",memory["uri"],flush=True)
+            prior=receipts()
             other,reply=say(question)
+            wait_for("new session receipt",lambda:receipts()-prior)
             check(other!=cid and mark in reply,"new-session answer did not apply the retrieved correction")
             print("PASS actual new-session answer adopted private random marker",flush=True)
             toggle(False)
@@ -140,7 +142,7 @@ def run():
             unchanged(before)
             check(mark in autolearn.recall(studio.config(db),ROLE,question),"prior experience lost after resume")
             check(mark in say(question)[1],"resume failed to reuse prior experience")
-            check(len(receipts()-before[0])==1 and len(sessions()-before[1])==1,"backfill or missing new session")
+            check(len(wait_for("resumed receipt",lambda:receipts()-before[0]))==1 and len(sessions()-before[1])==1,"backfill or missing new session")
             print("PASS pause, resume and no backfill",flush=True)
         finally:
             db.rollback()

@@ -97,11 +97,39 @@ class Recovery(unittest.TestCase):
         self.assertEqual(self.send("list")["total"],1)
 
     def test_soft_delete_interruption_does_not_grant_or_duplicate(self):
-        key=self.send()["id"]
-        with patch.object(self,"call",side_effect=TimeoutError()),self.assertRaises(TimeoutError):
-            self.send("delete",id=key,version="1")
-        self.assertTrue(self.send("delete",id=key,version="1")["removed"])
-        self.assertEqual(len(self.records[key]),2)
+        values=dict(auth="bearer",endpoint="https://fiction.invalid",model="fiction",secret="fixture")
+        for after_delete in (False,True):
+            with self.subTest(after_delete=after_delete):
+                key=self.send(kind="api",name="fiction",values=json.dumps(values))["id"]
+                self.send("grant",id=key,version="1",knowledge="1")
+                original=self.call
+                writes=[]
+                def interrupted(op,*args):
+                    if op=="delete":
+                        writes.append(op)
+                        if after_delete:original(op,*args)
+                        raise TimeoutError()
+                    return original(op,*args)
+                with patch.object(self,"call",side_effect=interrupted):
+                    with self.assertRaises(TimeoutError):
+                        self.send("delete",id=key,version="2")
+                    active=self.send("list")["items"]
+                    trash=self.send("list",filter="trash")["items"]
+                    self.assertEqual(writes,["delete"])
+                self.assertFalse(self.records[key][-1]["grants"])
+                self.assertEqual(any(row["id"]==key for row in trash),after_delete)
+                if not after_delete:
+                    self.assertTrue(next(row for row in active if row["id"]==key)["deletePending"])
+                    detail=self.send("read",id=key)
+                    self.assertTrue(detail["deletePending"])
+                    self.assertEqual(detail["grants"],[])
+                with patch.object(self,"call",wraps=self.call) as calls:
+                    self.assertTrue(self.send("delete",id=key,version="2" if after_delete else "3")["removed"])
+                    self.assertEqual([args[0] for args,_ in calls.call_args_list],
+                                     ["metadata"] if after_delete else ["metadata","delete"])
+                self.assertEqual(len(self.records[key]),3)
+                self.assertTrue(self.send("delete",id=key,version="2")["removed"])
+                self.assertFalse(self.db.execute("SELECT 1 FROM cabinet_pending WHERE id=?",(key,)).fetchone())
 
     def test_lost_http_reply_same_request_different_content_and_history(self):
         form=dict(self.form,request="b"*32)

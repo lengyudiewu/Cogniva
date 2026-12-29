@@ -401,12 +401,8 @@ window.Resources=(()=>{
    const el=show(S,t('tags'),`<div class="rOptionList">${S.tags.map(tag=>`<div class="rManage"><label><input type="checkbox" name="tag" value="${tag.id}" ${all.includes(tag.id)?'checked':''}>${safe(tag.name)}</label></div>`).join('')}</div>`,
     {submit:async (v,d)=>{
      const next=v.getAll('tag').map(Number)
-     const uncheckedMixed=new Set([...d.querySelectorAll('input:indeterminate')].map(x=>Number(x.value)))
-     if(!uncheckedMixed.size)await change(S,'tags',{ids,tags:next},d)
-     else{
-      for(const f of rows)await ResourceAPI.call('tags',{ids:[f.id],tags:[...new Set([...next,...f.tags.filter(id=>uncheckedMixed.has(id))])]})
-      if(current===S){d.close();S.selected.clear();await refresh(S);report(S,t('saved'))}
-     }
+     const keep=[...d.querySelectorAll('[name=tag]:indeterminate')].map(x=>Number(x.value))
+     await change(S,'tags',{ids,tags:next,keep},d)
     }})
    for(const input of el.querySelectorAll('[name=tag]'))if(mixed.includes(Number(input.value)))input.indeterminate=true
    return
@@ -600,14 +596,17 @@ window.Resources=(()=>{
    case 'page':S.page=id;draw(S);$res('.rCollection',S.host).scrollTop=0;break
    case 'type':S.type=value;reset(S);break
    case 'unselect':S.selected.clear();draw(S);break
-   case 'select-page':{
+   case 'select-page':
+   case 'pick':{
     const start=(S.page-1)*PAGE_SIZE
-    const visible=filtered(S).slice(start,start+PAGE_SIZE)
-    const unset=visible.every(f=>S.selected.has(f.id))
-    for(const f of visible)if(unset)S.selected.delete(f.id);else S.selected.add(f.id)
-    draw(S);break
+    const ids=action==='pick'?[id]:filtered(S).slice(start,start+PAGE_SIZE).map(f=>f.id)
+    const unset=ids.every(id=>S.selected.has(id))
+    for(const id of ids)if(unset)S.selected.delete(id);else S.selected.add(id)
+    const focused=button===document.activeElement
+    draw(S)
+    if(focused)$res(`[data-r="${action}"][data-v="${value}"]`,S.host)?.focus({preventScroll:true})
+    break
    }
-   case 'pick':if(S.selected.has(id))S.selected.delete(id);else S.selected.add(id);draw(S);break
    case 'detail':if(file)details(S,file);break
    case 'favorite':
     if(file){

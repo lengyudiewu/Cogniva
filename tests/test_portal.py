@@ -29,6 +29,60 @@ class Workspace(unittest.TestCase):
             rows[0].update(billed=True,included=False)
             self.assertEqual(meter.allocate(rows,dates,rates)[0]['metered'],7)
 
+    def test_global_task_preview_caps_chat_only_scan(self):
+        with patch.object(portal,"work",return_value=[{"privateChat":True}]*100) as work:
+            preview=portal.task_page(self.db,{},8,preview=True,q="common")
+        self.assertTrue(preview["partial"])
+        self.assertEqual(preview["items"],[])
+        self.assertEqual(work.call_count,10)
+
+    def test_task_views_fill_pages_after_excluding_private_conversations(self):
+        import uuid
+        import workspace_status
+        studio.dbinit(self.db)
+        desktop.init(self.db)
+        portal.cloud.delivery_schema(self.db)
+        self.db.executescript("""CREATE TABLE external_members(kind TEXT,agent TEXT,name TEXT);
+            CREATE TABLE owner(zone TEXT);
+            INSERT INTO owner VALUES('UTC');""")
+        knowledge.bookmarks(self.db)
+        native=[]
+        for i in range(120):
+            row=dict(id=str(uuid.UUID(int=i+1)),title="Matching",status="todo",assigneeUserId="owner")
+            if i<100:
+                row["kvLabels"]={portal.cloud.DIRECT_CHAT_LABEL:portal.cloud.DIRECT_CHAT_VALUE}
+            native.append(row)
+        self.db.execute("INSERT INTO member_chat_layout(company,agent,issue) VALUES(?,?,?)",
+                        ("company","member",native[100]["id"]))
+        expected=[row["id"] for row in native[101:]]
+
+        def pc(c,path):
+            from urllib.parse import parse_qs,urlsplit
+            if "/approvals?" in path:return []
+            query=parse_qs(urlsplit(path).query)
+            start=int(query["offset"][0])
+            size=int(query["limit"][0])
+            return native[start:start+size]
+
+        connection={"company":"company"}
+        with patch.object(portal,"identities",return_value=({},connection)), \
+             patch.object(desktop,"pc",side_effect=pc), \
+             patch.object(knowledge,"search_sessions",return_value=dict(items=[])), \
+             patch.object(viking,"Client",return_value=lambda *a,**kw:dict()):
+            def ids(result):
+                return [row["id"] for row in result["items"]]
+            first=portal.handle(self.db,"tasks",dict(size=10,page=1))
+            second=portal.handle(self.db,"tasks",dict(size=10,page=2))
+            self.assertEqual(ids(first),expected[:10])
+            self.assertEqual(ids(second),expected[10:])
+            self.assertTrue(first["more"])
+            self.assertFalse(second["more"])
+            match=portal.find(self.db,connection,dict(q="Matching"),{})
+            self.assertEqual([row["id"] for row in match["tasks"]],expected[:8])
+            self.assertEqual(ids(workspace_status.task(self.db,{},"",q="Matching")),expected[:10])
+            pending=portal.pending(self.db,connection,dict(size=10))
+            self.assertEqual(ids(pending),expected[:10])
+
     def test_hermes_source_status_recovery_and_billing_mode(self):
         with tempfile.TemporaryDirectory() as d,patch("locker.LINK",Path(d)):
             home=Path(d)
@@ -128,10 +182,10 @@ class Workspace(unittest.TestCase):
                 assigneeUserId="me" if i>=999 else None)) for i in range(1001)]
         def work(c,**d):return tasks[d["offset"]:d["offset"]+d["limit"]]
         with patch.object(portal,"work",side_effect=work),patch.object(desktop,"pc",return_value=[]):
-            first=portal.pending(c,{})
+            first=portal.pending(self.db,c,{})
             self.assertTrue(first["partial"])
             self.assertEqual(first["cursor"],1000)
-            second=portal.pending(c,dict(cursor=first["cursor"]))
+            second=portal.pending(self.db,c,dict(cursor=first["cursor"]))
             self.assertEqual([r["id"] for r in first["items"]+second["items"]],["999","1000"])
             self.assertFalse(second["more"] or second["cursor"])
             first=portal.activity(self.db,c,dict(size=10))
@@ -149,6 +203,11 @@ class Workspace(unittest.TestCase):
         with patch.object(studio,"report",side_effect=TimeoutError()),patch.object(portal.cloud,"handle",side_effect=TimeoutError()):
             people=portal.roster(self.db,dict(h="hermes",b="grok"),agents,[],False)
             self.assertEqual([(p["status"],p["pending"]) for p in people],[("unknown",None),("unknown",None)])
+            self.assertEqual(people[1]["name"],"Twin")
+        with patch.object(portal.cloud,"handle",return_value=dict(agent="b",phase="ready",name="Verified")) as native:
+            people=portal.roster(self.db,dict(b="grok"),agents,[],True)
+            self.assertEqual(people[0]["name"],"Verified")
+            native.assert_called_once_with(self.db,"state",dict(provider="grok",bot="b"),include_roster=False)
 
     def test_task_mismatched_native_company_and_detached_id(self):
         uid="3a4dccf1-f2f7-4a64-b1cf-43cd43065ef1"
@@ -227,10 +286,13 @@ class Workspace(unittest.TestCase):
         root="viking://user/owner/memories/experiences"
         hit=dict(uri=root+"/owner.md",role="owner")
         with patch.object(portal.desktop,"device",return_value=None),patch("cabinet.listing",return_value={"items":[]}), \
+             patch.object(knowledge,"search_sessions",return_value=dict(items=[dict(role="archive",page=2)])) as archived, \
              patch.object(knowledge,"shelves",return_value=dict(memory=root)),patch.object(viking,"Client"), \
              patch.object(knowledge,"listing",side_effect=[dict(items=[],partial=True),dict(items=[hit])]) as listing:
             result=portal.find(self.db,None,dict(q="owner"),{})
             self.assertEqual(listing.call_args.args[2:3],("owner",))
+            archived.assert_called_once_with(self.db,"owner")
+            self.assertEqual(result["archives"],[dict(role="archive",page=2)])
             self.assertEqual(result["knowledge"],[hit])
             self.assertIn("OpenViking",result["missing"])
 
@@ -508,6 +570,28 @@ class Workspace(unittest.TestCase):
         self.assertEqual(x["counts"],d["counts"])
         self.assertTrue(x["paused"])
         self.assertRaises(studio.Issue,portal.update,self.db,{"value":json.dumps(dict(seats=["a","a"])),"scope":"seats"})
+
+    def test_seats_cannot_change_between_layout_read_and_save(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path=Path(directory)/"layout.db"
+            from contextlib import closing
+            with closing(sqlite3.connect(path)) as a, closing(sqlite3.connect(path,timeout=0)) as b:
+                meter.schema(a)
+                a.commit()
+                seats=dict(scope="seats",value=json.dumps(dict(seats=["desk"])))
+                cards=list(reversed(portal.CARDS))
+                read=portal.prefs
+                def interleave(db):
+                    current=read(db)
+                    with self.assertRaises(sqlite3.OperationalError) as error, b:
+                        portal.update(b,seats)
+                    self.assertEqual(error.exception.sqlite_errorcode,sqlite3.SQLITE_BUSY)
+                    return current
+                with a,patch.object(portal,"prefs",interleave):
+                    portal.update(a,dict(value=json.dumps(dict(cards=cards))))
+                with b:portal.update(b,seats)
+                self.assertEqual(read(a)["cards"],cards)
+                self.assertEqual(read(a)["seats"],["desk"])
 
     def test_profile_cursor_keeps_same_identity_and_does_not_prefetch_bodies(self):
         reads=[]

@@ -1,4 +1,5 @@
 from io import BytesIO
+from hashlib import sha256
 import json
 from pathlib import Path
 import sqlite3
@@ -43,7 +44,7 @@ class Transfer(unittest.TestCase):
             transfer.restore(self.target, z, result, settings=settings)
         return result
 
-    def seed(self):
+    def seed(self, extras=()):
         db = self.source
         data = BytesIO()
         with db, patch.object(resources, "ROOTS", self.source_dir), ZipFile(data,"w") as z:
@@ -59,7 +60,9 @@ class Transfer(unittest.TestCase):
             resources.handle(db,"favorite",{"ids":[id],"fav":True})
             junk = resources.upload(db,"old.txt",b"old test")["id"]
             resources.handle(db,"trash",{"ids":[junk]})
-            self.assertEqual(transfer.export(transfer.snapshot(db),z),2)
+            for name,raw in extras:
+                resources.upload(db,name,raw)
+            self.assertEqual(transfer.export(transfer.snapshot(db),z),2+len(extras))
             z.writestr("workspace/preferences.json",json.dumps(self.configs[db]))
         return data
 
@@ -103,6 +106,37 @@ class Transfer(unittest.TestCase):
         with patch.object(resources,"ROOTS",self.target_dir):
             self.assertEqual(resources.content(self.target,existing)[0],"preferred.png")
         self.assertEqual(resources.references(self.target),{})
+
+    def test_interrupted_restore_only_discards_its_own_new_files(self):
+        data = self.seed((("new.txt",b"new data"),("interrupted.txt",b"last data")))
+        with patch.object(resources,"ROOTS",self.target_dir):
+            with self.target:
+                original = resources.upload(self.target,"preferred.png",b"avatar test")["id"]
+            repaired = resources.object_path("local",sha256(b"avatar test").hexdigest())
+            repaired.unlink()
+            digest = sha256(b"old test").hexdigest()
+            preexisting = resources.object_path("local",digest)
+            resources.place(preexisting,digest,lambda stream:stream.write(b"old test"))
+            new = resources.object_path("local",sha256(b"new data").hexdigest())
+            interrupted = resources.object_path("local",sha256(b"last data").hexdigest())
+
+        place = resources.place
+        def fail_last(path,digest,write):
+            if path==interrupted:raise OSError("copy failed")
+            return place(path,digest,write)
+
+        with patch.object(resources,"place",side_effect=fail_last),self.assertRaisesRegex(studio.Issue,"api.resource_storage"):
+            self.run_import(data,True)
+        self.assertEqual(repaired.read_bytes(),b"avatar test")
+        self.assertEqual(preexisting.read_bytes(),b"old test")
+        self.assertFalse(new.exists())
+        self.assertFalse(interrupted.exists())
+        self.assertEqual([row[0] for row in self.target.execute("SELECT id FROM resource_files")],[original])
+
+        result = self.run_import(data,True)
+        self.assertEqual(result["resourceFiles"],3)
+        self.assertEqual(new.read_bytes(),b"new data")
+        self.assertEqual(interrupted.read_bytes(),b"last data")
 
     def test_reject_missing_or_corrupt_blob(self):
         original = self.seed()

@@ -1,6 +1,7 @@
 """Paperclip onboarding for the owner, plus direct tasks for the owner and assistant."""
 import hashlib,json,os,uuid,time,sqlite3,re
 from datetime import datetime
+from http.client import HTTPException
 
 # Single owner. Never persist a pairing capability or return it to the Hermes tools.
 _pending={}
@@ -23,6 +24,7 @@ LABELS={"grok":"Grok Bot","dot":"Dots"}
 DIRECT_CHAT_LABEL="cogniva.activity"
 DIRECT_CHAT_VALUE="private-chat"
 class Problem(Exception):pass
+class ReadUnavailable(Problem):pass
 
 def public_origin():
     return public_site.origin() if public_site.ENABLED else ORIGIN
@@ -40,8 +42,42 @@ def link_schema(db):
     for column in ("runner_origin","runner_binding"):
         if column not in columns:
             db.execute(f"ALTER TABLE external_members ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+    if "runner_test_started" not in columns:
+        db.execute("ALTER TABLE external_members ADD COLUMN runner_test_started REAL")
 
 _started=time.time()
+
+def runner_published_at(public):
+    with (public_site.ROOT/"domain").open("r",encoding="ascii") as source:
+        saved=source.read().strip()
+        if public_site.valid(saved):saved="https://"+saved
+        if saved==public:return os.fstat(source.fileno()).st_mtime
+
+def site_changed(db,previous,current):
+    # HTTP only pauses use of the same HTTPS endpoint. A change to the
+    # endpoint itself requires a fresh receipt, even when returning to it.
+    def endpoint(origin):
+        return public_site.address(urlsplit(origin).hostname,"https",public_site.port("https",origin))
+    if not public_site.ENABLED:return
+    source,target=endpoint(previous),endpoint(current)
+    if source==target:return
+    try:stamp=runner_published_at(current)
+    except FileNotFoundError:stamp=None
+    db.execute("UPDATE external_members SET runner_origin=?,runner_test_started=?",
+               (target,stamp if stamp is not None else time.time()))
+
+def remember_runner_test(db,agent,binding,public):
+    if not public_site.ENABLED:return
+    try:
+        if runner_published_at(public) is not None:return
+    except FileNotFoundError:
+        pass
+    # Deployment port changes may leave no timestamp for this address in the
+    # site file. Record the explicit test before the asynchronous native ACK.
+    db.execute("""UPDATE external_members SET runner_origin=?,runner_binding=?,runner_test_started=?
+                 WHERE agent=? AND runner_origin<>? AND runner_binding IN ('',?)""",
+               (public,binding,time.time(),agent,public,binding))
+    db.commit()
 
 def runner_current(db,key,agent,company,b,public):
     """The server URL changes on Paperclip restart, even for clients still using the old URL."""
@@ -49,20 +85,20 @@ def runner_current(db,key,agent,company,b,public):
         or b.get("providerKind")!=("openai_dot" if key=="dot" else "grok_bot")):
         return False
     if not public_site.ENABLED:return True
-    prior,binding=db.execute("SELECT runner_origin,runner_binding FROM external_members WHERE agent=?",
-                             (agent,)).fetchone()
+    prior,binding,test_started=db.execute(
+        "SELECT runner_origin,runner_binding,runner_test_started FROM external_members WHERE agent=?",
+        (agent,)).fetchone()
     if binding and binding!=b["id"]:return False
-    if prior==public:return True
-    # Pre-upgrade installations without a published override still use the original address.
-    path=public_site.ROOT/"domain"
-    try:
-        with path.open("r",encoding="ascii") as source:
-            saved=source.read().strip()
-            changed=os.fstat(source.fileno()).st_mtime
-        if public_site.valid(saved):saved="https://"+saved
-        if saved!=public:changed=_started  # Port override in the deployment environment.
-    except FileNotFoundError:
-        changed=0 if not prior and public==public_site.ORIGIN else _started
+    if prior==public:
+        if test_started is None:return True
+        changed=test_started
+    else:
+        # Pre-upgrade installations without a published override still use the original address.
+        try:
+            changed=runner_published_at(public)
+        except FileNotFoundError:
+            changed=0 if not prior and public==public_site.ORIGIN else None
+        if changed is None:changed=_started
     if changed:
         routine=b.get("routine") or {}
         proof=b.get("readyAt") if key=="dot" else routine.get("verifiedAt")
@@ -78,7 +114,8 @@ def runner_current(db,key,agent,company,b,public):
     # Status is also used from a query-only workspace connection. Recheck
     # the observed slot instead of making readiness depend on a prior reader.
     return bool(db.execute("""SELECT 1 FROM external_members WHERE agent=?
-                         AND runner_origin=? AND runner_binding=?""",(agent,prior,binding)).fetchone())
+                         AND runner_origin=? AND runner_binding=? AND runner_test_started IS ?""",
+                           (agent,prior,binding,test_started)).fetchone())
 
 def operator_session(jar,company):
     # Private bootstrap and the Hermes lifecycle use the stable installation
@@ -109,6 +146,8 @@ def management(*,internal=False):
             if e.code==403:raise Problem("api.paperclip_forbidden") from None
             if e.code>=500 and (data is not None or method=="DELETE"):raise Problem("api.member_unconfirmed") from None
             if e.code==409:raise Problem("api.connection_changed") from None
+            if req.get_method()=="GET" and (e.code==404 or e.code>=500):
+                raise ReadUnavailable("api.paperclip_request") from None
             raise Problem("api.paperclip_request") from None
     return prefix,call
 
@@ -186,10 +225,15 @@ def bots(db):
     return [dict(id=a,name=n) for a,n in db.execute(
         "SELECT agent,name FROM external_members WHERE kind='grok' OR kind LIKE 'grok:%' ORDER BY rowid")]
 
+def grok_roster(db,agent=None):
+    shared=shared_bot(db)
+    return dict(bots=bots(db),sharedBot=shared or "",shared=bool(shared and shared==agent))
+
 def member(db,key,bot):
     if key=="grok" and bot:
-        for b in bots(db):
-            if b["id"]==bot:return b["id"],b["name"]
+        row=db.execute("""SELECT agent,name FROM external_members
+                        WHERE agent=? AND (kind='grok' OR kind LIKE 'grok:%') ORDER BY rowid LIMIT 1""",(bot,)).fetchone()
+        if row:return row
         raise Problem("api.grok_changed")
     return db.execute("SELECT agent,name FROM external_members WHERE kind=?",(key,)).fetchone()
 
@@ -410,7 +454,7 @@ def approval_state(call,prefix,agent,approval):
             and (item.get("payload") or {}).get("agentId")==agent):result["approvalUpdatedAt"]=item.get("updatedAt")
     return result
 
-def handle(db,op,data):
+def handle(db,op,data,*,include_roster=True):
     if data.get("provider")=="grok" and op in ("routine","verify","recover","invite","disconnect"):
         # Never queue an old click behind a credential replacement or failed test.
         if not _grok_change.acquire(blocking=False):raise Problem("api.connection_changed")
@@ -420,9 +464,9 @@ def handle(db,op,data):
         if not _dot_change.acquire(blocking=False):raise Problem("api.connection_changed")
         try:return _handle(db,op,data)
         finally:_dot_change.release()
-    return _handle(db,op,data)
+    return _handle(db,op,data,include_roster=include_roster)
 
-def _handle(db,op,data):
+def _handle(db,op,data,*,include_roster=True):
     if op=="activity":return {"rows":activity(db)}
     if not allowed():
         if op=="pending":return {"items":[]}
@@ -446,14 +490,16 @@ def _handle(db,op,data):
     if key=="dot" and data.get("bot") and (not previous or data["bot"]!=previous[0]):
         raise Problem("api.connection_changed")
     if not previous and op=="state":
-        if key=="grok":return dict(phase="new",sharedBot=shared_bot(db) or "",bots=bots(db))
+        if key=="grok" and include_roster:return dict(phase="new",**grok_roster(db))
         return {"phase":"new"}
     if not previous and op!="invite":raise Problem("api.member_type")
     has_log=db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='member_revocations'").fetchone()
     revoke=db.execute("SELECT company,binding,grant_ref FROM member_revocations WHERE agent=?",
                       (previous[0],)).fetchone() if previous and has_log else None
     if revoke:
-        if op=="state":return dict(phase="error",agent=previous[0],name=previous[1],binding=revoke[1],cleanup=True)
+        if op=="state":
+            roster=grok_roster(db,previous[0]) if key=="grok" and include_roster else {}
+            return dict(phase="error",agent=previous[0],name=previous[1],binding=revoke[1],cleanup=True,**roster)
         if op!="disconnect":raise Problem("api.member_cleanup")
     receipt=dot_receipt(db) if key=="dot" else None
     if receipt:require_current(previous and receipt[0]==previous[0])
@@ -530,9 +576,18 @@ def _handle(db,op,data):
         if invitation.get("approvalId"):return approval_state(call,prefix,agent["id"],invitation["approvalId"])
     if not previous:return {"phase":"new"}
     path=binding(previous[0])
-    info=call(path)
+    try:info=call(path)
+    except (OSError,HTTPException,ReadUnavailable):
+        if op!="state" or key!="grok" or not include_roster:raise
+        # The selected Bot's native status and the locally registered choices are independent.
+        return dict(phase="error",agent=previous[0],name=previous[1],reason="api.paperclip_read",
+                    **grok_roster(db,previous[0]))
     b=info.get("binding") or {}
-    if not info.get("enabled") and op!="disconnect":return {"phase":"disabled"}
+    if not info.get("enabled") and op!="disconnect":
+        if key=="grok":
+            roster=grok_roster(db,previous[0]) if include_roster else {}
+            return dict(phase="disabled",agent=previous[0],name=previous[1],**roster)
+        return {"phase":"disabled"}
     public=public_origin()
     switching=info.get("resourceUrl")!=public+"/mcp/runner"
     if switching and op!="disconnect" and not (public_site.ENABLED and op=="state" and b.get("connected")):
@@ -610,7 +665,7 @@ def _handle(db,op,data):
         pair=call(path,{"replaceBindingId":b["id"]} if b else {})
         item=remember(previous[0],public,pair)
         if public_site.ENABLED:
-            db.execute("UPDATE external_members SET runner_origin=?,runner_binding=? WHERE agent=?",
+            db.execute("UPDATE external_members SET runner_origin=?,runner_binding=?,runner_test_started=NULL WHERE agent=?",
                        (public,pair["bindingId"],previous[0]))
         if receipt:
             if offer:
@@ -639,6 +694,7 @@ def _handle(db,op,data):
             raise Problem("api.dot_offline")
         if not b.get("hasPendingChallenge") and (not b.get("wakeVerified") or
                 public_site.ENABLED and handle(db,"state",data)["phase"]=="reconnect"):
+            remember_runner_test(db,previous[0],b["id"],public)
             call(path+"/event-test",dict(bindingId=b["id"]))
         return handle(db,"state",data)
     if key=="grok" and op=="recover":
@@ -676,6 +732,7 @@ def _handle(db,op,data):
             if phase=="rejected":
                 # A late initial click must not retry another page's rejection.
                 if data.get("grokAttempt")==grok_attempt(routine):
+                    remember_runner_test(db,previous[0],b["id"],public)
                     call(path+"/retry",dict(correlationId=routine["lastExchange"]["id"]))
             elif "grokAttempt" not in data and (phase=="verify" or (
                     phase=="ready" and public_site.ENABLED and
@@ -685,6 +742,7 @@ def _handle(db,op,data):
                 prior=routine.get("lastExchange")
                 source=prior["id"] if prior else "initial"
                 request=uuid.uuid5(uuid.NAMESPACE_URL,f"paperclip:grok:verify:{b['id']}:{revision}:{source}")
+                remember_runner_test(db,previous[0],b["id"],public)
                 call(path+"/verify",dict(bindingId=b["id"],requestId=str(request)))
         return handle(db,"state",data)
     phase="new"
@@ -710,8 +768,8 @@ def _handle(db,op,data):
         result["offerDotTools"]=True
     if key=="grok":
         routine=b["routine"] if isinstance(b.get("routine"),dict) else {}
-        result.update(agent=previous[0],shared=previous[0]==shared_bot(db),sharedBot=shared_bot(db) or "",bots=bots(db),binding=b.get("id"),revision=routine.get("revision",0),
-                      queued=info.get("queuedTaskCount",0))
+        result.update(revision=routine.get("revision",0),queued=info.get("queuedTaskCount",0))
+        if include_roster:result.update(grok_roster(db,previous[0]))
         if b.get("connected") or info.get("recoveryNeeded") or routine.get("recoveryNeeded"):
             result["phase"],wake=grok_phase(info,b,previous[0],prefix.split("/")[1])
             if wake:result["grokWake"]=wake
@@ -857,7 +915,12 @@ def _direct(db,op,data,assistant):
         return bool(db.execute("SELECT 1 FROM member_requests WHERE scope='direct' AND receipt=? AND target=?",
                                (issue.get("id"),agent)).fetchone())
     def brief(i):
-        return dict(id=i["id"],number=i.get("identifier"),title=i["title"],status=i["status"],updated=i.get("updatedAt"))
+        item=dict(id=i["id"],number=i.get("identifier"),title=i["title"],status=i["status"],updated=i.get("updatedAt"))
+        if not assistant:
+            layout=db.execute("""SELECT folder,archived FROM member_chat_layout
+                             WHERE company=? AND agent=? AND issue=?""",(*folder_scope,i["id"])).fetchone()
+            item["folder"],item["archived"]=layout or ("",0)
+        return item
     folder_scope=(company,agent)
     def folders():
         return [name for name, in db.execute(
@@ -894,12 +957,7 @@ def _direct(db,op,data,assistant):
         rows=call(prefix+f"issues?assigneeAgentId={agent}&limit=50&offset={offset}")
         if isinstance(rows,dict):rows=rows["issues"]
         result=dict(items=[brief(i) for i in rows if direct(i)],more=len(rows)==50)
-        if not assistant:
-            result["folders"]=folders()
-            for item in result["items"]:
-                layout=db.execute("""SELECT folder,archived FROM member_chat_layout
-                                  WHERE company=? AND agent=? AND issue=?""",(*folder_scope,item["id"])).fetchone()
-                item["folder"],item["archived"]=layout or ("",0)
+        if not assistant:result["folders"]=folders()
         return result
     issue_id=data.get("id","")
     if issue_id:
@@ -969,7 +1027,8 @@ def _direct(db,op,data,assistant):
     issue=create_task(db,call,prefix,author,agent,text,request,retry,known,owner=owner)
     return dict(id=issue["id"],number=issue.get("identifier"),duplicate=bool(known))
 
-def create_task(db,call,prefix,author,agent,text,request,retry,known,*,scope="direct",parent=None,owner=None):
+def create_task(db,call,prefix,author,agent,text,request,retry,known,*,scope="direct",parent=None,owner=None,check=False):
+    if check and not known:raise Problem("api.member_unconfirmed")
     company=prefix.split("/")[1]
     assistant=bool(author)
     title=text.splitlines()[0][:96].strip()

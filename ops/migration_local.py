@@ -1,4 +1,4 @@
-"""Private workspace data in cogniva-content-1. The caller owns the SQL transaction."""
+"""Private workspace data in cogniva-content-1."""
 from contextlib import closing, contextmanager
 import hashlib
 from itertools import groupby
@@ -72,7 +72,7 @@ def conversations(db,bundle,out):
                 opt=options and db.execute("SELECT persona FROM chat_options WHERE chat=?",(cid,)).fetchone()
                 turns=db.execute("SELECT question,answer,ts FROM turns WHERE chat=? ORDER BY id",(cid,))
                 old=(tuple(local)+(opt[0] if opt else "personal",),list(map(tuple,turns)))
-            if not out.accept("chat/"+cid,old,(head,messages)):continue
+            if not out.accept(title or cid,old,(head,messages)):continue
             if not options:
                 db.execute("CREATE TABLE IF NOT EXISTS chat_options(chat TEXT PRIMARY KEY,persona TEXT NOT NULL,choice TEXT NOT NULL)")
                 options=True
@@ -146,8 +146,8 @@ def bookmark_labels(db,prefs,out):
             if "api.migration_unlinked" not in out["warnings"]:out["warnings"].append("api.migration_unlinked")
     return labels
 
-def settings(db,prefs,out,labels=None):
-    if labels is None:labels=bookmark_labels(db,prefs,out)
+def settings(db,prefs,out,*,writing=lambda:None):
+    labels=bookmark_labels(db,prefs,out)
     if out.apply and not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     # Validate with the native setters in a throwaway database, including during preview.
     with closing(sqlite3.connect(":memory:")) as check:
@@ -228,8 +228,22 @@ def settings(db,prefs,out,labels=None):
     if activate and cfg.get("active"):
         if "profile" in cfg:
             for field in ("call","style","avatar"):cfg["profile"].setdefault(field,"")
-        studio.activate(db,cfg)
-    elif profile_changed:studio.save(db,cfg)
+        try:
+            studio.activate(db,cfg)
+        except studio.Issue as exc:
+            # The native runtime receipt is committed before publication.
+            if exc.args==("api.runtime_pending",):writing()
+            raise
+        writing()
+        return
+    if profile_changed:studio.save(db,cfg)
+    # The pending configuration survives the upload. Publish the latest committed state.
+    if out.apply and cfg.pending_runtime:
+        writing()
+        try:
+            studio.reconcile(db)
+        except OSError:
+            raise studio.Issue("api.runtime_pending") from None
 
 def compiled(db,data,out):
     # The snapshot contains receipts, not executable compile configs or triggers.
@@ -296,8 +310,8 @@ def verify_stream(stream,sid,row):
     digest=hashlib.sha256()
     boundaries=offsets(row)
     size=0
-    for index,line in enumerate(iter(lambda:stream.readline(1500000),b"")):
-        valid(len(line)<1500000)
+    for index,line in enumerate(iter(lambda:stream.readline(archive.MAX_LINE),b"")):
+        valid(len(line)<archive.MAX_LINE)
         if index==0:
             valid(json.loads(line)==dict(type="session_meta",payload=dict(id=sid),index=0) and line.endswith(b"\n"))
         else:
@@ -439,13 +453,12 @@ def run(db,bundle,meta,scopes,*,apply=False,policy="skip",plan=None,writing=lamb
             if redirects:
                 for star in prefs.get("saved",[]):
                     star["uri"]=redirects.get((star["role"],star["uri"]),star["uri"])
-            labels=bookmark_labels(db,prefs,out)
+            settings(db,prefs,out,writing=writing)
         if "history" in scopes:
             conversations(db,bundle,out)
             if meta.get("omittedTurns"):out["warnings"].append("api.backup_omitted")
         if "compiled" in scopes:
             compiled(db,json.loads(bundle.read("state/compile.json")),out)
-        if "settings" in scopes:settings(db,prefs,out,labels)
         if "resources" in scopes:
             import migration_resources
             migration_resources.restore(db,bundle,out,settings="settings" in scopes)

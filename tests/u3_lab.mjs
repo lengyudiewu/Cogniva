@@ -70,8 +70,8 @@ async function verify(lang,width){
  const click=async s=>{if(!$(s))throw Error('Missing '+s+' '+document.body.innerText.slice(0,150));$(s).click();await pause()}
  const set=(el,v)=>{el.value=v;el.dispatchEvent(new Event('change',{bubbles:true}))}
  const file=(el,f)=>{const dt=new DataTransfer();dt.items.add(f);el.files=dt.files;el.dispatchEvent(new Event('change',{bubbles:true}))}
- const docs=['A','B'].map(title=>({role:'owner',uri:'viking://resources/'+title+'.md',title,kind:'knowledge',author:'owner',editable:true,shared:true,documentTag:'tag',content:'visible '+title}))
- let writes=0,archiveMode='',generation='first',calls=[],saves=0
+ const docs=['A','B'].map(title=>({role:'owner',uri:'viking://resources/'+title+'.md',title,kind:'knowledge',author:'owner',managed:true,editable:true,shared:true,documentTag:'tag',content:'visible '+title}))
+ let writes=0,archiveMode='',generation='first',calls=[],saves=0,shares=0
  let capabilityLost=false,verified=0,mismatch=false,checks=[],jobFail=false,drift=false,broken=false,failed=false,received=0,list,offset=0,submitted=0,versionError=false
  window.api=async(name,d)=>{
   switch(name){
@@ -83,6 +83,13 @@ async function verify(lang,width){
    case 'knowledge/archive':return {enabled:true,generation,state:failed?'failed':'starting'}
    case 'knowledge/settings':return {model:failed?'':'example',models:[],ready:true}
    case 'knowledge/save':saves++;return {uri:docs[0].uri,readPending:true}
+   case 'knowledge/share':{
+    shares++
+    const doc=docs.find(r=>r.uri===d.uri&&r.role===d.role)
+    if(d.documentTag!==doc.documentTag)throw Error('stale document tag')
+    doc.shared=d.value==='1';doc.documentTag='tag-'+shares
+    return {uri:doc.uri,role:doc.role,shared:doc.shared,readPending:true}
+   }
    case 'knowledge/import':{
     if(!d.items)return {offset,generation:archiveMode==='missing'?'':generation}
     calls.push(d)
@@ -114,6 +121,11 @@ async function verify(lang,width){
   await Library.mount()
  }
  await page()
+ await click('.aLineFilters [data-lib=kind]:last-child')
+ const strip=$('.aLineFilters .aTabs').getBoundingClientRect()
+ const active=$('.aLineFilters .aSelected').getBoundingClientRect()
+ check(list.kind&&active.left>=strip.left-1&&active.right<=strip.right+1,'selected kind outside the visible filter strip')
+ await click('.aLineFilters [data-lib=kind]:first-child')
  if(width===390||width===1280){
   await click('[data-lib=import]')
   const id='11111111-1111-4111-8111-111111111111'
@@ -235,6 +247,17 @@ async function verify(lang,width){
   if($('dialog [type=submit]'))await click('dialog [type=submit]')
   check(saves===1&&!$('dialog[open]'),'document retried by writing')
   if($('dialog[open]'))await click('[data-lib=dismiss]')
+  await Library.locate(docs[0])
+  for(const shared of [false,true]){
+   await click('[data-lib=share]')
+   check($('.aArticle .aBody')?.textContent==='visible A'&&$('.aArticle>small')?.textContent.includes(msg(shared?'lib.shared':'lib.private')),'saved share dropped the original document or ACL')
+   check(!!$('[data-lib=readShare]')&&!$('[data-lib=share]')&&!$('[data-lib=edit]'),'stale share or edit action remained available')
+   broken=true;await click('[data-lib=readShare]')
+   check(!!$('[data-lib=readShare]')&&Library.current()?.id===docs[0].uri,'failed share read lost its document')
+   broken=false;await click('[data-lib=readShare]')
+   check($('[data-lib=share]')?.textContent===msg(shared?'lib.unshare':'lib.share')&&!!$('[data-lib=edit]'),'share read did not restore actions with the saved ACL')
+  }
+  check(shares===2,'share read repeated a write')
   await Library.locate(docs[0]);await click('[data-lib=revisions]')
   versionError=true;set($('[data-pick=revision]'),'2');await pause()
   check($('[data-pick=revision]').value==='1','version mismatch')
@@ -369,6 +392,7 @@ async function verify(lang,width){
    if(name==='migration/cancel'){active=null;return {}}
    if(name==='migration/preview'){previews.push(d.id);return {...summary,proof:'demo'}}
    if(name==='migration/apply'){
+    if(scenario==='password')throw Object.assign(Error(msg('api.password_wrong')),{code:'api.password_wrong'})
     applied++
     if(scenario==='swap'){active={...active,id:'B'};throw Error('lost')}
     if(scenario==='partial'){active={...active,partial:true};throw Error(msg('api.migration_partial'))}
@@ -445,7 +469,12 @@ async function verify(lang,width){
   check(!previews.includes('B')&&!!$('[name=scopes]'),'replacement implicitly previewed')
   await mount();scenario='partial';await confirm()
   check(!!$('[name=scopes]')&&$('form').textContent.includes(msg('api.migration_partial')),'partial apply cannot preview')
-  await mount();scenario='';await confirm()
+  await mount();scenario='password';await confirm()
+  check(!!$('[name=password]')&&!$('[name=password]').value&&$('[role=alert]').textContent===msg('api.password_wrong'),'wrong password discarded the migration preview')
+  scenario=''
+  if($('[name=password]')){
+   $('[name=password]').value='correct';await click('form [type=submit]')
+  }
   check(!!$('[data-move=reloadSettings]')&&$('[role=status]').innerText.includes(msg('move.result')),'lost applied result')
   if($('[data-move=reloadSettings]'))await click('[data-move=reloadSettings]')
   check(reloads===2&&applied===3&&!$('[data-move=reloadSettings]'),'settings retry repeated apply')

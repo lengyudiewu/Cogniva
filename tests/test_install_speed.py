@@ -111,6 +111,7 @@ class IncrementTest(unittest.TestCase):
         self.assertEqual((self.root/"web/app.js").read_text(),"changed")
         self.apply("rollback")
         self.assertEqual((self.root/"web/app.js").read_text(),"old")
+        self.assertFalse(list((self.root/".local/updates").glob("*/.reload-pending")))
 
     def test_service_failure_restores_all(self):
         (self.new/"app.py").write_text("# after")
@@ -123,6 +124,7 @@ class IncrementTest(unittest.TestCase):
         self.assertEqual(self.events,[set(),{"web"},{"web"}])
         self.assertEqual((self.root/"web/app.js").read_text(),"old")
         self.assertEqual((self.root/"app.py").read_text(),"# initial")
+        self.assertFalse(list((self.root/".local/updates").glob("*/.reload-pending")))
 
     def test_local_changes_preserved(self):
         self.build()

@@ -50,7 +50,7 @@ window.ResourceAPI=(()=>{
     <label class="assetSearch">${icon('search',16)}<input type="search" aria-label="${searchLabel}" placeholder="${searchLabel}"></label>
     <select name="group" aria-label="${t('groups')}"><option value="">${msg('lib.all')}</option></select>
     ${avatar?'':`<select name="type" aria-label="${t('type')}">${['',...types].map(type=>`<option value="${type}">${t(type||'allTypes')}</option>`).join('')}</select>`}
-    <div class="assetControls">${ResourceUI.controls(view)}</div>
+    <div class="assetControls">${ResourceUI.controls()}</div>
    </div>
    <div class="assetResults"><div class="assetGrid"><div class="assetUploads"></div><div class="assetItems"></div></div>
    <p class="assetEmpty" role="status"></p><button type="button" class="link assetMore" data-action="list-retry" hidden>${t('retry')}</button><button type="button" class="link assetMore" data-action="more" hidden>${t('pickerMore')}</button></div>
@@ -63,6 +63,7 @@ window.ResourceAPI=(()=>{
   const grid=find('.assetItems'),queue=find('.assetUploads'),note=find('.assetStatus')
   const group=find('[name=group]'),type=find('[name=type]'),search=find('[type=search]')
   const drop=find('.assetDrop'),fileInput=find('[type=file]'),use=find('[data-action=use]')
+  const browse=find('[data-action=browse]'),closers=dialog.querySelectorAll('[data-action=close]')
   let items=[],tags=new Map(),chosen=null,limit=48,loading=false,loadError='',selecting=false
   let dragCount=0,uploading=false,listVersion=0
   const waiting=[]
@@ -71,9 +72,15 @@ window.ResourceAPI=(()=>{
   const eligible=f=>!f.gone&&(!avatar||f.type==='image'&&avatarType.test(f.name)&&f.bytes<=avatarLimit)
   const picked=()=>items.find(f=>f.id===chosen&&eligible(f))
   function showSelection(){
-   use.disabled=selecting||!picked()
-   note.textContent=picked()?.name||''
-   for(const button of grid.querySelectorAll('[data-id]'))button.setAttribute('aria-pressed',Number(button.dataset.id)===chosen)
+   const item=picked()
+   use.disabled=uploading||selecting||!item
+   browse.disabled=selecting
+   for(const button of closers)button.disabled=uploading
+   note.textContent=uploading?msg('ui.working_2'):selecting?t('loading'):item?.name||''
+   for(const button of grid.querySelectorAll('[data-id]')){
+    button.disabled=selecting
+    button.setAttribute('aria-pressed',Number(button.dataset.id)===chosen)
+   }
   }
   function draw(){
    const q=search.value.trim().toLocaleLowerCase(locale)
@@ -85,7 +92,7 @@ window.ResourceAPI=(()=>{
     <span class="assetMeta"><strong>${esc(f.name)}</strong><small>${size(f.bytes)}</small></span><span class="assetSelected">${icon('check',13)}</span>
    </button>`).join('')
    const empty=find('.assetEmpty')
-   empty.hidden=!!files.length||!!queue.children.length
+   empty.hidden=!loadError&&(!!files.length||!!queue.children.length)
    empty.textContent=loading?t('loading'):loadError||t(q||group.value||type?.value?'noMatch':'empty')
    find('[data-action=more]').hidden=files.length<=limit
    find('[data-action=list-retry]').hidden=!loadError||loading
@@ -121,6 +128,7 @@ window.ResourceAPI=(()=>{
   })
   const close=()=>{if(dialog.open)dialog.close()}
   parent.addEventListener('close',close,{once:true})
+  dialog.oncancel=e=>{if(uploading)e.preventDefault()}
   dialog.onclose=()=>{
    parent.removeEventListener('close',close)
    for(const source of urls)URL.revokeObjectURL(source)
@@ -131,6 +139,7 @@ window.ResourceAPI=(()=>{
    const f=picked()
    if(!f||selecting)return
    selecting=true;showSelection()
+   let failure
    try{
     let blob
     if(avatar){
@@ -140,8 +149,14 @@ window.ResourceAPI=(()=>{
     }
     if(!dialog.open||!parent.open)return
     close();await onSelect(f,blob)
-   }catch(err){if(dialog.open)note.textContent=err.message}
-   finally{selecting=false;use.disabled=!picked()}
+   }catch(err){failure=err.message}
+   finally{
+    selecting=false
+    if(dialog.open){
+     showSelection()
+     if(failure)note.textContent=failure
+    }
+   }
   }
   function release(entry){
    if(entry.source&&urls.delete(entry.source))URL.revokeObjectURL(entry.source)
@@ -166,6 +181,7 @@ window.ResourceAPI=(()=>{
   async function drain(){
    if(uploading)return
    uploading=true
+   showSelection()
    let savedAny=false
    while(dialog.open&&waiting.length){
     const entry=waiting.shift()
@@ -199,9 +215,13 @@ window.ResourceAPI=(()=>{
     }
    }
    uploading=false
-   if(savedAny&&dialog.open)await refresh()
+   if(dialog.open){
+    showSelection()
+    if(savedAny)await refresh()
+   }
   }
   function enqueue(files){
+   if(selecting||!files.length)return
    for(const file of files){
     const row=document.createElement('article')
     row.className='assetUpload'
@@ -216,14 +236,15 @@ window.ResourceAPI=(()=>{
     const [retry,remove]=entry.actions.querySelectorAll('button')
     retry.onclick=()=>{
      entry.actions.hidden=true
-     update(entry,null,'idle',t('sending'))
+     update(entry,null,'idle',t('pendingUpload'))
      waiting.push(entry);drain()
     }
     remove.onclick=()=>{release(entry);draw()}
     queue.append(row)
-    update(entry,null,'idle',t('sending'))
+    update(entry,null,'idle',t('pendingUpload'))
     waiting.push(entry)
    }
+   find('.assetResults').scrollTop=0
    drain();draw()
   }
   dialog.onclick=e=>{

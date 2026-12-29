@@ -17,7 +17,7 @@ fn selected_directory() {
         assert_eq!(ro, mode);
         assert_eq!(
             registration(&roots, ro),
-            json!({"roots":[root],"team":false,"readOnly":mode})
+            json!({"roots":[root],"team":false,"readOnly":mode,"memoryVersion":1})
         );
     }
     assert!(args(&["--project", &root]).unwrap().1);

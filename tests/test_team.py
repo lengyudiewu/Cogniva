@@ -70,6 +70,28 @@ class Collaboration(unittest.TestCase):
                 pc.side_effect=[current,dict(response,**bad,id=str(uuid.uuid4()))]
                 with self.assertRaises((cloud.Problem,ValueError)):delegate()
 
+    def test_result_reads_known_child_after_parent_finishes(self):
+        actor=dict(company="lab",agent="codex")
+        parent,run,child=(str(uuid.uuid4()) for _ in range(3))
+        args=dict(member="hermes",task="Check a detail",parent="current")
+        root=dict(id=parent,companyId="lab",assigneeAgentId="codex",createdByAgentId="hermes",
+                  status="in_progress",checkoutRunId=run)
+        issue=dict(id=child,identifier="LAB-1",companyId="lab",createdByAgentId="codex",assigneeAgentId="hermes",
+                   parentId=parent,description=args["task"],title=args["task"],status="todo")
+        self.db.execute("INSERT INTO jobs(id,origin,state,issue,run) VALUES('parent','team','working',?,?)",
+                        (parent,run))
+        with patch.object(team,"vault",return_value=actor), \
+                patch.object(team,"members",return_value=[dict(id="hermes")]), \
+                patch.object(desktop,"pc",side_effect=[root,issue]) as pc:
+            self.assertEqual(team.execute(self.db,"codex","delegate",args)["issue"],child)
+            self.db.execute("UPDATE jobs SET state='done' WHERE id='parent'")
+            pc.reset_mock()
+            pc.side_effect=[dict(issue,status="in_progress"),[dict(authorAgentId="hermes",body="Checked")]]
+            self.assertEqual(team.execute(self.db,"codex","result",dict(issue=child)),
+                             dict(status="in_progress",replies=["Checked"]))
+            self.assertEqual([call.args for call in pc.call_args_list],
+                             [(actor,"issues/"+child),(actor,"issues/"+child+"/comments?order=asc")])
+
     def test_finish_checks_identity_before_and_after(self):
         key,run=str(uuid.uuid4()),str(uuid.uuid4())
         source=dict(id=key,companyId="lab",assigneeAgentId="hermes",checkoutRunId=run,status="in_progress")

@@ -1,5 +1,6 @@
 """Offline contracts for owner, direct assistant work and delegated work."""
 import os, sqlite3, sys, tempfile, unittest, uuid
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 sys.path[:0]=[str(Path(__file__).resolve().parents[1]/"ops")]
@@ -154,6 +155,65 @@ class Receipts(unittest.TestCase):
                 self.assertEqual(cloud.handle(self.db,"state",dict(provider=role))["phase"],"ready")
                 self.db.execute("pragma query_only=off")
                 self.assertEqual(self.db.execute("SELECT runner_origin FROM external_members").fetchone()[0],"old")
+    def test_port_override_verification_survives_restart(self):
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        domain=root/"domain"
+        domain.write_text(self.origin,encoding="ascii")
+        os.utime(domain,(1780000000,1780000000))
+        def stamp(seconds):
+            return datetime.fromtimestamp(seconds,timezone.utc).isoformat()
+        def state(role):
+            self.db.execute("PRAGMA query_only=ON")
+            try:return cloud.handle(self.db,"state",dict(provider=role))["phase"]
+            finally:self.db.execute("PRAGMA query_only=OFF")
+        binding=self.info["binding"]
+        with patch.multiple(cloud.public_site,ROOT=root,ENABLED=True,ORIGIN=self.origin), \
+                patch.dict(os.environ,COGNIVA_HTTPS_PORT="8443"):
+            cloud.link_schema(self.db)
+            for role,op in (("dot","event-test"),("grok","verify")):
+                with self.subTest(role=role):
+                    params=dict(provider=role,bot=self.agent,binding=self.binding,revision=1)
+                    self.db.execute("""UPDATE external_members
+                                     SET kind=?,runner_origin=?,runner_binding=?,runner_test_started=NULL""",
+                                    (role,self.origin,self.binding))
+                    self.db.commit()
+                    self.info["resourceUrl"]=self.origin+":8443/mcp/runner"
+                    if role=="dot":
+                        binding["readyAt"]=stamp(1789999999)
+                        proof,field=binding,"readyAt"
+                    else:
+                        binding.update(providerKind="grok_bot",routine=dict(bindingId=self.binding,
+                            configured=True,revision=1,verified=True,verifiedAt=stamp(1789999999)))
+                        proof,field=binding["routine"],"verifiedAt"
+                    writes=[]
+                    def native(path,data=None,method=None):
+                        if data is None:return self.board(path)
+                        self.assertTrue(path.endswith("/"+op))
+                        self.assertEqual(data["bindingId"],self.binding)
+                        writes.append(path)
+                        return {"status":"pending"}
+                    with patch.object(cloud,"management",return_value=(self.prefix,native)), \
+                            patch.object(cloud,"_started",1790000000), \
+                            patch.object(cloud.time,"time",return_value=1790000001):
+                        self.assertEqual(state(role),"reconnect")
+                        self.assertEqual(cloud.handle(self.db,op,params)["phase"],"reconnect")
+                        self.assertEqual(len(writes),1)
+                    proof[field]=stamp(1790000002)
+                    for started in (1790000000,1790000003):
+                        with patch.object(cloud,"_started",started), \
+                                patch.object(cloud.time,"time",return_value=1790000004):
+                            self.assertEqual(state(role),"ready")
+                    binding["id"]=uid()
+                    if role=="grok":binding["routine"]["bindingId"]=binding["id"]
+                    self.assertEqual(state(role),"reconnect")
+                    binding["id"]=self.binding
+                    if role=="grok":binding["routine"]["bindingId"]=self.binding
+                    with patch.dict(os.environ,COGNIVA_HTTPS_PORT="9443"), \
+                            patch.object(cloud,"_started",1790000005), \
+                            patch.object(cloud.time,"time",return_value=1790000006):
+                        self.info["resourceUrl"]=self.origin+":9443/mcp/runner"
+                        self.assertEqual(state(role),"reconnect")
+            self.assertEqual(domain.read_text(encoding="ascii"),self.origin)
     def test_latest_run_replaces_progress_not_late_old_round(self):
         key=self.send()["id"]
         self.send("Update",id=key)
@@ -225,11 +285,35 @@ class Receipts(unittest.TestCase):
         self.lose=True
         with self.assertRaises(TimeoutError):team.execute(self.db,"hermes","delegate",args)
         key=next(iter(self.rows))
-        self.assertEqual(team.execute(self.db,"hermes","delegate",args)["issue"],key)
+        for mode in ({},{"mode":"check"}):
+            cut=len(self.calls)
+            with self.assertRaisesRegex(cloud.Problem,"api.member_unconfirmed"):
+                team.execute(self.db,"hermes","delegate",{**args,**mode})
+            self.assertFalse(any(body is not None for _,body,_ in self.calls[cut:]))
+        self.assertEqual(team.execute(self.db,"hermes","delegate",dict(args,mode="execute"))["issue"],key)
         self.assertEqual(len(self.rows),1)
+        native=[body for path,body,_ in self.calls if path==self.prefix+"issues"]
+        self.assertEqual([body["idempotencyKey"] for body in native],["delegate-"+args["requestId"]]*2)
+        cut=len(self.calls)
+        self.assertEqual(team.execute(self.db,"hermes","delegate",dict(args,mode="check"))["issue"],key)
+        self.assertEqual(self.calls[cut:],[(f"issues/{key}",None,self.actor)])
         self.assertEqual(team.execute(self.db,"hermes","result",dict(issue=key))["status"],"todo")
         self.rows[key]["assigneeAgentId"]=uid()
         with self.assertRaises(ValueError):team.execute(self.db,"hermes","result",dict(issue=key))
+
+    def test_delegate_check_does_not_send_a_reserved_but_undispatched_request(self):
+        args=dict(member=self.agent,task="pending",requestId=uid())
+        with self.assertRaisesRegex(cloud.Problem,"api.member_unconfirmed"):
+            team.execute(self.db,"hermes","delegate",dict(args,mode="check"))
+        self.assertFalse(self.db.execute("SELECT 1 FROM member_requests").fetchone())
+        cloud.reserve(self.db,args["requestId"],"delegate",self.company,self.actor,self.agent,args["task"])
+        for mode in ({},{"mode":"check"}):
+            with self.assertRaisesRegex(cloud.Problem,"api.member_unconfirmed"):
+                team.execute(self.db,"hermes","delegate",{**args,**mode})
+        self.assertFalse(self.calls)
+        self.assertFalse(self.rows)
+        self.assertTrue(team.execute(self.db,"hermes","delegate",dict(args,mode="execute"))["issue"])
+        self.assertEqual(len(self.rows),1)
 
     def test_nonmanaged_dot_rejects_foreign_runner_and_stale_binding(self):
         with self.assertRaises(cloud.Problem):self.send(binding=uid())

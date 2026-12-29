@@ -201,13 +201,13 @@ class Guards(unittest.TestCase):
             form=dict(kind="knowledge",text="example",title="demo",version="3")
             if editing:form["uri"]=uri
             failures=[old,TimeoutError()] if editing else [TimeoutError()]
-            with patch.object(knowledge,"Client",return_value=client),                  patch.object(knowledge,"create_document") as create,                  patch.object(knowledge,"check_document"),                  patch.object(knowledge,"detail",side_effect=failures),                  patch.object(autolearn,"submit") as submit:
+            with patch.object(knowledge,"Client",return_value=client),                  patch.object(knowledge,"create_document") as create,                  patch.object(knowledge,"check_document"),                  patch.object(knowledge,"detail",side_effect=failures),                  patch.object(autolearn,"defer") as submit:
                 result=knowledge.handle(self.db,"save",form)
                 self.assertEqual(result,dict(uri=uri,role="owner",readPending=True))
                 self.assertEqual(create.call_count,int(not editing))
                 self.assertEqual(client.write.call_count,int(editing))
                 submit.assert_called_once()
-        with patch.object(knowledge,"Client",return_value=client),              patch.object(knowledge,"create_document",side_effect=TimeoutError()),              patch.object(autolearn,"submit") as submit:
+        with patch.object(knowledge,"Client",return_value=client),              patch.object(knowledge,"create_document",side_effect=TimeoutError()),              patch.object(autolearn,"defer") as submit:
             with self.assertRaises(TimeoutError):
                 knowledge.handle(self.db,"save",dict(kind="knowledge",text="example",title="demo"))
             submit.assert_not_called()

@@ -42,9 +42,10 @@
 .hDialog .hText small,.hDialog .hNotice,.hDialog .hReview{overflow-wrap:anywhere;white-space:normal}
 .hDash .hNotice{display:block;white-space:normal}
 .hDash .summary .hReview{max-width:100%;white-space:normal;height:auto;overflow-wrap:anywhere}
+.hDash .summary>.row{flex-wrap:wrap}
 .hDash .summary>.hLines{min-height:0;overflow:auto}
 .hBillButton>span{min-width:0;overflow:hidden}
-.hBillButton small{font-size:12px;white-space:nowrap}
+.hBillButton small{display:block;font-size:12px;line-height:1.15;white-space:normal}
 .hDash .hBillButton b,.hDash .hBillButton strong{font-size:clamp(16px,1.4vw,21px);display:block;margin:4px 0 0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;line-height:1.35}
 .hDash .hBillButton b{font-size:13px;font-weight:500}
 .hBars{display:flex;gap:2px;border-radius:6px;overflow:hidden;margin-top:7px;min-height:5px}

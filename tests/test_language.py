@@ -1,5 +1,7 @@
 """Locale files must be complete for shipped languages. Additional packs can fall back."""
 import json
+from contextlib import nullcontext
+from io import BytesIO
 import re
 import sys
 from pathlib import Path
@@ -7,7 +9,8 @@ import unittest
 from unittest.mock import patch
 
 root = Path(__file__).resolve().parents[1]
-sys.path.insert(0,str(root/"ops"))
+sys.path[:0]=[str(root/"ops"),str(root)]
+import app
 import i18n
 
 class LanguageTests(unittest.TestCase):
@@ -38,5 +41,23 @@ class LanguageTests(unittest.TestCase):
         data={"tasks":[{"state":"done","answer":"已停止"},{"state":"stopped","answer":"已停止"}]}
         i18n.present("en","/api/codex/status",data)
         self.assertEqual([t["answer"] for t in data["tasks"]],["已停止","Stopped"])
+
+    def test_workbench_read_failure_does_not_blame_channel_credentials(self):
+        with patch.object(app.public_site,"ENABLED",False),patch.object(app,"ORIGIN","https://workspace.invalid"), \
+             patch.object(app,"connect",return_value=nullcontext(None)),patch.object(app,"current",return_value={"started":1}), \
+             patch.object(app.studio,"handle",side_effect=TimeoutError):
+            for lang in ("en","zh-CN"):
+                for action,code in (("chat-read","api.service"),("bind","api.channel_failed")):
+                    with self.subTest(lang=lang,action=action):
+                        raw=b'{"id":"fixture"}'
+                        env=dict(REQUEST_METHOD="POST",PATH_INFO="/api/studio/"+action,HTTP_HOST="workspace.invalid",
+                                 HTTP_X_COGNIVA_PROTOCOL="https",HTTP_X_COGNIVA="1",CONTENT_TYPE="application/json",
+                                 CONTENT_LENGTH=str(len(raw)),HTTP_ACCEPT_LANGUAGE=lang)
+                        env["wsgi.input"]=BytesIO(raw)
+                        statuses=[]
+                        result=json.loads(b"".join(app.app(env,lambda status,headers:statuses.append(status))))
+                        self.assertEqual(statuses,["503 Service Unavailable"])
+                        self.assertEqual(result["code"],code)
+                        self.assertEqual(result["error"],i18n.text(lang,code))
 
 

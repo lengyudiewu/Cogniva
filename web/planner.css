@@ -59,7 +59,7 @@
 .calActions,.calFoot{flex-wrap:wrap}
 .calActions{margin-top:16px}
 .calFoot:not(:empty){border-top:1px solid var(--line);padding:15px 24px 18px;position:sticky;bottom:-20px;background:#fff;margin:22px -24px -20px;z-index:2}
-.calFoot .aIcon[data-plan=remove]{margin-right:auto;color:#bc4134}
+.calFoot .aIcon:is([data-plan=remove],[data-plan=discard]){margin-right:auto;color:#bc4134}
 .calDanger{background:#b73b35;color:white}
 .calForm>label,.calForm section>label,.calForm legend,.calForm .calDuo label{margin:15px 0 0}
 .calForm .calDuo label,.calForm [data-repeat]>label{margin-top:15px}

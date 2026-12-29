@@ -473,7 +473,7 @@ def prepare_services(images, fresh):
         tasks=[
             (label("凭证与知识库","Workspace") if fresh else label("凭证服务","Credentials"),
              ("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","bootstrap" if fresh else "vault")),
-            (label("资料导入","Archive import"),("up","-d","archive-import")),
+            (label("启动资料导入服务","Start archive import service"),("up","-d","archive-import")),
         ]
         if not fresh:
             tasks.append((label("助手和工作台","Assistant & web"),("up","-d","assistant","web")))

@@ -33,6 +33,7 @@ def run():
             except studio.Issue as e:assert str(e)=="api.object_denied"
             else:raise AssertionError("capture without permission")
         def wait_for(count):
+            db.commit()  # Release the simulated device request before waiting for OpenViking.
             until=time.monotonic()+120
             while time.monotonic()<until:
                 page=knowledge.handle(db,"list",dict(role="archive",shelf="sessions",size="100"))

@@ -59,7 +59,11 @@ window.Portal=(()=>{
   el.setAttribute('aria-label',title)
   el.innerHTML=`<div class="hDialogTop">${prev?sym(prev,t('back'),'prev'):''}<h2>${s(title)}</h2>${sym('close',t('close'))}</div><div class="hDialogBody">${body}</div><p role="alert" class="hAlert" hidden></p>`
   el.onclose=()=>{if(modal===el)close()}
-  el.onclick=e=>{if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)close()}}
+  el.onclick=e=>{
+   if(e.target!==el)return
+   const r=el.getBoundingClientRect()
+   if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.querySelector('[data-hub=close]')?.click()
+  }
   el.onchange=e=>change(e.target).catch(warn)
   document.body.append(el);el.showModal()
   return el.querySelector('.hDialogBody')
@@ -287,8 +291,6 @@ window.Portal=(()=>{
   }
   host.innerHTML=cfg.cards.map(viewCard).join('')
   if(saved&&$('#health'))$('#health').innerHTML=saved
-  const h=dash.people.find(p=>p.role==='hermes')
-  connectionState={online:!!h&&h.status!=='offline',failed:h?.status==='offline'}
   drawMembers()
   if(draft)host.querySelectorAll('[data-card]>:not(.hEditBar,.hResizer)').forEach(el=>el.inert=true)
   $('.hHead .hubControls').innerHTML=(dash.partial||dash.missing.length?`<small>${t('partial')}</small>`:'')+(draft?
@@ -351,6 +353,7 @@ window.Portal=(()=>{
   const form=body.querySelector('form')
   form.panelChanged=()=>form.querySelector('select').value!==(draft.sizes[k]||'auto')||
    !!form.elements.count&&+form.elements.count.value!==limit(k)
+  protectDraft(body.closest('dialog'),'[data-hub=close]',form.panelChanged,close)
   form.applyPanel=()=>{
    if(!form.reportValidity())return false
    const width=form.querySelector('select').value
@@ -420,18 +423,21 @@ window.Portal=(()=>{
    <div id="hPlans">${expanded.rates.plans.map(plan).join('')}</div>
    <p class="hNotice">${t('allocate')}</p>
    <div class="hubControls">${act('newPlan',t('newPlan'),'plus')}<button class="aBtn isBlue" type="submit">${t('save')}</button></div></form>`,'hMedium','breakdown')
-  body.querySelector('form').onsubmit=async e=>{
-   e.preventDefault()
-   const form=e.target
-   const prices={exchange:+form.elements.exchange.value,plans:[...form.querySelectorAll('fieldset')].map(f=>({
+  const form=body.querySelector('form')
+  const prices=()=>({exchange:+form.elements.exchange.value,plans:[...form.querySelectorAll('fieldset')].map(f=>({
     label:f.elements.label.value.trim(),fee:+f.elements.fee.value,start:f.elements.start.value,end:f.elements.end.value,
     members:[...f.querySelectorAll('[name=member]:checked')].map(r=>r.value)
-   }))}
-   e.stopPropagation()
+  }))})
+  const initial=JSON.stringify(prices())
+  protectDraft(body.closest('dialog'),'[data-hub=close],[data-hub=breakdown]',
+   ()=>!form.inert&&JSON.stringify(prices())!==initial,
+   event=>event.type==='click'&&event.target.closest('[data-hub=breakdown]')?breakdown(false):close())
+  form.onsubmit=async e=>{
+   e.preventDefault();e.stopPropagation()
    if(form.inert)return
    form.inert=true
    try{
-    await call('prices',{value:JSON.stringify(prices)})
+    await call('prices',{value:JSON.stringify(prices())})
     if($('.hCost'))updateBill()
     if(body.isConnected)await breakdown(false,true)
    }catch(err){if(body.isConnected)warn(err)}
@@ -530,14 +536,17 @@ window.Portal=(()=>{
     ${task.document&&!b?.closest('.aArticle')?act('readEdition',msg('cal.openArticle'),'book',task.document,'tint'):''}</div>
    ${replies}${kin}<div class="hChildren"></div></article>`
   const target=body.querySelector('.hChildren')
+  let childrenSeq=0
   function children(data,page,size){
    if(!target.isConnected)return
    target.innerHTML=data.items===null?'<small>'+t('busyLater')+'</small>':data.items.length?`<h3>${t('children')}</h3><div class="hLines">${data.items.map(r=>line(r)).join('')}</div>${Library.pager({page,size,data},true)}`:''
    Library.bindPages(target,async(p,n)=>{
+    const seq=++childrenSeq
+    const live=()=>target.isConnected&&seq===childrenSeq
     try{
      const next=await call('children',{id,page:p,size:n})
-     if(target.isConnected){children(next,p,n);target.scrollIntoView({block:'nearest'})}
-    }catch(e){if(target.isConnected)warn(e)}
+     if(live()){children(next,p,n);target.scrollIntoView({block:'nearest'})}
+    }catch(e){if(live())warn(e)}
    })
   }
   children({items:task.children,more:task.more},1,10)
@@ -775,7 +784,7 @@ window.Portal=(()=>{
   }
   return results('',false)
  }
- async function results(q,stars){
+ async function results(q,stars,retrying=false){
   const box=modal?.querySelector('.hFound')
   if(!box)return
   const id=++searchSeq
@@ -783,32 +792,49 @@ window.Portal=(()=>{
   const holder=modal.querySelector('[data-hub=saved]')
   holder.setAttribute('aria-pressed',String(stars))
   modal.querySelector('.hSearchInput input').placeholder=t(stars?'findSaved':'searchTip')
-  searchMap=[]
-  box.innerHTML=busy()
-  if(!stars)await ensureModelRoles()
-  if(id!==searchSeq||!box.isConnected)return
-  const quick=workEntries().filter(it=>it.name.toLowerCase().includes(q.toLowerCase()))
   let info={}
+  const more=(type,items)=>stars&&info[type]>items.length?act('all-saved',t('allSaved',{n:info[type]}),'forward',type,'hShowAll'):''
+  const group=(type,items,label,glyph)=>!items?.length?'':`<h3>${t(label)}${more(type,items)}</h3>${items.map(r=>{
+   const index=searchMap.push({type,r})-1
+   const name=r.name||r.title||r.number||r.id
+   const persona=r.persona||'personal'
+   const sameTitle=type==='chats'&&items.some(other=>other.title===name&&(other.persona||'personal')!==persona)
+   const alias=type==='people'&&r.name!==r.platform?' · '+r.platform:sameTitle?' · '+t(persona==='workbench'?'workbench':'personal'):''
+   const origin=type==='library'?Library.archiveSource(r,items):''
+   return act('open-found',origin?origin+' · '+name:name+alias,glyph||r.target,index,'hHit')
+  }).join('')}`
+  if(!retrying){
+   searchMap=[]
+   box.innerHTML=`<div data-search-quick></div><div data-search-results>${busy()}</div>`
+   box.scrollTop=0
+  }
+  const quick=box.querySelector('[data-search-quick]')
+  const resultsBox=box.querySelector('[data-search-results]')
+  if(retrying)resultsBox.innerHTML=busy()
+  if(!stars&&!retrying){
+   await ensureModelRoles()
+   if(id!==searchSeq||!box.isConnected)return
+   quick.innerHTML=group('go',workEntries().filter(it=>it.name.toLowerCase().includes(q.toLowerCase())),'quick','forward')
+  }
   if(stars){
-   box.innerHTML=busy()
    const lists=await Promise.allSettled([api('knowledge/list',{role:'owner',shelf:'stars',query:q,size:'10'}),api('cabinet/list',{filter:'stars',query:q,size:'10'})])
    info={knowledge:lists[0].value?.items,credentials:lists[1].value?.items,missing:[],
          library:lists[0].value?.total,lock:lists[1].value?.total}
    if(lists[0].status==='rejected')info.missing.push('OpenViking')
    if(lists[1].status==='rejected')info.missing.push('OpenBao')
-  }else if(q)info=await call('search',{q}).catch(()=>({missing:[t('search')]}))
+  }else if(q){
+   try{info=await call('search',{q})}
+   catch(e){
+    if(id===searchSeq&&box.isConnected)resultsBox.innerHTML=`<div role="alert">${fail(e,'search-retry')}</div>`
+    return
+   }
+  }
   if(id!==searchSeq||!box.isConnected)return
-  const more=(type,items)=>stars&&info[type]>items.length?act('all-saved',t('allSaved',{n:info[type]}),'forward',type,'hShowAll'):''
-  const group=(type,items,label,glyph)=>!items?.length?'':`<h3>${t(label)}${more(type,items)}</h3>${items.map(r=>{
-   const index=searchMap.push({type,r})-1
-   const alias=type==='people'&&r.name!==r.platform?' · '+r.platform:''
-   return act('open-found',(r.name||r.title||r.number||r.id)+alias,glyph||r.target,index,'hHit')
-  }).join('')}`
-  box.scrollTop=0
-  box.innerHTML=((stars?'':group('go',quick,'quick','forward'))+group('people',info.people,'personFound','team')+group('chats',info.chats,'conversation','chat')+
-   group('sessions',info.sessions,'codex','book')+group('tasks',info.tasks,'tasks','doc')+
-   group('library',info.knowledge,'knowledge','book')+group('lock',info.credentials,'credentials','lock')||
-   empty(t(info.missing?.length?'pendingData':'nothing'),'search'))+(info.missing?.length?`<small>${t('partial')} · ${s(info.missing.join(' · '))}</small>`:'')
+  const found=group('people',info.people,'personFound','team')+group('chats',info.chats,'conversation','chat')+
+   group('sessions',info.sessions,'codex','book')+group('library',info.archives,'codexArchives','book')+group('tasks',info.tasks,'tasks','doc')+
+   group('library',info.knowledge,'knowledge','book')+group('lock',info.credentials,'credentials','lock')
+  resultsBox.innerHTML=(found||(!quick.childElementCount?empty(t(info.missing?.length?'pendingData':'nothing'),'search'):''))+
+   (info.missing?.length?`<small>${t('partial')} · ${s(info.missing.join(' · '))}</small>`:'')
  }
  async function navigate(dest){
   if(dest!=='chat')return showPanel(dest)
@@ -922,6 +948,11 @@ window.Portal=(()=>{
    case 'resume':return resumeProfile()
    case 'earlier-records':return earlier()
    case 'search':return search()
+   case 'search-retry':{
+    const input=modal.querySelector('.hSearchInput input')
+    if(document.activeElement===b)input.focus({preventScroll:true})
+    return results(input.value.trim(),false,true)
+   }
    case 'saved':return results(modal.querySelector('input').value.trim(),b.getAttribute('aria-pressed')!=='true')
    case 'all-saved':{
     const q=modal.querySelector('.hSearchInput input').value.trim()

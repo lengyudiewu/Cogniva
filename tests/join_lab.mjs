@@ -57,13 +57,14 @@ function fixture(requireNavigation){
  const bots=[first,second].map(id=>({id,name:'Same'}))
  let paperclip=true,target,answer='',multiple=false
  let previewAgent='wrong',dot={phase:'pairing',agent:'a',binding:'b',hasGuide:true},grok={phase:'new'},qr=0,fail=false,connected=false,checkError=false
- let disconnect,recover
+ let disconnect,recover,pcStatusError=false,firstReadFailed=false,secondReadFailed=false
  window.onerror=m=>problems.push(m)
  window.onunhandledrejection=e=>problems.push(e.reason.message)
  window.fetch=async(url,options={})=>{
   const name=url.slice(5),data=JSON.parse(options.body||'{}')
   calls.push(name)
   const ok=(data,status=200)=>new Response(JSON.stringify(data),{status})
+  const grokReadError=agent=>ok({phase:'error',agent,name:'Same',bots,reason:'api.paperclip_read'})
   switch(name){
    case 'dot-mcp/requests/fixture-request':return ok({id:'fixture-request',agentConnection:true,clientName:'Client',redirectOrigin:'https://example.invalid'})
    case 'dot-mcp/requests/fixture-request/dot-pairing/preview':return ok({providerKind:multiple?'grok_bot':'openai_dot',agent:{id:previewAgent,name:'Fixture'},company:{name:'Test'},permissions:'read '.repeat(480),accessDuration:'limited'})
@@ -91,7 +92,7 @@ function fixture(requireNavigation){
     return ok(target)
    case 'members/routine':
     requests.push({bot:data.bot,binding:data.binding})
-    if(requests.length===1)return ok({error:'Save failed'},503)
+    if(requests.length===1)return grokReadError(second)
     target={...target,phase:'verify',revision:4}
     return ok(target)
    case 'members/verify':
@@ -100,10 +101,12 @@ function fixture(requireNavigation){
    case 'codex/approve':return ok({error:'Pairing expired'},409)
    case 'members/state':
     if(data.provider==='dot')return ok(dot)
+    if(secondReadFailed&&data.bot===second)return grokReadError(second)
     if(target&&data.bot===second)return ok(target)
+    if(firstReadFailed&&(!data.bot||data.bot===first))return grokReadError(first)
     return fail?ok({error:'Offline'},503):ok(grok)
    case 'members/guide':return ok({...(data.bot===second?target:dot),code:'sample',endpoint:'https://example.invalid/mcp',expires:new Date(Date.now()+90000)})
-   case 'codex/status':return ok(pc)
+   case 'codex/status':return pcStatusError?ok({error:'Unavailable'},503):ok(pc)
    case 'checks':return checkError?ok({error:'Check failed'},503):ok({database:true,web:true,openbao:true,paperclip,openviking:true,...(account.assistant.active?{assistant:!account.assistant.channels.telegram||connected}:{})})
    case 'finish':account.step='home';return ok({})
    default:return ok({})
@@ -134,8 +137,11 @@ function fixture(requireNavigation){
    await click('#authPanel button.primary')
    assert(get('#authPanel [role=alert]').textContent==='Invalid fixture'&&get('[name=user]').value==='123','keep fields')
    await click('[data-x=cancelBind]')
+   assert(get('.confirmBox').open,'confirm discarding the unsaved channel form')
+   await click('.confirmBox [value=yes]')
    await click('[data-x=done]')
    assert(!get('.enrollGrid section:first-child').querySelector('button'),'managed')
+   assert(!memberGrid(true).includes('data-desk="probe"'),'no duplicate probe during initial detection')
    assert(document.documentElement.scrollWidth<=innerWidth,'width')
    if(window.openSiteSettings){
     const start=calls.length
@@ -183,13 +189,39 @@ function fixture(requireNavigation){
     await load()
    }
    await click('[data-desk=guide]')
+   assert(!document.querySelector('#cxBinding [data-desk=probe-pc],[data-platform=grok] [data-desk=probe]'),'unconnected members only offer connection')
    assert(get('#joinMode').value==='read'&&get('#joinScope').value==='current','scope')
-   pc.request={machine:'fixture',code:'123',projects:['demo'],readOnly:true}
+   const scope=get('#joinScope'),mode=get('#joinMode'),path=get('#joinPath'),instruction=get('#cxPromptText')
+   const swap=(el,value)=>{el.value=value;el.dispatchEvent(new Event('change'))}
+   swap(scope,'path')
+   path.value='Projects\\Example';path.dispatchEvent(new Event('input'))
+   assert(get('[data-desk=copy]').disabled&&!instruction.value,'relative project path cannot be copied')
+   path.value="D:\\Projects\\Owner's demo";path.dispatchEvent(new Event('input'))
+   assert(!get('[data-desk=copy]').disabled&&instruction.value.includes("'D:\\Projects\\Owner''s demo' --read-only"),'absolute project path and access in the preview')
+   swap(mode,'write')
+   assert(instruction.value.includes('--writable')&&!instruction.value.includes('--read-only'),'write scope updates the command preview')
+   swap(scope,'all');swap(mode,'read')
+   assert(instruction.value.includes('--all-projects --read-only')&&path.hidden,'whole-computer preview switches scopes without carrying a directory')
+   swap(scope,'current')
+   pc.request={machine:'fixture',code:'123',projects:['*'],allProjects:true,readOnly:true,memoryAvailable:true}
+   pc.memoryModel=true
    document.dispatchEvent(new Event('visibilitychange'));await pause()
    assert(get('[data-desk=approve]').dataset.id==='123'&&!calls.includes('codex/approve'),'explicit approval')
+   const memory='#cxBinding [name=memory]',importHistory='#cxBinding [name=historyImport]'
+   await click(memory);await click(importHistory)
+   pcStatusError=true
    const count=calls.length
    await click('[data-desk=probe-pc]')
-   assert(calls.slice(count).join()==='codex/status','single probe')
+   assert(calls.slice(count).join()==='codex/status'&&!document.querySelector(memory),'failed read, single probe')
+   pcStatusError=false
+   await click('[data-desk=probe-pc]')
+   assert(get(memory).checked&&get(importHistory).checked&&!calls.includes('codex/approve'),'restore draft for same request')
+   pc.request={...pc.request,code:'456'}
+   await syncDesk(true)
+   assert(!get(memory).checked&&!get(importHistory).checked,'replacement request has no choices from the previous one')
+   pc.request={...pc.request,code:'123'}
+   await syncDesk(true)
+   assert(!get(memory).checked&&!calls.includes('codex/approve'),'older request draft was discarded')
    await click('[data-platform=dot] [data-desk=cloud]')
    assert(get('#cloudGuide textarea').value.includes('example.invalid')&&!calls.includes('members/invite'),'reuse')
    dot={...dot,phase:'subscribe',hasGuide:false,subscribed:true}
@@ -197,6 +229,9 @@ function fixture(requireNavigation){
    get('[data-desk=event-test]')
    assert(!calls.includes('members/event-test'),'no implicit wake')
    await click('[data-desk=close]')
+   await click('[data-platform=grok] [data-desk=cloud]')
+   await click('[data-desk=close]')
+   assert(!document.querySelector('dialog[open]'),'pristine bot dialog closes directly')
    await click('[data-platform=grok] [data-desk=cloud]')
    get('#botRoute').value='named'
    get('#botRoute').dispatchEvent(new Event('change'))
@@ -207,8 +242,21 @@ function fixture(requireNavigation){
    assert(get('#botName').value==='Fixture','route keeps draft')
    await click('#cloudGuide [data-desk=cloud]')
    assert(get('#botName').value==='Fixture'&&get('#guideStatus').textContent,'preserve bot name')
+   get('#cxDialog').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:-1,clientY:-1}))
+   await pause()
+   await click('.confirmBox [value=cancel]')
+   assert(get('#botName').value==='Fixture','keep editing after backdrop close')
+   get('#cxDialog').dispatchEvent(new Event('cancel',{cancelable:true}))
+   await pause()
+   await click('.confirmBox [value=cancel]')
+   assert(get('#botName').value==='Fixture','keep editing after Escape')
+   await click('[data-desk=close]')
+   await click('.confirmBox [value=yes]')
+   await click('[data-platform=grok] [data-desk=cloud]')
+   assert(get('#botName').value==='','discard bot name on confirmed close')
    await click('[data-desk=close]')
    fail=true
+   await detect('grok')
    await click('[data-platform=grok] [data-desk=probe]')
    assert(get('[data-platform=grok] [role=alert]').textContent==='Offline','row error')
    fail=false;grok={phase:'routine',agent:'g',binding:'r',revision:1}
@@ -346,8 +394,14 @@ function fixture(requireNavigation){
    const viewBounds=get('#cxDialog').getBoundingClientRect()
    const stepBounds=get('#routineSteps').getBoundingClientRect()
    assert(stepBounds.width>0&&stepBounds.left>=viewBounds.left&&stepBounds.right<=viewBounds.right,'steps fit the dialog')
+   secondReadFailed=true
+   await click('#wakeRead')
+   assert(get('#hookKey').value==='fixture-only'&&get('#cloudError').textContent===msg('gw.readFail'),'failed refresh keeps the open routine draft')
    await click('#wakeSubmit')
-   assert(get('#wakeSubmit').hidden&&get('#cloudError').textContent,'ambiguous write blocks resend')
+   assert(!requests.length&&get('#hookKey').value==='fixture-only'&&get('#cloudError').textContent===msg('gw.readFail'),'failed preflight keeps draft without writing')
+   secondReadFailed=false
+   await click('#wakeSubmit')
+   assert(get('#wakeSubmit').hidden&&get('#hookKey').value==='fixture-only'&&get('#cloudError').textContent===msg('gw.saveFail'),'failed read after save keeps draft and blocks resend')
    await click('#wakeRead')
    assert(get('#hookKey').value==='fixture-only'&&get('#hookURL').value.endsWith('/fixture')&&!get('#wakeSubmit').hidden,'restore same revision')
    assert(requests.length===1&&requests[0].bot===second&&requests[0].binding==='wanted','single intended write')
@@ -370,6 +424,7 @@ function fixture(requireNavigation){
    await click('#cloudGuide [data-desk=cloud]')
    assert(get('#botName').value==='Extra','new bot draft does not adopt an existing member')
    await click('[data-desk=close]')
+   await click('.confirmBox [value=yes]')
    target={...target,phase:'reconnect'}
    assert(await memberTarget(wanted),'reconnect target')
    await click('[data-desk=remove-cloud]')
@@ -420,6 +475,31 @@ function fixture(requireNavigation){
    let wrong=false
    try{await memberTarget('dot:wrong')}catch{wrong=true}
    assert(wrong&&!document.querySelector('dialog[open]'),'wrong dot')
+   const grokCard='[data-platform=grok]'
+   grok={...grok,phase:'ready',agent:first,binding:'other',revision:6}
+   target={...target,phase:'ready',agent:second,binding:'wanted',revision:6,bots}
+   grokAgent=first
+   await detect('grok')
+   assert(!document.querySelector(grokCard+' [data-desk=probe]'),'connected members use the roster refresh')
+   fail=true
+   await click('.hubControls [data-desk=refresh]')
+   const accountPicker=get(grokCard+' .botPicker')
+   assert(accountPicker.value===first&&get(grokCard+' [role=alert]').textContent==='Offline','failed status preserves the known other Bot choices')
+   accountPicker.value=second;accountPicker.dispatchEvent(new Event('change',{bubbles:true}));await pause()
+   assert(get(grokCard+' .botPicker').value===second&&get(grokCard+' [data-desk=to-grok]'),'another Bot can be selected while the first read fails')
+   fail=false
+   const failureStart=calls.length
+   grokAgent='';firstReadFailed=true
+   await workspace()
+   const initialPicker=get(grokCard+' .botPicker')
+   assert(initialPicker.value===first&&get(grokCard+' [role=alert]').textContent===msg('api.paperclip_read'),'first Bot read failure displays other choices and a translated error')
+   await workspace()
+   const recreated=get(grokCard+' .botPicker')
+   assert(!initialPicker.isConnected&&recreated.value===first&&get(grokCard+' [role=alert]').textContent===msg('api.paperclip_read'),'recreated card keeps choices and the selected failed Bot')
+   recreated.value=second;recreated.dispatchEvent(new Event('change',{bubbles:true}));await pause()
+   assert(get(grokCard+' [data-desk=to-grok]')&&get(grokCard+' .botPicker').value===second,'fresh chooser reaches the other Bot')
+   assert(!calls.slice(failureStart).some(k=>['invite','disconnect','routine','verify','recover'].some(op=>k==='members/'+op)),'failed Bot read and switching only read member data')
+   firstReadFailed=false
    account.assistant={active:true}
    await channelDestination('',()=>true)
    assert(!document.querySelector('.channelList'),'stale destination')
@@ -444,6 +524,18 @@ function fixture(requireNavigation){
    previewAgent=second
    await click('#readAgain')
    assert(get('#pendingAgent').value==='1'&&!get('#grantApprove').disabled,'retain selection after retry')
+   const previousLanguage=locale,otherLanguage=locale==='zh-CN'?'en':'zh-CN'
+   const language=get('#language'),section=get('#grantPreview'),previousGrant=section.innerHTML
+   section.scrollTop=section.scrollHeight
+   const scroll=section.scrollTop,previousCalls=calls.length,previousHeading=get('#start h1').textContent
+   function switchLanguage(value){language.value=value;language.dispatchEvent(new Event('change',{bubbles:true}))}
+   switchLanguage(otherLanguage)
+   assert(document.documentElement.lang===otherLanguage&&get('#start h1').textContent!==previousHeading&&
+    get('#grantApprove').textContent===msg('guide.allow')&&get('#readAgain').textContent===msg('ui.check_again')&&
+    section.getAttribute('aria-label')===msg('guide.authorize'),'authorization controls follow language')
+   assert(get('#pendingAgent').value==='1'&&get('#grantPreview')===section&&section.innerHTML===previousGrant&&section.scrollTop===scroll&&
+    !get('#grantApprove').disabled&&calls.length===previousCalls,'switch language in place without changing consent')
+   switchLanguage(previousLanguage)
    assert(calls.filter(n=>n==='codex/approve').length===1&&calls.filter(n=>n==='members/verify').length===1,'only manual test and approval')
    assert(!calls.some(n=>/invite|install-dot|event-test|deliver|dot-pairing$/.test(n)),'no grants or sends')
    assert(!problems.length,problems.join(','))

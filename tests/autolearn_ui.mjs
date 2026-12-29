@@ -11,9 +11,9 @@ if(tracking)assert.ok(start>=0&&end>start)
 if(process.argv.includes('--require-guide'))assert.ok(tracking,'Missing integrated workbench guide')
 for(const [locale,innerWidth] of [['zh-CN',390],['en',1440]]){
  const labels=JSON.parse(read('locales/'+locale+'.json')).messages
- let legacy=false,saveError=false,refreshError=false,delay=null
+ let lost=false,legacy=false,saveError=false,refreshError=false,delay=null
  let enabled=false,changes=0,mode="combined",failed=false
- const node=()=>({isConnected:true,querySelector(){return null},contains(){return false},focus(){},setAttribute(){},removeAttribute(){}})
+ const node=()=>({isConnected:true,querySelector(){return null},querySelectorAll(){return []},contains(){return false},focus(){},setAttribute(){},removeAttribute(){}})
  const toggle=node(),recent=node(),list=node(),error=node()
  const selector=node(),feedback=node()
  const body={querySelector:k=>({'#aDocumentSearch':selector,'[data-search-status]':feedback,'[data-learning]':toggle,'[data-receipts] div':recent,'.aProcesses':list})[k]}
@@ -36,6 +36,7 @@ for(const [locale,innerWidth] of [['zh-CN',390],['en',1440]]){
      if(delay)await delay
      if(saveError)throw Error('synthetic private failure')
      changes++;legacy=false;enabled=data.enable==='1'
+     if(lost)throw Object.assign(Error('lost reply'),{unconfirmed:true})
      return {automatic:enabled}
     default:throw Error(path)
    }
@@ -70,6 +71,16 @@ for(const [locale,innerWidth] of [['zh-CN',390],['en',1440]]){
    assert.equal(error.textContent,undefined)
  }
  assert.equal(changes,2)
+ lost=true
+ for(const checked of [true,false]){
+   toggle.checked=checked
+   await toggle.onchange()
+   assert.equal(enabled,checked)
+   assert.equal(toggle.checked,checked)
+   assert.equal(error.textContent,undefined)
+ }
+ assert.equal(changes,4)
+ lost=false
  assert.ok(body.innerHTML.includes('value="literal" selected'))
  failed=true
  selector.value='combined'

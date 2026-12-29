@@ -43,6 +43,8 @@ class Store:
                     store.acl_writes.append(body["uri"])
                     store.grants[body["uri"]]=body["entries"]
                     return dict(acl_mode="restricted",effective_entries=body["entries"])
+                if path=="content/read":
+                    return self.read(kw["uri"])
                 if path=="fs/attrs":
                     self.read(kw["uri"])
                     return dict(attrs=dict(tags=store.tags.get(kw["uri"],[])))
@@ -490,12 +492,14 @@ class Learning(unittest.TestCase):
         def write(name,text,folder):files[folder.path+"/"+name]=text
         def secret(key):
             return dict(token="fixture",path="/fixture") if key=="gateway-hermes" else "fixture-"+key
-        with patch.multiple(engine,home=Folder(),owned=lambda f:f,store=write,read=lambda k:True,
-                            team_key=lambda k:"fixture",workbench_key=lambda:"fixture"):
+        # Only runtime secrets are mounted in the actual Hermes container.
+        with patch("locker.read",side_effect={"internal.json":"personal","runs.json":"runs"}.__getitem__), \
+             patch.multiple(engine,home=Folder(),owned=lambda f:f,store=write,read=lambda k:True):
             for recall in (["personal","workbench"],[]):
                 opts=dict(_config_version=61,model={},agent={},timezone="UTC",display={},mcp_servers={},
                           auxiliary={"background_review":{"model":"chosen"}})
-                engine.configure_profiles(opts,dict(model=dict(id="fiction"),recall=recall),{},secret)
+                engine.configure_profiles(opts,dict(model=dict(id="fiction"),recall=recall,
+                                                    channels={"weixin":"fixture"}),{},secret)
                 for profile,folder in ((opts,""),(json.loads(files["/profiles/workbench/config.yaml"]),"/profiles/workbench")):
                     self.assertTrue(profile["skills"]["ledger"])
                     self.assertTrue(profile["curator"]["enabled"])
@@ -505,14 +509,21 @@ class Learning(unittest.TestCase):
                         self.assertEqual(profile["memory"]["nudge_interval"],0)
                         self.assertEqual(profile["memory"]["openviking"]["recall_scope"],"peer")
                         self.assertEqual(profile["mcp_servers"]["openviking"]["tools"]["include"],["find","read"])
-                    else:
+                    elif folder:
                         self.assertNotIn("memory",profile)
+                        self.assertIn("OPENVIKING_API_KEY=fixture-ov-workbench",files[folder+"/.env"])
+                        self.assertEqual(profile["mcp_servers"]["openviking"]["tools"]["include"],["find","read"])
+                    else:
+                        self.assertEqual(profile["memory"]["provider"],"cogniva_learning")
                         self.assertNotIn("OPENVIKING_API_KEY",files[folder+"/.env"])
+                        self.assertIn("COGNIVA_CHANNEL_LEARNING_KEY",files[folder+"/.env"])
                 self.assertEqual(opts["auxiliary"]["background_review"]["model"],"chosen")
                 delegated=json.loads(files["/profiles/team/config.yaml"])
                 self.assertFalse(delegated["auxiliary"]["background_review"]["enabled"])
                 self.assertNotIn("openviking",delegated["mcp_servers"])
                 self.assertNotIn("OPENVIKING_API_KEY",files["/profiles/team/.env"])
+                self.assertNotIn("COGNIVA_CHANNEL_LEARNING_KEY",files["/profiles/team/.env"])
+                self.assertNotIn("COGNIVA_CHANNEL_LEARNING_KEY",files["/profiles/workbench/.env"])
 
 
 if __name__=="__main__":unittest.main()

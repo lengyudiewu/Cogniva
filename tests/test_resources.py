@@ -72,6 +72,24 @@ class ResourcesTests(unittest.TestCase):
         self.call("delete-tag", id=label)
         self.assertEqual(self.file(second)["tags"], [])
 
+    def test_mixed_tags_are_one_change(self):
+        first = self.upload("one.txt")["id"]
+        second = self.upload("two.txt", b"another file")["id"]
+        keep, old, new = [self.call("tag", name=k)["id"] for k in ("one", "old", "both")]
+        self.call("tags", ids=[first], tags=[old, keep])
+        self.call("tags", ids=[second], tags=[old])
+        with self.db:
+            self.db.execute(f"""CREATE TRIGGER interrupt BEFORE INSERT ON resource_file_tags
+                WHEN NEW.file={second} BEGIN SELECT RAISE(ABORT,'interrupted'); END""")
+        with self.assertRaises(studio.Issue):
+            self.call("tags", ids=[first, second], tags=[new], keep=[keep])
+        self.assertEqual(self.file(first)["tags"], [keep, old])
+        self.assertEqual(self.file(second)["tags"], [old])
+        self.db.execute("DROP TRIGGER interrupt")
+        self.call("tags", ids=[first, second], tags=[new], keep=[keep])
+        self.assertEqual(self.file(first)["tags"], [keep, new])
+        self.assertEqual(self.file(second)["tags"], [new])
+
     def test_reference_and_recycle(self):
         portrait = self.upload("portrait.png")["id"]
         self.call("favorite", ids=[portrait], fav=True)

@@ -1,12 +1,21 @@
 """Event-only workspace learning. No transcript scan or second scheduler."""
+from concurrent.futures import ThreadPoolExecutor
+import hashlib
+import hmac
+import logging
 import json
 import re
 import time
+from threading import BoundedSemaphore
 import secrets
 from urllib.parse import urlsplit
 import archive
 import studio
+from locker import channel_learning_key
 from viking import AGENTS, PROFILES, path_ok
+
+LOG=logging.getLogger(__name__)
+BACKGROUND=None
 
 EXCLUDE=re.compile(
     r"(?:仅|只)(?:能|可|限)?(?:供|在|用于|用|作|做)?(?:这一次|这次|本次|一次|这轮|本轮|此次|当前(?:对话|会话|任务)|临时使用)|"
@@ -78,13 +87,20 @@ def record(db,role,kind,source,reply):
                (reply["session"],role,kind,source[:96],reply.get("task"),reply["status"],time.time_ns()))
     db.execute("DELETE FROM learning_receipts WHERE session NOT IN (SELECT session FROM learning_receipts ORDER BY at DESC LIMIT 30)")
 
-def submit(db,stamp,role,kind,source,question,answer):
+def submit(db,stamp,role,kind,source,question,answer,*,session=None,channel_context=None):
     if not stamp[0] or not stamp[1] or excluded(source,question,answer):return
     import knowledge
     def current(**kw):
         cfg=studio.config(db)
+        if channel_context:
+            channel,rev=channel_context
+            if cfg.get("rev")!=rev or not cfg.get("active") or channel not in cfg.get("channels",{}):
+                return False
         return ticket(cfg)==stamp and bool(knowledge.read("knowledge-ready.json")) and knowledge.route_active(db,cfg,stamp[1])
-    sid="cv-auto-"+secrets.token_hex(16)
+    sid=session or "cv-auto-"+secrets.token_hex(16)
+    if session:
+        schema(db)
+        if db.execute("SELECT 1 FROM learning_receipts WHERE session=?",(sid,)).fetchone():return
     try:
         if not current():return
         client=knowledge.Client(role)
@@ -94,6 +110,38 @@ def submit(db,stamp,role,kind,source,question,answer):
         # A lost acknowledgement must not cause a second paid submission.
         result=dict(session=sid,status="unconfirmed")
     record(db,role,kind,source,result)
+
+def launch(connect):
+    global BACKGROUND
+    pool=ThreadPoolExecutor(max_workers=2,thread_name_prefix="learning")
+    BACKGROUND=(connect,pool,BoundedSemaphore(24))
+    return pool
+
+def defer(db,stamp,role,kind,source,question,answer):
+    """Queue an already saved event without holding the web request open."""
+    if BACKGROUND is None or not all(stamp) or excluded(source,question,answer):return
+    connect,pool,slots=BACKGROUND
+    if not slots.acquire(blocking=False):
+        LOG.warning("Automatic learning skipped because the background workers are busy")
+        return
+    try:
+        db.commit()
+
+        def run():
+            try:
+                with connect() as worker_db:
+                    submit(worker_db,stamp,role,kind,source,question,answer)
+            except Exception:
+                LOG.warning("Could not write the automatic learning receipt")
+            finally:slots.release()
+
+        pool.submit(run)
+    except RuntimeError:
+        slots.release()
+        LOG.warning("Automatic learning could not start in the background")
+    except Exception:
+        slots.release()
+        raise
 
 def recall(cfg,role,question,db=None):
     if not cfg.get("autoLearning") or not cfg.get("knowledge") or role not in PROFILES or excluded(question):return ""
@@ -116,6 +164,51 @@ def recall(cfg,role,question,db=None):
         return "\n".join(hints) if current() else ""
     except Exception:
         return ""
+
+def channel_gateway(env,start,connect):
+    """Use the saved learning grant for one personal Hermes channel turn."""
+    def respond(status,data=None):
+        start(status,[("Content-Type","application/json"),("Cache-Control","no-store")])
+        return [json.dumps(data or {},ensure_ascii=False).encode()]
+    if env["REQUEST_METHOD"]!="POST":
+        return respond("405 Method Not Allowed")
+    auth=env.get("HTTP_AUTHORIZATION","")
+    if not hmac.compare_digest(auth.encode(),("Bearer "+channel_learning_key()).encode()):
+        return respond("403 Forbidden")
+    try:
+        size=int(env.get("CONTENT_LENGTH") or 0)
+        if not 0<size<=500000:return respond("400 Bad Request")
+        data=json.loads(env["wsgi.input"].read(size))
+        if not isinstance(data,dict):return respond("400 Bad Request")
+        channel=data.get("channel")
+        question=data.get("question")
+        saving="answer" in data
+        answer=data.get("answer","")
+        if channel not in ("weixin","feishu","telegram") or not isinstance(question,str) or not question.strip():
+            return respond("400 Bad Request")
+        if saving:
+            event=data.get("id")
+            if not isinstance(event,str) or not re.fullmatch("[a-f0-9]{32}",event) or not isinstance(answer,str) or not answer.strip():
+                return respond("400 Bad Request")
+    except (ValueError, OSError):
+        return respond("400 Bad Request")
+    if excluded(question,answer):return respond("200 OK")
+    with connect() as db:
+        cfg=studio.config(db)
+        stamp=ticket(cfg)
+        if not cfg.get("active") or channel not in cfg.get("channels",{}) or not all(stamp):
+            return respond("200 OK")
+        # Do not learn a turn begun before a change of owner channel, model or setting.
+        scope=hashlib.sha256(json.dumps([cfg.get("rev"),stamp],sort_keys=True).encode()).hexdigest()
+        if not saving:
+            hint=recall(cfg,"personal",question,db=db)
+            current=studio.config(db)
+            if current.get("rev")!=cfg.get("rev") or ticket(current)!=stamp:return respond("200 OK")
+            return respond("200 OK",dict(scope=scope,hint=hint))
+        if data.get("scope")==scope:
+            submit(db,stamp,"personal","conversation",question,question,answer,
+                   session="cv-auto-"+event,channel_context=(channel,cfg.get("rev")))
+    return respond("200 OK")
 
 def source_page(db,sid):
     import knowledge

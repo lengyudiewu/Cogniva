@@ -6,6 +6,96 @@ ROOT=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(ROOT),str(ROOT/"ops")]
 import archive, cabinet, desktop, knowledge, studio, synthesis, viking
 
+class ArchivedSessionSearch(unittest.TestCase):
+    root="viking://user/archive/sessions"
+    current=root+"/cx-new"
+    old=root+"/import__codex__legacy"
+
+    def setUp(self):
+        self.db=sqlite3.connect(":memory:")
+        self.addCleanup(self.db.close)
+        knowledge.bookmarks(self.db)
+
+    def message(self,role="user",text=""):
+        return json.dumps(dict(role=role,parts=[dict(type="text",text=text)]))
+
+    def test_search_finds_only_visible_text_and_opens_the_original_line(self):
+        hits=[dict(uri=self.old+"/history/archive_004/messages.jsonl",line=43,
+                   content=self.message("assistant","中文方案 验证蓝图")),
+              dict(uri=self.current+"/messages.jsonl",line=1,content=self.message(text="中文方案")),
+              dict(uri=self.root+"/cx-tool/messages.jsonl",line=2,content=self.message("tool","中文方案")),
+              dict(uri=self.root+"/cx-private/messages.jsonl",line=1,
+                   content=json.dumps(dict(role="assistant",parts=[dict(type="tool",output="中文方案")]))),
+              dict(uri=self.root+"/cx-summary/history/archive_003/summary.md",line=1,
+                   content=self.message(text="中文方案")),
+              dict(uri="viking://user/workbench/sessions/cx-other/messages.jsonl",line=1,
+                   content=self.message(text="中文方案"))]
+
+        def reply(route,data=None,**kwargs):
+            if route=="search/grep":
+                self.assertEqual(data["uri"],self.root)
+                self.assertTrue(data["strict"])
+                self.assertRegex(hits[0]["content"], data["pattern"])
+                return dict(matches=hits,limit_reached=True)
+            self.assertEqual(route,"content/read")
+            self.assertTrue(kwargs["uri"].endswith("/history/archive_004/messages.jsonl"))
+            self.assertEqual(kwargs["offset"],40)
+            # A hidden tool line still counts for locating the proper page.
+            return "\n".join([self.message(text="Before"),self.message("tool","private"),hits[0]["content"]])
+
+        from unittest.mock import Mock
+        reader=Mock(side_effect=reply)
+        reader.raw.return_value=dict(result=[self.old+"/history/archive_004"],has_more=False)
+        with patch.object(knowledge,"Client",return_value=reader) as factory:
+            portal=knowledge.search_sessions(self.db,"中文方案")
+        factory.assert_called_once_with("archive")
+        self.assertTrue(portal["partial"])
+        self.assertEqual({r["uri"] for r in portal["items"]},{self.old,self.current})
+        matching=next(r for r in portal["items"] if r["uri"]==self.old)
+        self.assertEqual((matching["segment"],matching["page"],matching["matchLine"]),("archive_004",3,43))
+        self.assertEqual(matching["title"],"中文方案 验证蓝图")
+        page=knowledge.session_page(reader,"archive",self.old,matching)
+        self.assertEqual([m["line"] for m in page["messages"]],[41,43])
+        self.assertEqual(page["messages"][-1]["text"],matching["title"])
+
+    def test_list_titles_from_bounded_visible_archive_preview(self):
+        from unittest.mock import Mock
+        reader=Mock(return_value=self.message(text="Keep the indigo proof"))
+        reader.ls.return_value=dict(result=[dict(uri=self.old,isDir=True)],has_more=False)
+        reader.raw.return_value=dict(result=[self.old+"/history/archive_001"])
+        result=knowledge.listing(self.db,reader,"archive",dict(shelf="sessions"))
+        self.assertEqual(result["items"][0]["title"],"Keep the indigo proof")
+        self.assertEqual(reader.call_args.kwargs["limit"],8)
+        self.assertTrue(reader.call_args.kwargs["uri"].endswith("/history/archive_001/messages.jsonl"))
+
+class RegisteredSkillSearch(unittest.TestCase):
+    def test_search_opens_the_registered_skill_from_an_auxiliary_hit(self):
+        root=knowledge.SKILLS
+        uri=root+"/format-receipts/SKILL.md"
+        def native(key,user,route,data=None,**kw):
+            self.assertEqual(user,"owner")
+            if route=="skills/find":
+                return dict(result=dict(skills=[
+                    dict(uri=root+"/format-receipts/references/template.md",skill_md_uri=uri,
+                         name="format-receipts",score=.8),
+                    dict(uri=root+"/blocked",skill_md_uri=root+"/blocked/SKILL.md",access="denied"),
+                ]))
+            self.assertEqual(route,"skills/format-receipts")
+            self.assertEqual(kw["target_uri"],root)
+            return dict(result=dict(content="Use the receipt template"))
+        with sqlite3.connect(":memory:") as db, \
+                patch.object(knowledge,"read",return_value=True), \
+                patch.object(viking,"vault",return_value="fixture"), \
+                patch.object(viking,"request",side_effect=native):
+            self.addCleanup(db.close)
+            item,=knowledge.handle(db,"list",dict(shelf="skills",query="receipt"))["items"]
+            self.assertEqual(item["uri"],uri)
+            self.assertFalse(item["folder"])
+            detail=knowledge.handle(db,"read",dict(uri=item["uri"],role=item["role"]))
+            self.assertTrue(detail["registered"])
+            self.assertEqual(detail["content"],"Use the receipt template")
+
+
 class ShareVersion(unittest.TestCase):
     def setUp(self):
         self.uri=viking.LIBRARY+"/demo.md"
@@ -71,6 +161,21 @@ class ShareVersion(unittest.TestCase):
         with self.assertRaisesRegex(studio.Issue,"object_conflict"):self.request("share",private,value="1")
         self.assertFalse(self.request("save",self.request())["shared"])
         self.assertEqual(self.events,[True,"write",False,True,False,"write"])
+
+    def test_confirmed_acl_change_survives_failed_detail_read(self):
+        for value in ("1","0"):
+            with self.subTest(value=value):
+                displayed=self.request()
+                starting=len(self.events)
+                def native(*args,**kw):
+                    if len(self.events)>starting and args[2]=="content/read":
+                        raise TimeoutError
+                    return self.transport(*args,**kw)
+                with patch.object(viking,"request",native):
+                    result=self.request("share",displayed,value=value)
+                self.assertEqual(result,dict(uri=self.uri,role="owner",readPending=True,shared=value=="1"))
+                self.assertEqual(self.request()["shared"],value=="1")
+        self.assertEqual(self.events,[True,False])
 
     def test_revoke_queues_behind_inflight_shared_save(self):
         from concurrent.futures import ThreadPoolExecutor

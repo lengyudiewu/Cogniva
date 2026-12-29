@@ -149,6 +149,20 @@ def place(target, digest, write):
         stage.unlink(missing_ok=True)
 
 
+@contextmanager
+def discard_copies_on_error():
+    added = []
+    try:
+        yield added
+    except Exception:
+        for path in added:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+        raise
+
+
 def queue_cleanup(db, location, digest):
     db.execute("INSERT OR IGNORE INTO resource_cleanup VALUES(?,?)", (location, digest))
 
@@ -373,7 +387,10 @@ def edit_files(db, action, d):
         db.execute(f"UPDATE resource_files SET favorite=? {where}", (value, *file_ids))
     elif action == "tags":
         tags = [require(db, "resource_tags", id)["id"] for id in ids(d.get("tags"))]
-        db.execute(f"DELETE FROM resource_file_tags WHERE file IN ({marks(file_ids)})", file_ids)
+        # Leave indeterminate tags on their original files in the same transaction.
+        keep = [tag for tag in ids(d.get("keep", [])) if tag not in tags]
+        condition = f" AND tag NOT IN ({marks(keep)})" if keep else ""
+        db.execute(f"DELETE FROM resource_file_tags WHERE file IN ({marks(file_ids)}){condition}", file_ids + keep)
         db.executemany("INSERT INTO resource_file_tags VALUES(?,?)",
                        ((id, tag) for id in file_ids for tag in tags))
     elif action == "classify":
@@ -396,22 +413,17 @@ def migrate(db, location):
     root_for(location)
     files = db.execute("SELECT location,digest FROM resource_files WHERE location<>?",
                        (location,)).fetchall()
-    added = []
     try:
-        for old, digest in files:
-            target = object_path(location, digest)
-            if target.exists() and digest_file(target) == digest:
-                continue
-            source = object_path(old, digest)
-            with source.open("rb") as stream:
-                place(target, digest, lambda out: shutil.copyfileobj(stream, out))
-            added.append(target)
+        with discard_copies_on_error() as added:
+            for old, digest in files:
+                target = object_path(location, digest)
+                if target.exists() and digest_file(target) == digest:
+                    continue
+                source = object_path(old, digest)
+                with source.open("rb") as stream:
+                    place(target, digest, lambda out: shutil.copyfileobj(stream, out))
+                added.append(target)
     except (OSError, Issue):
-        for path in added:
-            try:
-                path.unlink()
-            except OSError:
-                pass
         raise Issue("api.resource_storage") from None
 
     for old, digest in files:

@@ -26,6 +26,7 @@ window.Planner=(()=>{
  const author=r=>person(r.target.agent)
  const channel=()=>typeof platforms!=='undefined'&&platforms[S.channel]||S.channel
  const destination=r=>r.detached?t('changedChannel'):r.notify&&r.notify===S.notify?t('sendChannel',{channel:channel()}):t('quiet')
+ const hasCopy=r=>r.kind==='backup'&&r.state==='done'&&r.bytes&&r.copyAvailable!==false
  const recordKind=r=>r.kind==='backup'?'backup':r.edition||r.document?'edition':r.edition===null?'unknown':'agent'
  const jobName=r=>r.target.kind==='compile'?msg('lib.'+r.target.source):r.name
  function kindName(r){
@@ -112,10 +113,10 @@ window.Planner=(()=>{
  function rec(r){
   const title=recordName(r),isBackup=r.kind==='backup'
   return `<div class="calGrid calRow" role="listitem">
-   <button type="button" class="calName" data-plan="record" data-v="${s(r.id)}">${sign(isBackup?'backup':recordKind(r)==='edition'?'edition':'agent')}<span><b>${s(title)}</b><small>${isBackup?human(r.bytes):t(recordKind(r))}</small></span></button>
+   <button type="button" class="calName" data-plan="record" data-v="${s(r.id)}">${sign(isBackup?'backup':recordKind(r)==='edition'?'edition':'agent')}<span><b>${s(title)}</b><small>${isBackup?(r.copyAvailable===false?t('copyGone'):human(r.bytes)):t(recordKind(r))}</small></span></button>
    <div class="calWhen">${s(date(occurred(r),true))}</div>
    <div>${status(r.state)}${r.delivery?`<small>${s(text(r.delivery))}</small>`:''}${r.detail?`<small class="calAttention" title="${s(msg(r.detail))}">${s(note(r.detail))}</small>`:''}</div>
-   <div class="calControls">${r.bytes?cmd('get',t('get'),'download',r.id):''}${cmd('record',t('details'),'',r.id,'',`aria-label="${s(t('runDetails')+' · '+title)}"`)}</div></div>`
+   <div class="calControls">${hasCopy(r)?cmd('get',t('get'),'download',r.id):''}${cmd('record',t('details'),'',r.id,'',`aria-label="${s(t('runDetails')+' · '+title)}"`)}</div></div>`
  }
  function changeTab(){
   const past=S.tab==='past'
@@ -233,12 +234,12 @@ window.Planner=(()=>{
   return items.join('')
  }
  function recordBody(r){
-  const get=r.bytes?cmd('get',t('get'),'download',r.id,'isBlue'):''
+  const get=hasCopy(r)?sym('discard',t('discard'),'trash',r.id)+cmd('get',t('get'),'download',r.id,'isBlue'):''
   return `<div class="calBlurb" aria-live="polite"><h3>${s(recordName(r))}</h3>${status(r.state)}</div>
    <dl>${field('when',date(occurred(r),true))}${field('type',t(recordKind(r)))}
    ${r.kind==='agent'?field('dest',r.delivery?text(r.delivery):t(['assigned','queued','working','in_review','blocked'].includes(r.state)?'pending':r.state==='done'?'quiet':'noDelivery')):''}
    ${r.modelIssue?field('reportModel',(S.people.find(p=>p.id===r.modelAgent)?.name||r.modelAgent)+' · '+r.selectedModel):''}
-   ${inventory(r.inventory)}${r.bytes?field('file',human(r.bytes))+field('hash',r.checksum):''}</dl>
+   ${inventory(r.inventory)}${r.bytes?field('file',human(r.bytes)+(r.copyAvailable===false?' · '+t('copyGone'):''))+field('hash',r.checksum):''}</dl>
    ${info(r.detail)}${foot((r.contributor&&r.modelIssue!==r.issue?cmd('task',t('contribution'),'forward',r.modelIssue):'')+links(r)+get)}`
  }
  function record(r){
@@ -361,21 +362,35 @@ window.Planner=(()=>{
   let token=requestId(),submitted='',people=S.people
   const template=target.edition?'edition':kind
   const ctx=S
-  function memberFields(target){
+  function eligible(member,partner=false){
+   if(!member)return false
+   const binding=target.bindings?.[member.id]
+   if(binding&&binding!==member.binding)return false
+   if(member.available!==false)return true
+   const retained=partner?target.partners?.includes(member.id):target.agent===member.id
+   return retained&&(!member.binding||binding===member.binding)
+  }
+  function memberFields(current){
    if(!S.membersLoaded&&!S.membersFailed)return progress()
    if(S.membersFailed)return `<p class="calNote">${s(t('membersFailed'))}</p>${cmd('members',t('retry'),'refresh','','','data-members')}`
-   const partners=(target.partners||[]).filter(id=>!people.some(p=>p.id===id)).map(id=>({name:t('off'),id}))
-   const available=people.map(m=>[m.id,m.name])
-   const unavailable=target.agent&&!people.some(p=>p.id===target.agent)
-   if(unavailable)available.unshift([target.agent,t('off')])
-   return `${available.length?label('owner',pick('agent',t('owner'),available,target.agent)):`<p class="calNote">${S.unavailableMembers?msg('api.plan_member'):t('noMember')}</p>`}
-     ${unavailable||partners.length||!people.length?cmd('members',t('retry'),'refresh','','','data-members'):''}
-     ${available.length>1||partners.length?`<fieldset><legend>${t('member')}</legend><div class="calChecks">${[...people,...partners].map(r=>checkbox('partners',r.id,r.name,target.partners?.includes(r.id))).join('')}</div></fieldset>`:''}
-     ${people.filter(m=>m.models?.length).map(m=>{
+   const caption=m=>m.name+(m.available===false?' · '+t('memberOffline'):'')
+   const owners=people.filter(m=>eligible(m)).map(m=>[m.id,caption(m)])
+   const partners=people.filter(m=>eligible(m,true)).map(m=>({...m,name:caption(m)}))
+   const missing=(current.partners||[]).filter(id=>!partners.some(p=>p.id===id)).map(id=>({name:t('off'),id}))
+   const unavailable=current.agent&&!owners.some(m=>m[0]===current.agent)
+   if(unavailable)owners.unshift([current.agent,t('off')])
+   const choices=people.filter(m=>eligible(m)||eligible(m,true)).map(m=>{
+    const savedModel=target.models?.[m.id]
+    return m.available===false&&savedModel?{...m,models:[savedModel]}:m
+   })
+   return `${owners.length?label('owner',pick('agent',t('owner'),owners,current.agent)):`<p class="calNote">${S.unavailableMembers?msg('api.plan_member'):t('noMember')}</p>`}
+     ${unavailable||missing.length||!owners.length?cmd('members',t('retry'),'refresh','','','data-members'):''}
+     ${[...partners,...missing].some(m=>m.id!==current.agent)?`<fieldset><legend>${t('member')}</legend><div class="calChecks">${[...partners,...missing].map(r=>checkbox('partners',r.id,r.name,current.partners?.includes(r.id))).join('')}</div></fieldset>`:''}
+     ${choices.filter(m=>m.models?.length).map(m=>{
       const title=m.name+' · '+t('reportModel')
-      return `<label hidden data-model-for="${s(m.id)}">${s(title)}${pick('reportModel',title,[['',t('memberDefault')],...m.models.map(v=>[v,v])],target.models?.[m.id])}</label>`
+      return `<label hidden data-model-for="${s(m.id)}">${s(title)}${pick('reportModel',title,[['',t('memberDefault')],...m.models.map(v=>[v,v])],current.models?.[m.id])}</label>`
      }).join('')}
-     ${Object.entries(target.models||{}).filter(([id,v])=>v&&people.some(m=>m.id===id&&!m.models?.includes(v))).map(([id,v])=>
+     ${Object.entries(current.models||{}).filter(([id,v])=>v&&choices.some(m=>m.id===id&&!m.models?.includes(v))).map(([id,v])=>
        `<label data-stale-for="${s(id)}"><input type="checkbox" required> ${s(v)} · ${s(t('modelRemoved'))}</label>`).join('')}`
   }
   const title=t(manual?'startBackup':j?'edit':'new')
@@ -398,7 +413,6 @@ window.Planner=(()=>{
     ${foot(cmd('close',t('cancel'))+`<button type="submit" class="aBtn isBlue">${t(manual?'startBackup':j?'save':'make')}</button>`)}
    </form>`)
   const form=el.querySelector('form')
-  protectDraft(el,'[data-plan=close]','textarea[name=prompt]')
   const research=()=> (form.elements.namedItem('kind')?.value||template)==='edition'
   const type=()=>research()?'agent':form.elements.namedItem('kind')?.value||kind
   const selected=k=>form.elements.namedItem(k)?.value||''
@@ -440,8 +454,9 @@ window.Planner=(()=>{
    for(const e of form.querySelectorAll('input,textarea,select'))e.disabled=!!e.closest('[hidden]')
    const tip=form.querySelector('#monthTip')
    if(tip)tip.hidden=Number(selected('month'))<29
-   const invalid=p=>!people.some(m=>m.id===p)
-   const unavailable=invalid(selected('agent'))||Array.from(form.querySelectorAll('[name=partners]:checked:not(:disabled)')).some(c=>invalid(c.value))
+   const member=id=>people.find(m=>m.id===id)
+   const unavailable=!eligible(member(selected('agent')))||Array.from(form.querySelectorAll('[name=partners]:checked:not(:disabled)'))
+    .some(c=>!eligible(member(c.value),true))
    form.querySelector('[type=submit]').disabled=!native&&!backup&&(S.membersFailed||unavailable)
   }
   const all=form.querySelector('[data-all]')
@@ -449,13 +464,25 @@ window.Planner=(()=>{
   async function updateMembers(){
    await loadMembers(ctx)
    if(el!==modal||ctx!==S)return
-   const old=selected('agent')?{agent:selected('agent'),partners:Array.from(form.querySelectorAll('[name=partners]:checked'),p=>p.value),
-    models:{...target.models,...Object.fromEntries(Array.from(form.querySelectorAll('[data-model-for]'),p=>[p.dataset.modelFor,p.querySelector('select').value]))}}:target
+   const keepDraft=memberDraft()!==savedMembers
+   if(selected('agent'))memberSelections={agent:selected('agent'),
+    partners:Array.from(form.querySelectorAll('[name=partners]:checked'),p=>p.value),
+    models:{...memberSelections.models,...Object.fromEntries(Array.from(form.querySelectorAll('[data-model-for]'),
+     p=>[p.dataset.modelFor,p.querySelector('select').value]))}}
    people=S.people
-   form.querySelector('[data-people]').innerHTML=memberFields(old)
-   sync();render()
+   form.querySelector('[data-people]').innerHTML=memberFields(memberSelections)
+   sync()
+   if(!keepDraft)savedMembers=memberDraft()
+   render()
   }
   form.onchange=sync;sync()
+  const memberDraft=()=>JSON.stringify(Object.fromEntries(Object.entries(formPayload())
+   .filter(([key])=>['agent','partners','models'].includes(key))))
+  const otherDraft=()=>JSON.stringify(Object.fromEntries(Object.entries(formPayload())
+   .filter(([key])=>!['agent','partners','models'].includes(key))))
+  let savedMembers=memberDraft(),memberSelections=target
+  const savedFields=otherDraft()
+  protectDraft(el,'[data-plan=close]',()=>savedMembers!==memberDraft()||savedFields!==otherDraft(),close)
   if(!native&&!manual&&(!S.membersLoaded||S.memberRequest))updateMembers()
   el.onclick=async e=>{
    const b=e.target.closest('[data-members]')
@@ -464,9 +491,7 @@ window.Planner=(()=>{
    try{await updateMembers()}
    finally{b.disabled=false}
   }
-  form.onsubmit=async e=>{
-   e.preventDefault()
-   if(el.dataset.submitted)return
+  function formPayload(){
    const fields=new FormData(form)
    const args=Object.fromEntries(fields)
    delete args.reportModel
@@ -477,8 +502,13 @@ window.Planner=(()=>{
     if(choices.length)args.models=JSON.stringify(Object.fromEntries(choices))
    }
    for(const k of ['week','scopes','partners'])args[k]=fields.getAll(k).join(',')
+   return manual?{scopes:args.scopes}:{...args,id:j?.id||'',op:j?'edit':'create',lang:locale,kind:type(),zone,revision:j?.revision||''}
+  }
+  form.onsubmit=async e=>{
+   e.preventDefault()
    const b=form.querySelector('button[type=submit]')
-   const payload=manual?{scopes:args.scopes}:{...args,id:j?.id||'',op:j?'edit':'create',lang:locale,kind:type(),zone,revision:j?.revision||''}
+   if(el.dataset.submitted||b.disabled)return
+   const payload=formPayload()
    const intent=JSON.stringify(payload)
    el.dataset.submitted='true';b.disabled=true
    form.inert=true
@@ -675,6 +705,17 @@ window.Planner=(()=>{
    case 'task':close();return Portal.detail(v,b,ctx.people)
    case 'read':close();return showPanel('report:'+v)
    case 'get':return download(r)
+   case 'discard':{
+    if(!hasCopy(r)||!await askConfirm(t('discard'),recordName(r)+' · '+date(occurred(r),true)+'\n'+t('discardHint'),msg('ui.delete')))return
+    if(ctx!==S||dialog!==modal)return
+    await call('discard',{id:v,checksum:r.checksum})
+    if(ctx===S){
+     r.copyAvailable=false
+     if(dialog===modal)close()
+     await refresh(true)
+    }
+    return
+   }
    case 'trigger':case 'remove':return verify(op,j)
    case 'commit':case 'pause':case 'resume':
     await call('update',{op:b.dataset.op||op,id:v,revision:j?.revision||'',request:dialog?.request||''})

@@ -1,4 +1,5 @@
 //! Local connector. No inbound listener. Discover this machine's projects with the native thread index.
+mod memory;
 mod reconnect;
 mod sidebar;
 #[cfg(test)]
@@ -137,6 +138,12 @@ struct Codex {
     rx: mpsc::Receiver<V>,
     seq: u64,
 }
+fn in_path(name: &str) -> Option<PathBuf> {
+    env::split_paths(&env::var_os("PATH")?)
+        .filter(|d| d.is_absolute())
+        .map(|d| d.join(name))
+        .find(|p| p.is_file())
+}
 impl Drop for Codex {
     fn drop(&mut self) {
         drop(self.child.stdin.take());
@@ -146,16 +153,24 @@ impl Drop for Codex {
 }
 impl Codex {
     fn new(root: &str) -> Result<Self> {
-        Self::worker(root, None)
+        Self::worker(root, None, false)
     }
-    fn worker(root: &str, gateway: Option<(&str, &str)>) -> Result<Self> {
-        let exe = env::split_paths(&env::var_os("PATH").context("PATH")?)
-            .filter(|d| d.is_absolute())
-            .map(|d| d.join("codex.exe"))
-            .find(|p| p.is_file())
-            .context("未找到 Codex，请先安装并登录")?;
+    fn worker(root: &str, gateway: Option<(&str, &str)>, delegated: bool) -> Result<Self> {
+        let child = Self::worker_command(root, gateway, delegated)?.spawn()?;
+        Self::from_child(child)
+    }
+    fn worker_command(
+        root: &str,
+        gateway: Option<(&str, &str)>,
+        delegated: bool,
+    ) -> Result<Command> {
+        let exe = in_path("codex.exe").context("未找到 Codex，请先安装并登录")?;
         let mut cmd = Command::new(exe);
         cmd.args(["app-server", "--forced-login-method", "chatgpt"]);
+        if delegated {
+            // A teammate's read-only turn must not inherit this account's private memory.
+            cmd.args(["-c", memory::DISABLE_OVERRIDE]);
+        }
         if let Some((base, token)) = gateway {
             // Only the current App Server worker receives a turn-scoped credential.
             // Never write to the user's Codex configuration or persist the token.
@@ -168,16 +183,23 @@ impl Codex {
                 ])
                 .env("COGNIVA_TURN_TOKEN", token);
         }
-        let child = cmd
-            .current_dir(root)
+        cmd.current_dir(root)
             .creation_flags(HIDDEN)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::null())
-            .spawn()?;
-        Self::from_child(child)
+            .stderr(Stdio::null());
+        Ok(cmd)
     }
-    fn from_child(mut child: Child) -> Result<Self> {
+    fn from_child(child: Child) -> Result<Self> {
+        let mut c = Self::initialize(child)?;
+        let account = c.call("account/read", json!({"refreshToken":false}))?;
+        ensure!(
+            account["account"]["type"] == "chatgpt",
+            "请先登录 Codex 的 ChatGPT 账号"
+        );
+        Ok(c)
+    }
+    fn initialize(mut child: Child) -> Result<Self> {
         let output = child.stdout.take().unwrap();
         let (tx, rx) = mpsc::channel();
         thread::spawn(move || {
@@ -192,11 +214,6 @@ impl Codex {
         let mut c = Self { child, rx, seq: 0 };
         c.call("initialize",json!({"clientInfo":{"name":"cogniva","version":env!("CARGO_PKG_VERSION")},"capabilities":{"experimentalApi":true}}))?;
         c.send(json!({"method":"initialized"}))?;
-        let account = c.call("account/read", json!({"refreshToken":false}))?;
-        ensure!(
-            account["account"]["type"] == "chatgpt",
-            "请先登录 Codex 的 ChatGPT 账号"
-        );
         Ok(c)
     }
     fn send(&mut self, v: V) -> Result<()> {
@@ -958,7 +975,7 @@ fn index_query(roots: &[String], cursor: &V) -> V {
     query
 }
 fn registration(roots: &[String], readonly: bool) -> V {
-    json!({"roots":roots,"readOnly":readonly,"team":roots==["*"]})
+    json!({"roots":roots,"readOnly":readonly,"team":roots==["*"],"memoryVersion":1})
 }
 // A queued job is only an offer. Re-poll with its ID until the server owns
 // the transition to working. On restart, no unconfirmed turn is replayed.
@@ -1025,8 +1042,12 @@ fn index_worker(
 
 fn main() -> Result<()> {
     let args = env::args().skip(1).collect::<Vec<_>>();
-    let dir = env::current_exe()?.parent().unwrap().to_path_buf();
+    let exe = env::current_exe()?;
+    let dir = exe.parent().unwrap().to_path_buf();
     let file = dir.join("device.bin");
+    if args == ["--memory-token"] {
+        return memory::print_token(&dir, &file);
+    }
     let receipt = dir.join("result.bin");
     let lock = fs::OpenOptions::new()
         .create(true)
@@ -1096,6 +1117,7 @@ fn main() -> Result<()> {
     }
     let url = field(&config, "server")?;
     let key = field(&config, "key")?;
+    let fingerprint = memory::fingerprint(key)?;
     let machine = env::var("COMPUTERNAME").unwrap_or("Windows".into());
     let working_dir = if roots == ["*"] {
         dir.to_string_lossy().into_owned()
@@ -1123,6 +1145,8 @@ fn main() -> Result<()> {
     let mut notified = String::new();
     let mut last_error = String::new();
     let capture = (roots == ["*"] && !readonly).then(|| transcripts::Capture::start(url, key));
+    let history = (roots == ["*"]).then(|| transcripts::History::start(url, key, &dir));
+    let mut memory = memory::Memory::start(&exe, &config);
     let mut refresh = true;
     loop {
         if current.as_ref().is_some_and(|c| c.2.is_finished()) {
@@ -1172,7 +1196,15 @@ fn main() -> Result<()> {
             .map(|c| c.0.as_str())
             .or_else(|| pending.as_ref()?.get("id")?.as_str());
         let mut body = registration(&roots, readonly);
+        body["memoryStatus"] = json!(memory.status());
+        body["memoryFingerprint"] = json!(fingerprint);
+        body["historyDone"] = json!(history.as_ref().is_some_and(|h| h.done()));
         body["transcripts"] = capture.as_ref().map(|c| c.report()).unwrap_or(V::Null);
+        if let Some(worker) = &history
+            && let Some(report) = worker.report()
+        {
+            body["transcripts"] = report;
+        }
         body["live"] = pulse;
         if let Some(snapshot) = catalog.as_ref() {
             for name in ["threads", "groups", "models"] {
@@ -1204,14 +1236,24 @@ fn main() -> Result<()> {
                 if let Some(worker) = &capture {
                     worker.set(false)
                 }
+                if let Some(worker) = &history {
+                    worker.pause()
+                }
                 connected = false;
                 notified.clear();
                 thread::sleep(Duration::from_secs(3));
                 continue;
             }
         };
+        let bound = r["waiting"] != true && r["unbound"] != true;
+        let use_memory = bound && r["memory"] == true;
+        let import = bound && r["historyImport"] == true;
+        memory.set(use_memory);
         if let Some(worker) = &capture {
-            worker.set(r["capture"] == true)
+            worker.set(bound && !use_memory && !import && r["capture"] == true);
+        }
+        if let Some(worker) = &history {
+            worker.set(import);
         }
         if r["waiting"] == true {
             let code = r["code"].as_str().unwrap_or("-");
@@ -1227,6 +1269,7 @@ fn main() -> Result<()> {
             continue;
         }
         if r["unbound"] == true {
+            memory.finish();
             println!("已断开。");
             break;
         }
@@ -1282,14 +1325,15 @@ fn main() -> Result<()> {
             *live.lock().unwrap() = json!({});
             let channel = live.clone();
             let base = url.to_owned();
-            let readonly = readonly || job["delegated"] == true;
+            let delegated = job["delegated"] == true;
+            let readonly = readonly || delegated;
             let worker = thread::spawn(move || {
                 let mut result = json!({"id":job["id"],"state":"done","receiptVersion":2});
                 let gateway = job["gateway"]
                     .as_str()
                     .filter(|_| team)
                     .map(|token| (base.as_str(), token));
-                let action = Codex::worker(&home, gateway).and_then(|mut c| {
+                let action = Codex::worker(&home, gateway, delegated).and_then(|mut c| {
                     c.perform(&channel, &job, &projects, readonly, &stop, &mut result)
                 });
                 result["text"] = match action {

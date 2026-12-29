@@ -6,7 +6,6 @@ A content package is private and deliberately portable. It is not a system image
 import hashlib
 import json
 import os
-from pathlib import Path
 import re
 import secrets
 import shutil
@@ -354,13 +353,23 @@ class Download:
         finally:self.close()
     def close(self):self.stream.close()
 
+def discard(db,d):
+    uid=d["id"]
+    file=location(uid)
+    row=db.execute("SELECT checksum FROM occurrences WHERE id=? AND state='done' AND kind='backup'",(uid,)).fetchone()
+    ensure(row and row["checksum"] and row["checksum"]==d.get("checksum"),"api.backup_changed")
+    file.unlink(missing_ok=True)
+    return dict(copyAvailable=False)
+
 def download(db,d):
     uid=d["id"]
     file=location(uid)
     row=db.execute("SELECT bytes,checksum FROM occurrences WHERE id=? AND state='done' AND kind='backup'",(uid,)).fetchone()
-    ensure(row and file.is_file() and file.stat().st_size==row["bytes"],"api.backup_missing")
-    result=Download(file,row["bytes"],uid)
+    ensure(row,"api.backup_missing")
+    try:result=Download(file,row["bytes"],uid)
+    except FileNotFoundError:raise studio.Issue("api.backup_missing") from None
     try:
+        ensure(os.fstat(result.stream.fileno()).st_size==row["bytes"],"api.backup_missing")
         ensure(hashlib.file_digest(result.stream,"sha256").hexdigest()==row["checksum"],"api.backup_corrupt")
         result.stream.seek(0)
         return result

@@ -6,8 +6,8 @@ case "${COGNIVA_LANG:-${LC_ALL:-${LANG:-}}}" in
     *) lang=zh ;;
 esac
 export COGNIVA_LANG=$lang LC_ALL=C.UTF-8
-version=v0.3.0-preview.16
-checksum=9d5f91818731af69da57997704cee7143a3af34aaf281750c7d64aca32996f5f
+version=v0.3.0-preview.17
+checksum=2f4f441d9672f9873f29952fc3d39d5a79ed265a7a965f1416961c06fe9bb74f
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= watcher= label= hint= failed=1
@@ -374,7 +374,7 @@ main() {
     if [[ -e $dir ]]; then
         [[ -f $dir/.release && ! -L $dir/.release ]] || die '目录已占用，未覆盖' 'Existing installation left intact.'
         read -r prior domain <"$dir/.release"
-        [[ $prior == "$version" || $prior == v0.3.0-preview.15 || $prior == v0.3.0-preview.14 || $prior == v0.3.0-preview.13 || $prior == v0.3.0-preview.12 || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配' 'Check the installed version.'
+        [[ $prior == "$version" || $prior == v0.3.0-preview.16 || $prior == v0.3.0-preview.15 || $prior == v0.3.0-preview.14 || $prior == v0.3.0-preview.13 || $prior == v0.3.0-preview.12 || $prior == v0.3.0-preview.11 || $prior == v0.3.0-preview.10-r2 || $prior == v0.3.0-preview.10 || $prior == v0.3.0-preview.[234567] ]] || die '版本不匹配' 'Check the installed version.'
     fi
     umask 077
     log=$(mktemp /var/log/cogniva-install.XXXXXXXX)
@@ -398,7 +398,8 @@ main() {
     umask 022
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_IGNORE_ORPHANS=1 DOCKER_BUILDKIT=1
     begin 2 准备运行环境 "Prepare runtime" '请检查软件源和 Docker 服务' 'Check apt and Docker.'
-    if ! command -v python3 >/dev/null || ! boot_run docker_probe compose version || ! boot_run docker_probe buildx version; then
+    if ! command -v python3 >/dev/null || ! command -v curl >/dev/null ||
+       ! boot_run docker_probe compose version || ! boot_run docker_probe buildx version; then
         apt_run -o Acquire::Retries=3 -o Acquire::http::Timeout=60 update
         local packages=(ca-certificates curl python3)
         if ! command -v docker >/dev/null; then packages+=(docker.io); fi
@@ -464,7 +465,7 @@ main() {
             [[ -z $volumes ]] || die '检测到已有数据卷，请先恢复原目录' 'Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        boot_source=archive boot_phase=$(msg 下载中 Download) quiet archive_download --connect-timeout 15 --max-time 900 --speed-limit 1024 --speed-time 60 --retry-max-time 1800 --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r16.tar.gz" -o "$archive"
+        boot_source=archive boot_phase=$(msg 下载中 Download) quiet archive_download --connect-timeout 15 --max-time 900 --speed-limit 1024 --speed-time 60 --retry-max-time 1800 --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r17.tar.gz" -o "$archive"
         printf '%s  %s\n' "$checksum" "$archive" >"$work/checksum"
         boot_phase=$(msg 校验中 Check) quiet sha256sum --check --status "$work/checksum" || die '安装包校验未通过' 'Checksum mismatch.'
         mkdir -m 700 "$work/app"
@@ -574,7 +575,11 @@ with open(sys.argv[1]) as f: print(json.load(f)["step"])' "$work/progress" 2>/de
                 if [[ -n $retry && $rc != 60 ]]; then
                     printf '%s\n' "$retry" >>"$log"
                     hint=$(msg 'HTTPS 暂不可用，请检查证书和入口日志。' 'HTTPS unavailable. Check the certificate and ingress logs.')
-                    ((eligible)) || exit 1
+                    if ((!eligible)); then
+                        hint=$(msg '已保留 HTTPS。请查看入口日志，证书恢复后重新运行安装命令。' 'HTTPS kept. Check ingress logs and rerun the installer once the certificate is ready.')
+                        printf '%s\n' '  cd /opt/cogniva && sudo docker compose -p cogniva -f compose.yaml -f edge.yaml logs --tail 30 ingress' >&2
+                        exit 1
+                    fi
                     current_url=$(site_command initial-http) || die '无法切换 HTTP，请检查入口状态' 'HTTP switch failed.'
                     [[ $current_url == http://* ]] && probe_address || die 'HTTP 地址异常' 'Invalid HTTP URL.'
                     mv -T .https-pending "$work/http-selected"

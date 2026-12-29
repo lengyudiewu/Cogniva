@@ -101,7 +101,7 @@ http://:9080 {
 }
 # The web service owns the active address. Keep MCP and internal APIs off HTTP.
 http:// {
-    @private path /internal/* /api/desktop/wake /api/desktop/hermes /api/desktop/tools /mcp/* /.well-known/* /dot-connect/* /api/dot-mcp/*
+    @private path /internal/* /api/desktop/wake /api/desktop/hermes /api/desktop/tools /api/desktop/memory/* /mcp/* /.well-known/* /dot-connect/* /api/dot-mcp/*
     respond @private 404
     reverse_proxy web:8080 {
         header_up X-Cogniva-Protocol {http.request.scheme}

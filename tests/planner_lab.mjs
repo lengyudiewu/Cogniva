@@ -13,6 +13,10 @@ if(process.env.PLANNER_STRINGS){
  const entries=Object.entries(JSON.parse(readFileSync(process.env.PLANNER_STRINGS,'utf8')))
  for(const [key,[zh,en]] of entries){packs['zh-CN'].messages[key]=zh;packs.en.messages[key]=en}
 }
+const app=read('app.js')
+const draftHelpers=app.slice(app.indexOf('const paths='),app.indexOf('\n',app.indexOf('const icon=')))
+ +'\n'+read('library.js').match(/Object\.assign\(paths,\{[\s\S]*?\n \}\)/)[0]
+ +'\n'+app.slice(app.indexOf('function protectDraft('),app.indexOf('const secretAttrs='))
 const server=createServer((req,res)=>{
  if(/^\/(planner\.js|date-time\.js|locale\.js|[a-z-]+\.css)$/.test(req.url)){
   res.setHeader('Content-Type',req.url.endsWith('js')?'text/javascript':'text/css')
@@ -20,13 +24,13 @@ const server=createServer((req,res)=>{
  }
  if(req.url!=='/'){res.writeHead(404);return res.end()}
  res.end('<!doctype html><meta charset="utf-8">'+read('index.html').match(/<link rel="stylesheet"[^>]*>/g).join('')+
- '<body><div id="root"><div id="desk"><main></main></div></div><pre id="outcome"></pre><script>const languagePacks='+JSON.stringify(packs)+
+ '<body><div id="root"><div id="desk"><main></main></div></div><pre id="outcome"></pre><script>'+draftHelpers+'\nconst languagePacks='+JSON.stringify(packs)+
  ';localStorage.setItem("cogniva.language",location.hash.slice(1))</script><script src="/locale.js"></script><script src="/date-time.js"></script><script src="/planner.js"></script><script>('+exercise.toString()+')()</script>')
 })
 server.listen(0,'127.0.0.1')
 await once(server,'listening')
 try{
- for(const [language,width] of [['zh-CN',390],['en',1280]]){
+ for(const [language,width] of [['zh-CN',390],['en',1280],['zh-CN',1280],['en',390]]){
   const profile=mkdtempSync(resolve(tmpdir(),'planner-'))
   const child=spawn(shell,['--user-data-dir='+profile,'--disable-background-networking','--disable-gpu','--no-first-run','--no-proxy-server',
    '--host-resolver-rules=MAP preview.invalid 127.0.0.1, MAP * ~NOTFOUND','--window-size='+width+',844','--dump-dom','--virtual-time-budget=4500',
@@ -50,22 +54,27 @@ async function exercise(){
   check(!isSecureContext,'expected plain HTTP')
   let revision='first',mutations=[]
   let fail=true,submitted=[],recovery=0,manualLost=true,historyFailed=true
-  let listCase='empty',targetReads=0
-  Object.assign(window,{protectDraft:()=>{},state:{zone:'UTC'},view:'schedule',active:()=>true,platforms:{weixin:'WeChat'},
-   esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),icon:()=>'',workFeedback:()=>{},
+  let listCase='empty',targetReads=0,deleted=0,desktopState='offline'
+  Object.assign(window,{state:{zone:'UTC'},view:'schedule',active:()=>true,platforms:{weixin:'WeChat'},
+   esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),icon,workFeedback:()=>{},
    Library:{pager:()=>'',bindPages:()=>{}},Migration:{page:()=>'',mount:()=>{}},api:async(op,args)=>{
     if(op==='plans/context')return {zone:'Asia/Shanghai',notify:'preview',channel:'weixin'}
     if(op==='plans/list'){
      if(listCase==='failed')throw Error('fixture list unavailable')
      const jobs=[{revision,id:'test',name:'Fixed zone',zone:'America/New_York',ref:'',target:{kind:'native'},
       schedule:{kind:'once',run_at:'2099-03-03T02:30:00Z'},state:'scheduled'},{id:'old',name:'Old',target:{kind:'agent',agent:'A'},revision:'legacy',needsReview:true,prompt:'Read',schedule:{kind:'cron',expr:'0 9 * * *'},state:'scheduled'}]
-     const visible=listCase==='empty'?[]:listCase==='partial'?jobs.slice(0,1):jobs
+     const retained={id:'asleep',name:'Project proof',prompt:'Read',zone:'Asia/Shanghai',revision:'pinned',
+      target:{kind:'agent',agent:'C',partners:[],bindings:{C:'paired-computer'}},
+      schedule:{kind:'cron',expr:'0 9 * * *'},state:'scheduled'}
+     const visible=listCase==='empty'?[]:listCase==='partial'?jobs.slice(0,1):listCase==='offline'?[retained]:jobs
      const unavailable=listCase==='partial'?['OpenViking']:[]
      return {jobs:visible,total:visible.length,page:1,ready:true,channel:'weixin',notify:'preview',zone:'Asia/Shanghai',limited:!!unavailable.length,unavailable}
     }
     if(op==='plans/targets'){
      targetReads++
      if(fail)throw Error('503')
+     if(listCase==='offline')return {members:desktopState==='revoked'?[]:
+      [{id:'C',name:'Codex',available:false,binding:desktopState==='rebound'?'different-computer':'paired-computer'}],unavailable:true}
      return {members:[{id:'A',name:'Sample',models:['m1']},{id:'B',name:'Sample'}]}
     }
     if(op==='plans/history'){
@@ -77,7 +86,11 @@ async function exercise(){
      if(++recovery===2)throw Error('retry receipt')
      return {items:[{id:'live',kind:'agent',edition:true,state:recovery===1?'assigned':'done',delivery:recovery===1?null:'sent'}]}
     }
-    if(op==='plans/receipts')return {items:[{id:'old',kind:'backup',bytes:256,state:'done'}],page:1,total:1}
+    if(op==='plans/discard'){
+     check(args.id==='old'&&args.checksum==='sample','wrong backup')
+     deleted++;return {}
+    }
+    if(op==='plans/receipts')return {items:[{id:'old',kind:'backup',checksum:'sample',copyAvailable:!deleted,bytes:256,state:'done'}],page:1,total:1}
     if(op==='plans/update'&&['trigger','remove'].includes(args.op)){
      mutations.push(args)
      if(mutations.length===1)throw Error('lost trigger reply')
@@ -183,6 +196,25 @@ async function exercise(){
   Planner.leave()
   view='backups'
   await mount()
+  const discard=()=>$('.confirmBox[open]')
+  async function respond(value){
+   const question=discard()
+   await click('.confirmBox[open] button[value='+value+']')
+   check(!question.open&&question.returnValue===value,'Confirmation returns selected action')
+   // The virtual-time harness can defer the native close event until its final frame.
+   if(question.isConnected)question.dispatchEvent(new Event('close'))
+   await wait()
+  }
+  await click('[data-plan=record]')
+  await click('dialog [data-plan=discard]')
+  await respond('cancel')
+  check(!deleted&&$('dialog [data-plan=get]'),'cancel must preserve download')
+  await click('dialog [data-plan=discard]')
+  await respond('yes')
+  check(deleted===1&&!$('[data-plan=get]')&&$('[data-plan=record]'),'remove one server copy')
+  await click('[data-plan=record]')
+  check(!$('dialog [data-plan=discard]')&&$('dialog').textContent.includes(msg('cal.copyGone')),'keep receipt only')
+  await click('dialog [data-plan=close]')
   await click('[data-plan=manual]')
   await click('dialog [type=submit]')
   check(submitted[2].scopes.includes('knowledge')&&submitted[2].scopes.includes('resources'),'manual backup')
@@ -201,6 +233,78 @@ async function exercise(){
   check(!$('[data-delivery]').hidden,'delivery disclosure')
   $('.hDialogBody').scrollTop=$('.hDialogBody').scrollHeight
   check($('dialog').scrollWidth<=$('dialog').clientWidth+1,'horizontal overflow')
+  const changeField=(selector,value)=>{const field=$(selector);field.value=value
+   field.dispatchEvent(new Event('change',{bubbles:true}))}
+  const expectDiscard=async(selector,message)=>{
+   await click(selector)
+   check(discard()?.textContent.includes(msg('ui.guide_discard')),message)
+   await respond('cancel')
+   check(!discard()&&$('dialog.calDialog[open]'),'Keep the editor open')
+  }
+
+  await expectDiscard('.calFoot [data-plan=close]','Changing only the notification requires confirmation')
+  await click('dialog .hDialogTop [data-plan=close]')
+  await respond('yes')
+  check(!$('dialog[open]'),'Discard closes the editor')
+
+  await click('[data-plan=new]')
+  await click('[name=kind][value=backup]')
+  await click('dialog .hDialogTop [data-plan=close]')
+  if(discard())await respond('yes')
+  Planner.leave()
+  view='backups'
+  await mount()
+  await click('[data-plan=manual]')
+  await click('[name=scopes][value=history]')
+  await expectDiscard('.calFoot [data-plan=close]','Changing only a backup checkbox is protected')
+
+  Planner.leave()
+  view='schedule'
+  listCase='offline'
+  await mount()
+  const asleep='[data-plan=edit][data-v=asleep]'
+  await click(asleep)
+  check($('[name=agent]').selectedOptions[0].textContent.includes(msg('cal.memberOffline')),'Retained member is identified as offline')
+  check(!$('dialog [type=submit]').disabled,'Same authorized offline member can keep the plan')
+  await click('dialog .hDialogTop [data-plan=close]')
+  check(!discard()&&!$('dialog[open]'),'Untouched edit closes without a confirmation')
+
+  await click(asleep)
+  changeField('[name=name]','Edited name')
+  const escEvent=new Event('cancel',{cancelable:true})
+  $('dialog.calDialog').dispatchEvent(escEvent)
+  await wait()
+  check(escEvent.defaultPrevented&&discard(),'Escape protects a changed name')
+  await respond('cancel')
+  check($('[name=name]').value==='Edited name','Cancel keeps the name')
+  changeField('[name=name]','Project proof')
+  changeField('[name=time]','22:00')
+  await click('dialog [type=submit]')
+  check(submitted.at(-1).op==='edit'&&submitted.at(-1).agent==='C'&&submitted.at(-1).time==='22:00','Changed time without replacing the offline member')
+  check(!discard()&&!$('dialog[open]'),'Saved edit closes without a confirmation')
+
+  desktopState='revoked'
+  await mount()
+  await click(asleep)
+  check($('dialog [type=submit]').disabled,'A revoked member cannot be kept')
+  Planner.leave()
+  desktopState='rebound'
+  await mount()
+  await click(asleep)
+  check($('dialog [type=submit]').disabled,'Replacement binding cannot be kept')
+  Planner.leave()
+
+  desktopState='offline'
+  await mount()
+  await click('[data-plan=new]')
+  check(!$('[name=agent]')&&$('dialog [type=submit]').disabled,'Offline members cannot be assigned to a new plan')
+  Planner.leave()
+  await mount()
+  await click(asleep)
+  changeField('[name=repeat]','cron')
+  changeField('[name=expression]','19 22 * * 1-5')
+  await expectDiscard('.calFoot [data-plan=close]','Changing a Cron expression requires confirmation')
+  check($('[name=expression]').value==='19 22 * * 1-5','Cron expression remains after cancel')
   $('#outcome').textContent='PASS'
  }catch(e){$('#outcome').textContent=e.stack}
 }

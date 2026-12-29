@@ -42,13 +42,14 @@ document.addEventListener('change',async e=>{
  preferLanguage(e.target.value)
  locale=e.target.value
  document.documentElement.lang=locale
+ e.target.setAttribute('aria-label',msg('ui.language'))
  for(const refresh of translations)refresh()
  clockZone=null
  const siteForm=$('#siteSetup')||$('#siteSettings'),files=siteForm?.certDocuments,locked=$('#certLocked')?.hidden
  const certOpen=$('#certDialog')?.open,certIssue=siteForm?.certIssue
  const protocol=$('#siteHttps')?.checked
- const folded=$('#assistantOptions:not([open]) form')
- const choices=folded&&new FormData(folded)
+ const options=$('#assistantOptions')
+ const choices=options&&new FormData(options.querySelector('form'))
  const values=[...root.querySelectorAll('input[id]:not([type=file]):not([type=checkbox]),select#zone,select#certMode')].map(f=>[f.id,f.value])
  const opened=$('#pwdForm')?.closest('details')?.open
  if($('#auth'))login()
@@ -60,6 +61,7 @@ document.addEventListener('change',async e=>{
  if(choices){
   const next=$('#assistantOptions form')
   if(next){
+   next.closest('details').open=options.open
    for(const [name,value] of choices)next.elements[name].value=value
    next.onchange?.()
   }

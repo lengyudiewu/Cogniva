@@ -16,6 +16,10 @@ class Automatic(unittest.TestCase):
             self.assertTrue(autolearn.excluded(prefix+"sk-"+"A"*20))
 
     def setUp(self):
+        # Business-rule tests call the same submit implementation inline.
+        p=patch.object(autolearn,"defer",side_effect=autolearn.submit)
+        p.start()
+        self.addCleanup(p.stop)
         self.db=db=sqlite3.connect(":memory:")
         db.row_factory=sqlite3.Row
         self.addCleanup(db.close)

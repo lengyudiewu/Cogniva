@@ -6,8 +6,9 @@ import uuid
 import unittest
 from pathlib import Path
 import sys
-from unittest.mock import patch
+from unittest.mock import Mock,patch
 from contextlib import nullcontext
+from urllib.error import HTTPError
 
 root=Path(__file__).resolve().parents[1]
 sys.path[:0]=[str(root/"ops"),str(root)]
@@ -15,6 +16,7 @@ import app,cloud,studio,locker
 
 origin="https://example.invalid"
 prefix="companies/test/"
+native_management=cloud.management
 uid=lambda:str(uuid.uuid4())
 
 class GrokBoard:
@@ -71,7 +73,7 @@ class GrokBoard:
             binding=dict(id=b["binding"],companyId="test",agentId=agent,providerKind="grok_bot",status=phase if phase in ("ready","pairing") else "connected",
                          connected=phase not in ("new","pairing"),wakeVerified=phase=="ready",routine=routine)
             binding.update(b.get("subject",{}))
-            return dict(enabled=True,resourceUrl=origin+"/mcp/runner",agentLifecycleState=b.get("lifecycle","ready"),
+            return dict(enabled=b.get("enabled",True),resourceUrl=origin+"/mcp/runner",agentLifecycleState=b.get("lifecycle","ready"),
                         recoveryNeeded=phase=="recovery",canConfigureConnection=True,
                         binding=binding if phase!="new" else None)
         if path==prefix+"issues":
@@ -385,6 +387,61 @@ class Grok(unittest.TestCase):
         self.assertEqual(len(self.pc.issues),1)
         self.assertEqual(self.assist("grok_read",bot=b,id=t["id"])["messages"][-1]["text"],"Continue")
         self.assertFalse(self.db.execute("SELECT 1 FROM dot_delivery").fetchone())
+
+    def test_unavailable_bot_leaves_other_choices_visible(self):
+        self.configure(self.a)
+        b=self.web("invite",add="1",name="South",route="shared")["agent"]
+        self.configure(b)
+        self.pc.bots[self.a]["enabled"]=False
+        disabled=self.web("state",bot=self.a)
+        self.assertEqual((disabled["phase"],disabled["agent"],disabled["sharedBot"]),("disabled",self.a,b))
+        self.assertEqual({bot["id"] for bot in disabled["bots"]},{self.a,b})
+        self.db.execute("INSERT INTO member_revocations VALUES(?,?,?,NULL)",
+                        (self.a,"test",self.target()["binding"]))
+        revoking=self.web("state",bot=self.a)
+        self.assertTrue(revoking["cleanup"])
+        self.assertEqual(revoking["bots"],disabled["bots"])
+        self.assertEqual(self.web("state",bot=b)["phase"],"ready")
+
+    def test_binding_read_failure_still_offers_other_bots(self):
+        self.configure(self.a)
+        b=self.web("invite",add="1",name="South")["agent"]
+        self.configure(b)
+        session=Mock()
+        session.exists.return_value=True
+        session.read_text.return_value=json.dumps(dict(origin=origin,company="test",cookie="fixture"))
+        for status in (None,404,500,403):
+            with self.subTest(status=status):
+                calls=[]
+
+                def native(req,timeout):
+                    self.assertEqual(req.get_method(),"GET")
+                    path=req.full_url.split("/api/",1)[1]
+                    calls.append(path)
+                    if path==prefix+"agents/"+self.a+"/grok-binding":
+                        if status is None:raise TimeoutError
+                        raise HTTPError(req.full_url,status,"fixture",None,None)
+                    response=io.StringIO(json.dumps(self.pc(path)))
+                    response.status=200
+                    return response
+
+                with patch.object(cloud,"management",native_management),patch.object(cloud,"SESSION",session), \
+                     patch.object(cloud,"build_opener") as opener:
+                    opener.return_value.open.side_effect=native
+                    for selector in ({},{"bot":self.a}):
+                        if status==403:
+                            with self.assertRaisesRegex(cloud.Problem,"api.paperclip_forbidden"):self.web("state",**selector)
+                            continue
+                        result=self.web("state",**selector)
+                        self.assertEqual((result["phase"],result["agent"],result["reason"]),
+                                         ("error",self.a,"api.paperclip_read"))
+                        self.assertEqual([bot["id"] for bot in result["bots"]],[self.a,b])
+                        self.assertNotIn("revision",result)
+                    self.assertEqual(self.web("state",bot=b)["phase"],"ready")
+                    if status!=403:
+                        with self.assertRaises(TimeoutError if status is None else cloud.Problem):
+                            cloud.handle(self.db,"state",dict(provider="grok",bot=self.a),include_roster=False)
+                self.assertEqual(len(calls),3 if status==403 else 4)
 
     def test_no_overwrite(self):
         self.configure(self.a)

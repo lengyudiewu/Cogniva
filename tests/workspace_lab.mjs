@@ -62,6 +62,8 @@ function fixture(scene){
  const writes=[]
  let holdSend=false,releaseSend,releaseCorrection,wrongId=false
  let known=false,remote={phase:'new'},approved=false,releaseUsage,paginate=false
+ let waitSearch=false,releaseSearch
+ let remoteRows=[],remoteBots=null,holdList=false,holdRead='',releaseList,releaseRead,listError=false
  window.onerror=m=>issues.push(m)
  window.onunhandledrejection=e=>issues.push(e.reason.message)
  window.fetch=async(url,options={})=>{
@@ -86,12 +88,28 @@ function fixture(scene){
    case 'codex/forget':return ok({})
    case 'members/approval':approved=true;return ok({id:data.id,status:'approved'})
    case 'members/send':return ok({id:'work'})
-   case 'members/read':return ok({id:'work',title:'Work',status:'todo',messages:[]})
+   case 'members/read':
+    if(data.id===holdRead)await new Promise(r=>releaseRead=r)
+    return ok({id:data.id,archived:remoteRows.find(r=>r.id===data.id)?.archived,title:data.id==='work'?'Work':data.id,status:'todo',
+     messages:remoteRows.length?[{mine:false,text:'body-'+data.id}]:[]})
    case 'codex/default-model':device.defaultModel=data.model;return ok({defaultModel:data.model})
-   case 'members/state':return ok(remote)
+   case 'members/state':return ok(remoteBots?.get(data.bot)||remote)
+   case 'members/chat-archive': {
+    const row=remoteRows.find(r=>r.id===data.id)
+    if(row)row.archived=data.enabled==='1'?1:0
+    return ok({})
+   }
    case 'members/invite':return ok({...remote,code:'new-code',expires:Date.now()+60000,endpoint:'https://example.invalid/mcp'})
-   case 'members/list':return ok({items:[]})
+   case 'members/list':
+    if(holdList)await new Promise(r=>releaseList=r)
+    return listError?ok({error:'List unavailable'},503):ok({items:remoteRows})
    case 'portal/home':return ok(home)
+   case 'portal/search':
+    if(waitSearch)await new Promise(resolve=>releaseSearch=resolve)
+    return ok({missing:[],chats:[{id:'personal-match',title:'Project notes',persona:'personal'},
+     {id:'workbench-match',title:'Project notes',persona:'workbench'}],
+     archives:['cx-example','import__codex__example','cx-unrelated'].map(id=>({
+      title:'Project notes',uri:'viking://user/archive/sessions/'+id,kind:'session',role:'archive'}))})
    case 'portal/task':return ok({id:wrongId?'other':data.id,title:'Expected task',messages:[],children:[],status:'todo'})
    case 'portal/perspectives':return ok({items:[{uri:'profile/1',topic:'Preferences',kind:'preference',role:'owner',body:'Fixture'}],missing:[]})
    case 'portal/correct':return new Promise(r=>releaseCorrection=success=>r(success?ok({}):ok({error:'Correction failed'},400)))
@@ -130,6 +148,29 @@ function fixture(scene){
    get('#health')
    assert(document.documentElement.scrollWidth<=innerWidth,'dashboard width')
    if(capture('home'))return
+   if(innerWidth<850)await click('button.mobile')
+   await click('.hQuick')
+   const search=get('.hSearchInput input')
+   const find=async q=>{search.value=q;search.dispatchEvent(new Event('input',{bubbles:true}));await pause(300)}
+   waitSearch=true
+   await find(msg('hub.office'))
+   const quick=get('.hFound .hHit')
+   assert(releaseSearch&&quick.textContent===msg('hub.office'),'quick link waits for remote search')
+   quick.focus()
+   waitSearch=false;releaseSearch();await pause()
+   assert(document.activeElement===quick,'remote results replaced the focused quick link')
+   const results=[...document.querySelectorAll('[data-search-results] .hHit')]
+   assert(results[0]?.textContent.includes(msg('hub.personal'))&&results[1]?.textContent.includes(msg('hub.workbench')),'same title has no assistant label')
+   assert(results[2]?.textContent.includes(msg('lib.liveCopy'))&&results[3]?.textContent.includes(msg('lib.historyCopy'))&&
+    !results[4]?.textContent.includes(msg('lib.liveCopy')),'only overlapping archives need source labels')
+   fail.add('portal/search')
+   await find('Project')
+   assert(get('[data-search-results] [role=alert]').textContent.includes('offline'),'search failure shown as empty')
+   fail.delete('portal/search')
+   await click('[data-hub=search-retry]')
+   assert(search.value==='Project'&&get('[data-search-results] .hHit'),'search retry lost the query')
+   await click('dialog.hSearch [data-hub=close]')
+   if(innerWidth<850)await click('.veil')
    get('[data-hub=pending]')
    await click('[data-hub=pending]')
    if(capture('pending'))return
@@ -273,7 +314,9 @@ function fixture(scene){
    device.online=true
    await click('#cxDialog [data-desk=refresh]')
    assert(get('#cxDialog').textContent.includes(msg('ui.connected')),'live manage')
-   get('#cxDefault').value='A'
+   const defaultModel=get('#cxDefault')
+   assert(get('[data-desk=default-model]').disabled,'unchanged model cannot be saved again')
+   defaultModel.value='A';defaultModel.dispatchEvent(new Event('change'))
    await click('[data-desk=default-model]')
    assert(device.defaultModel==='A'&&calls.find(c=>c.name==='codex/default-model').data.code==='old','save model for device')
    document.querySelector('#cxDialog')?.close()
@@ -359,6 +402,10 @@ function fixture(scene){
    assert(get('#dotSend').disabled&&calls.find(c=>c.name==='members/send').data.binding==='r','unknown send locked')
    assert(get('#dotText').value==='hello','keep unconfirmed original')
    if(capture('cloud'))return
+   const receiptButton=get('#dotCheck')
+   receiptButton.focus()
+   document.dispatchEvent(new Event('visibilitychange'));await pause()
+   assert(get('#dotCheck')===receiptButton&&document.activeElement===receiptButton,'status refresh keeps the original receipt action focused')
    fail.clear()
    await click('#dotCheck')
    assert(writes.length===prior&&get('#dotText').value==='hello'&&get('#dotSend').disabled,'missing cloud receipt is read only')
@@ -391,6 +438,108 @@ function fixture(scene){
    if(document.querySelector('.confirmBox[open]'))await click('.confirmBox [value=yes]')
    await click('[data-platform=dot] [data-desk=to-dot]')
    assert(get('#dotText').value===''&&!document.querySelector('#dotCheck'),'new binding does not inherit drafts or receipts')
+   for(const provider of ['dot','grok']){
+    remote={phase:'ready',agent:'member-'+provider,binding:'race',name:'Fixture'}
+    remoteRows=['alpha','bravo','charlie'].map(id=>({id,title:id,status:'done'}))
+    if(provider==='grok')grokAgent=remote.agent
+    chatMode=provider;view='chat';await workspace();await pause()
+    const rail=async()=>{if(innerWidth<790)await click('.dotTalk .cxSwitch')}
+    const open=async id=>{await rail();await click('[data-task="'+id+'"]')}
+    const before=writes.length
+    await rail()
+    await click('#dotFolder')
+    await click('#cxDialog [data-desk=close]')
+    assert(!document.querySelector('dialog[open]'),'empty group draft closes directly')
+    await click('#dotFolder')
+    get('#remoteFolderForm input').value='Unpublished group'
+    get('#cxDialog').dispatchEvent(new MouseEvent('click',{bubbles:true,clientX:-1,clientY:-1}))
+    await pause()
+    await click('.confirmBox [value=cancel]')
+    assert(get('#remoteFolderForm input').value==='Unpublished group','backdrop preserves group draft after cancellation')
+    await click('#cxDialog [data-desk=close]')
+    await click('.confirmBox [value=yes]')
+    assert(!calls.some(c=>c.name==='members/chat-folder'),'discarded group was never saved')
+    await click('[data-organize="alpha"]')
+    await click('#remoteHide')
+    assert(!document.querySelector('[data-task="alpha"]'),'archiving hides only the selected conversation')
+    await click('#dotArchive')
+    assert(get('[data-task="alpha"]')&&!document.querySelector('[data-task="bravo"]'),'archived conversation has a separate destination')
+    if(innerWidth<790)await rail()
+    await click('[data-organize="alpha"]')
+    await click('#dotArchive')
+    assert(get('[data-task="alpha"]'),'restore returns the original conversation to the active list')
+    holdList=true
+    holdRead='alpha'
+    await click('#dotRefresh')
+    assert(releaseList,'sidebar refresh held')
+    const initial=calls.length
+    await open('alpha')
+    assert(releaseRead,'first conversation requested while list was pending')
+    await open('bravo')
+    assert(get('#dotLog').textContent.includes('body-bravo'),'selected conversation shown before sidebar')
+    assert(!calls.slice(initial).some(c=>c.name==='members/list'),'selecting a conversation did not reload lists')
+    holdRead=''
+    releaseRead();releaseRead=null;await pause()
+    assert(get('#dotLog').textContent.includes('body-bravo')&&!get('#dotLog').textContent.includes('body-alpha'),'slow earlier response did not replace active conversation')
+    holdList=false
+    releaseList();releaseList=null;await pause()
+    remoteRows[1].archived=1
+    await click('#dotRefresh')
+    assert(get('#dotForm').hidden,'archived conversation is read only')
+    remoteRows[1].archived=0
+    holdList=true
+    await click('#dotRefresh')
+    assert(!get('#dotForm').hidden,'restored conversation editable before sidebar')
+    holdList=false
+    releaseList();releaseList=null;await pause()
+    listError=true
+    await click('#dotRefresh')
+    assert(get('#dotList').textContent.includes('List unavailable')&&get('#dotLog').textContent.includes('body-bravo'),'list failure did not hide the active conversation')
+    listError=false
+    fail.add('members/read')
+    await click('#dotRefresh')
+    assert(get('#dotWarning').textContent.includes('offline')&&!document.querySelector('#dotListRetry')&&get('[data-task="alpha"]'),'read failure did not hide the side list')
+    fail.delete('members/read')
+    holdList=true
+    await click('#dotRefresh')
+    assert(releaseList,'old binding side list in flight')
+    type('old binding draft')
+    const readCount=calls.filter(c=>c.name==='members/read').length
+    remote={...remote,binding:'rotated'}
+    await open('charlie')
+    assert(get('#dotReselect')&&get('#dotSend').disabled,'changed binding disabled conversation')
+    assert(get('#dotText').value===''&&!get('#dotLog').textContent,'changed binding cleared old view')
+    holdList=false
+    releaseList();releaseList=null;await pause()
+    assert(!get('#dotList').textContent,'old list did not repopulate after rebind')
+    get('#dotForm').requestSubmit()
+    assert(writes.length===before&&calls.filter(c=>c.name==='members/read').length===readCount,'stale binding did not read or send')
+   }
+   const identities=[{id:'grok-east',name:'Same'},{id:'grok-west',name:'Same'}]
+   remoteBots=new Map(identities.map(bot=>[bot.id,{phase:'ready',agent:bot.id,binding:bot.id+'-binding',name:bot.name,bots:identities}]))
+   grokAgent=identities[0].id;chatMode='grok';view='chat';await workspace();await pause()
+   const switchBot=async id=>{
+    if(innerWidth<790)await click('.dotTalk .cxSwitch')
+    const select=get('#botMenu .botPicker')
+    assert(select.options[0].text!==select.options[1].text,'same-name bots have distinct choices')
+    select.value=id;select.dispatchEvent(new Event('change',{bubbles:true}));await pause()
+   }
+   type('First account draft')
+   await switchBot(identities[1].id)
+   assert(get('#dotText').value==='','a separate Grok account starts with its own draft')
+   type('Second account draft')
+   await switchBot(identities[0].id)
+   assert(get('#dotText').value==='First account draft','returning restores only the first account draft')
+   await switchBot(identities[1].id)
+   assert(get('#dotText').value==='Second account draft','returning restores only the second account draft')
+   remoteBots.set(identities[1].id,{phase:'error',agent:identities[1].id,reason:'api.paperclip_read',
+    bots:identities.slice(0,1)})
+   await workspace();await pause()
+   if(innerWidth<790)await click('.dotTalk .cxSwitch')
+   const recoveryPicker=get('#botMenu .botPicker')
+   assert(!recoveryPicker.value&&get('#dotWarning').textContent===msg('api.paperclip_read'),'fresh chat keeps the failed status with its sole alternative')
+   recoveryPicker.value=identities[0].id;recoveryPicker.dispatchEvent(new Event('change',{bubbles:true}));await pause()
+   assert(get('#dotText').value==='First account draft','switching after a status failure restores only the selected Bot draft')
    assert(!issues.length,issues.join(' '))
   }catch(ex){issues.push(ex.stack||ex.message)}
   const out=document.createElement('pre');out.id='outcome';out.textContent=issues.join(' ')||'PASS';document.body.append(out)

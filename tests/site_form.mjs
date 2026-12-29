@@ -60,6 +60,16 @@ assert.equal(ctx.certFileKind(Buffer.from(traditional)),'key')
 const leaf=[48,6,48,0,48,0,3,0]
 const key=[48,7,2,1,0,48,0,4,0]
 const extraKey=[48,8,2,1,1,48,0,4,1,0]
+const pkcs7=[48,13,6,9,42,134,72,134,247,13,1,7,2,160,0]
+assert.equal(ctx.certFileKind(Buffer.from(pkcs7)),'pkcs7')
+const streamed=[48,128,...pkcs7.slice(2,-1),128,0,0,0,0]
+assert.equal(ctx.certFileKind(Buffer.from(streamed)),'pkcs7')
+assert.equal(ctx.certFileKind(Buffer.from(streamed.slice(0,-1))),'')
+assert.equal(ctx.certFileKind(Buffer.from(`-----BEGIN PKCS7-----\n${Buffer.from(pkcs7).toString('base64')}\n-----END PKCS7-----`)),'pkcs7')
+const firstZipKey={kind:'key',source:'site.zip / nginx/site.key'}
+assert.equal(ctx.certNextMessage({certDocuments:[{kind:'pkcs7'}]}),'ui.cert_add_key')
+assert.equal(ctx.certNextMessage({certDocuments:[{kind:'pkcs7'},firstZipKey,{kind:'key',source:'site.zip / Tomcat/site.der'}]}),'')
+assert.equal(ctx.certNextMessage({certDocuments:[{kind:'pkcs7'},firstZipKey,{kind:'key',source:'other.zip / site.der'}]}),'ui.cert_multiple_keys')
 await ctx.addCertFiles(form,[testFile('unknown.pem',[0,1,2]),testFile('leaf.bin',leaf)])
 assert.equal(form.certDocuments.length,1)
 assert.equal(form.certDocuments[0].kind,'certificate')

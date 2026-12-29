@@ -13,7 +13,10 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
    items:['demo.png','notes.pdf','unused.txt'].map((name,i)=>({id:i+1,name,bytes:1123,type:i?'document':'image',group:0,tags:[],fav:false,gone:false,refs:i?[]:['personal','member:grok_test'],source:'upload',created:1})),
    groups:[{id:0,name:'Default',parent:0}],tags:[],rules:[],locations:[{id:'local',free:10500000},{id:'extra',free:7500000}],location:'local',refNames:{'member:grok_test':'Fixture Grok'}
   }
-  let fixtureCalls=[],uploadFailures=1
+  let fixtureCalls=[],uploadFailures=1,rejectTags=false
+  const pickerWrites=[]
+  let releasePickerUpload
+  const pickerUpload=new Promise(resolve=>{releasePickerUpload=resolve})
   let p=await browser.newPage({viewport:{width,height:850},isMobile:width<800,hasTouch:width<800})
   p.setDefaultTimeout(3800)
   const errors=[]
@@ -37,7 +40,10 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
     case 'tag':return save(fixture.tags,d)
     case 'rule':return save(fixture.rules,d)
     case 'favorite':selected().forEach(f=>f.fav=d.fav);break
-    case 'tags':selected().forEach(f=>f.tags=d.tags);break
+    case 'tags':
+     if(rejectTags)throw Error('Fixture tag save rejected')
+     selected().forEach(f=>f.tags=[...d.tags,...f.tags.filter(id=>d.keep?.includes(id)&&!d.tags.includes(id))])
+     break
     case 'move':selected().forEach(f=>f.group=d.group);break
     case 'trash':selected().forEach(f=>{assert(!f.refs.length);f.gone=true});break
     case 'restore':selected().forEach(f=>f.gone=false);break
@@ -56,9 +62,18 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
    const u=new URL(r.request().url())
    if(u.hostname!=='res.fixture')return r.abort()
    const f=u.pathname.slice(1)
-   if(!f)return r.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':"style-src 'self'; script-src 'self'; img-src 'self' data: blob:"},body:'<!doctype html><html lang="'+locale+'"><head><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Resources fixture</title><link rel=stylesheet href="/app.css"><link rel=stylesheet href="/library.css"><link rel=stylesheet href="/resources.css"></head><body><div id="desk"><aside></aside><main></main></div><script src="/fixture.js"></script><script src="/resources-ui.js"></script><script src="/resources.js"></script><script src="/mount.js"></script></body></html>'})
+   if(!f)return r.fulfill({contentType:'text/html',headers:{'Content-Security-Policy':"style-src 'self'; script-src 'self'; img-src 'self' data: blob:"},body:'<!doctype html><html lang="'+locale+'"><head><meta charset=utf-8><meta name=viewport content="width=device-width, initial-scale=1"><title>Resources fixture</title><link rel=stylesheet href="/app.css"><link rel=stylesheet href="/library.css"><link rel=stylesheet href="/resources.css"><link rel=stylesheet href="/studio.css"></head><body><div id="desk"><aside></aside><main></main></div><script src="/fixture.js"></script><script src="/resources-ui.js"></script><script src="/resources.js"></script><script src="/resource-api.js"></script><script src="/mount.js"></script></body></html>'})
    if(f==='fixture.js')return r.fulfill({contentType:'application/javascript',body:head+'\n'+libraryIcons+'\nconst locale='+JSON.stringify(locale)+'; const dict='+JSON.stringify(localePack)+';const msg=(k,p={})=>(dict[k]||k).replace(/\\{(\\w+)\\}/g,(_,n)=>p[n]??""); const esc=v=>String(v).replace(/[&<>"\']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;","\\\"":"&quot;","\'":"&#39;"}[c])); const ResourceAPI={call: callFixture,url:(id,download=false)=>"/media/"+id+(download?"?download=1":""),upload:async (file,onProgress)=>{onProgress(35);await new Promise(r=>setTimeout(r,500));onProgress(100);return uploadFixture(file.name,file.size)}};'})
-   if(f==='mount.js')return r.fulfill({contentType:'application/javascript',body:'document.querySelector("main").innerHTML=Resources.page();Resources.mount()'})
+   if(f==='mount.js')return r.fulfill({contentType:'application/javascript',body:'const api=(name,d)=>callFixture(name.split("/")[1],d);document.querySelector("main").innerHTML=Resources.page();Resources.mount()'})
+   if(f==='api/resources/upload'){
+    const name=decodeURIComponent(r.request().headers()['x-file-name'])
+    pickerWrites.push(name)
+    await pickerUpload
+    const item={id:200+pickerWrites.length,name,type:'image',group:0,bytes:100,tags:[]}
+    fixture.items.push(item)
+    return r.fulfill({json:item})
+   }
+   if(/^api\/resources\/\d+$/.test(f))return r.fulfill({contentType:'image/webp',path:path.join(web,'mountains.webp')})
    if(f.startsWith('media/'))return r.fulfill({contentType:'image/webp',path:path.join(web,'mountains.webp')})
    if(/^[\w.-]+$/.test(f)&&fs.existsSync(path.join(web,f)))return r.fulfill({path:path.join(web,f)})
    return r.fulfill({status:204})
@@ -96,7 +111,11 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
   await L('.rFlipOrder').click()
   assert.deepEqual(await order(),typeOrder.slice().reverse())
   await sortedBy('date')
-  await act('pick',1)
+  const firstPick=L('[data-resource="1"] [data-r=pick]')
+  await firstPick.focus()
+  await p.keyboard.press('Space')
+  assert.equal(await firstPick.getAttribute('aria-pressed'),'true')
+  assert(await firstPick.evaluate(button=>button===document.activeElement),'keyboard focus was lost when selecting a file')
   const view=which=>L('[data-r-view="'+which+'"]').click()
   await view('list');await L('.rList').waitFor()
   assert.equal(await L('[data-r-view=list]').getAttribute('aria-pressed'),'true')
@@ -180,6 +199,23 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
   await branch('all')
   await act('favorite',1)
   await choice(24).waitFor({state:'attached'})
+  const tagWrites=()=>fixtureCalls.filter(([name])=>name==='tags')
+  const beforeTags=tagWrites().length
+  await act('pick',1);await act('pick',2);await act('tags')
+  assert(await dialog('[name=tag][value="1"]').evaluate(el=>el.indeterminate))
+  await dialog('[name=tag][value="5"]').check()
+  rejectTags=true
+  await submit()
+  await dialog('.rError').waitFor()
+  assert.deepEqual(fixture.items.slice(0,2).map(f=>f.tags),[[1,2],[2]])
+  rejectTags=false
+  await submit()
+  await L('.rBulk').waitFor({state:'hidden'})
+  assert.equal(tagWrites().length,beforeTags+2)
+  for(const [,d] of tagWrites().slice(beforeTags)){
+   assert.deepEqual(d.ids,[1,2]);assert.deepEqual(d.tags,[2,5]);assert.deepEqual(d.keep,[1])
+  }
+  assert.deepEqual(fixture.items.slice(0,2).map(f=>f.tags.map(Number).sort()),[[1,2,5],[2,5]])
   await openTags();await choice(1).check();await count(2)
   await choice(2).check();await count(1)
   await saveShot('match-all')
@@ -215,6 +251,30 @@ const libraryIcons=library.slice(library.indexOf(' Object.assign(paths,{'),libra
   assert.equal((await order()).at(-1),120)
   await act('page',2)
   assert.deepEqual(await order(),[121,122,123,124,125])
+  await p.evaluate(()=>{
+   const parent=document.createElement('dialog')
+   document.body.append(parent)
+   parent.showModal()
+   window.ResourceAPI.chooseImage(parent,()=>{})
+  })
+  const chooser=L('.assetChooser[open]')
+  const closeButtons=chooser.locator('[data-action=close]')
+  await chooser.locator('[data-id="1"]').click()
+  const picture=name=>({name,mimeType:'image/webp',buffer:fs.readFileSync(path.join(web,'mountains.webp'))})
+  await chooser.locator('[type=file]').setInputFiles([picture('first.webp'),picture('second.webp')])
+  try{
+   await chooser.locator('[data-progress=uploading]').waitFor()
+   assert(await closeButtons.first().isDisabled())
+   assert(await closeButtons.last().isDisabled())
+   assert(await chooser.locator('[data-action=use]').isDisabled())
+   await p.keyboard.press('Escape')
+   await p.mouse.click(1,1)
+   assert(await chooser.isVisible())
+  }finally{releasePickerUpload()}
+  await chooser.locator('[data-id="202"]').waitFor()
+  await closeButtons.last().click()
+  await chooser.waitFor({state:'hidden'})
+  assert.deepEqual(pickerWrites,['first.webp','second.webp'])
   assert.deepEqual(errors,[]);console.log(width,locale,'PASS')
   await p.close()
  }

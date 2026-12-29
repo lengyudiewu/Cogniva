@@ -206,7 +206,7 @@ def merge_rules(db, out, rules, groups, installed):
             db.execute("INSERT INTO resource_rules(field,value,target) VALUES(?,?,?)", full)
 
 
-def merge_files(db, bundle, out, files, groups, tags, installed):
+def merge_files(db, bundle, out, files, groups, tags, installed, added):
     old = {r["digest"]: r for r in db.execute("SELECT * FROM resource_files")} if installed else {}
     local_tags = {}
     if installed:
@@ -226,10 +226,12 @@ def merge_files(db, bundle, out, files, groups, tags, installed):
         if out.apply:
             location = resources.current_location(db) if insert else existing["location"]
             try:
+                path = resources.object_path(location, digest)
+                if existing is None and not path.exists():
+                    added.append(path)
                 # An existing row may outlive a lost disk. Restore missing bytes
                 # by digest without replacing the destination's metadata.
-                resources.place(resources.object_path(location, digest), digest,
-                                lambda stream: stream.write(data_for(bundle, row)))
+                resources.place(path, digest, lambda stream: stream.write(data_for(bundle, row)))
             except OSError:
                 raise studio.Issue("api.resource_storage") from None
         if insert:
@@ -268,7 +270,7 @@ def merge_references(db, out, refs, mapped, bundle, installed):
 
 
 def restore(db, bundle, out, *, settings=False):
-    with migration.validated():
+    with migration.validated(), resources.discard_copies_on_error() as added:
         order, groups, tags, rules, files, refs = read_manifest(bundle)
         # Finish integrity checks before changing metadata or writing files.
         for row in files.values():
@@ -282,7 +284,7 @@ def restore(db, bundle, out, *, settings=False):
         tag_ids = merge_tags(db, out, tags, installed)
         merge_rules(db, out, rules, group_ids, installed)
         before = out["added"]
-        file_ids = merge_files(db, bundle, out, files, group_ids, tag_ids, installed)
+        file_ids = merge_files(db, bundle, out, files, group_ids, tag_ids, installed, added)
         out["resourceFiles"] = out["added"] - before
         if settings and refs:
             merge_references(db, out, refs, file_ids, bundle, installed)

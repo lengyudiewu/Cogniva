@@ -158,6 +158,17 @@ class Import(unittest.TestCase):
         with self.assertRaisesRegex(tls.Problem, "cert_missing"):
             tls.normalize(DNS, [pfx], "")
 
+    def test_pkcs7_chain_and_private_key_encodings(self):
+        intermediate = str(self.work / "inter.crt")
+        der_key = tls.run(self.key, "pkey", "-outform", "DER")
+        for kind in ("DER", "PEM"):
+            with self.subTest(kind=kind):
+                packed = tls.run(b"", "crl2pkcs7", "-nocrl", "-certfile", intermediate, "-outform", kind)
+                files = [self.read("dns.crt"), packed, self.key, der_key]
+                self.assertEqual(tls.normalize(DNS, files, ""), (self.chain, self.key))
+                with self.assertRaisesRegex(tls.Problem, "cert_pair"):
+                    tls.normalize(DNS, files + [self.read("ip.key")], "")
+
     def test_reject(self):
         for code, name, files in [
             ("cert_pair", DNS, [self.chain, self.read("ip.key")]),

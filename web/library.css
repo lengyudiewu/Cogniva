@@ -37,7 +37,9 @@
 .aFolders .aTreeSection>summary{font-weight:650}
 .aFolders .aTreeMember>summary{font-weight:500}
 .aFolders .aTreeMember summary>span{min-width:0;flex:1}
-.aFolders .aTreeMember summary>small{margin:0;font-size:11px;white-space:nowrap;color:var(--secondary)}
+.aFolders .aTreeMember>summary:has(>small){flex-wrap:wrap;gap:2px 5px;padding-inline-end:5px}
+.aFolders .aTreeMember>summary:has(>small)>span{flex-basis:min-content;overflow-wrap:break-word}
+.aFolders .aTreeMember summary>small{margin:0 0 0 auto;font-size:11px;white-space:nowrap;color:var(--secondary)}
 .aBottom{border-top:1px solid var(--edge);margin-top:auto;padding-top:9px}
 .aCenter{display:flex;flex-direction:column;min-width:0;gap:12px;min-height:0}
 .aBar{min-height:40px;gap:9px}
@@ -114,6 +116,8 @@
 .aReading .aBody{max-width:none}
 .aTranscript>div{margin:17px 0;padding:14px 17px;border:1px solid var(--edge);border-radius:13px}
 .aTranscript .aMine{background:#eef4ff;border-color:#e1eafe}
+.aSessionTitle{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.aTranscript .aMatch{border-color:var(--blue)}
 .aTranscript p{white-space:pre-wrap;margin-top:6px;font-size:15px;line-height:1.8}
 .aPager{min-height:36px;font-size:13px;gap:8px;justify-content:flex-end;flex-wrap:wrap;padding-right:70px}
 .aPager small{margin-right:auto;font-size:12px}
@@ -177,6 +181,8 @@
 .mapControls form{max-width:220px}
 .mapControls input{padding:6px 36px 6px 12px;min-height:36px}
 .mapControls form button{position:absolute;right:0;width:34px;color:#5c7093}
+#assetDesk:has(.aMap){overflow-y:auto}
+.aWorkspace:has(.aMap){min-height:348px}
 .mapArea{flex:1;display:grid;min-height:0;position:relative}
 .mapCanvas{height:100%;width:100%;position:absolute;inset:0;touch-action:none;cursor:grab;user-select:none}
 .mapCanvas:active{cursor:grabbing}
@@ -187,7 +193,7 @@
 .mapLine text{font-size:14px;fill:#4b6896;font-weight:500}
 .mapLine.mapOn path,.mapLine:focus-visible path,.mapLine:hover path{opacity:.95;stroke-width:2.4}
 .mapNode:hover circle:first-of-type,.mapNode:focus-visible circle:first-of-type,.mapNode.mapOn circle:first-of-type{opacity:.36}
-.mapNode:not(:hover,:focus-visible,.mapOn) text.quiet,.mapLine:not(:hover,:focus-visible,.mapOn) text.quiet{display:none}
+.mapNode:not(:hover,:focus-visible,.mapOn) text.quiet,.mapLine:not(:hover,:focus-visible,.mapOn) text.quiet{visibility:hidden}
 .mapLegend{display:flex;align-items:center;gap:12px;font-size:13px;color:var(--secondary);padding-right:60px}
 .mapLegend small{margin-left:auto}
 .aGraphReader{border-left:1px solid var(--line);width:clamp(285px,30%,465px);flex:none;overflow:auto;padding:20px}
@@ -267,7 +273,7 @@
  .aKeyRow{grid-template-columns:74px 1fr 32px;font-size:14px}
  .aModal{width:calc(100% - 20px);max-height:94svh}
  .mapControls{gap:6px}
- .mapControls>span{display:none}
+ .mapControls>span{flex-basis:100%;height:0}
  .mapControls form{flex:1 0 135px}
  .mapControls .aIcon{min-width:34px}
  .mapControls>select{max-width:130px}

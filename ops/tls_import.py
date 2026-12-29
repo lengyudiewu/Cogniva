@@ -11,6 +11,8 @@ from pathlib import Path
 OPENSSL = "/usr/bin/openssl"
 LIMIT = 262144
 BLOCK = re.compile(rb"-----BEGIN (CERTIFICATE|(?:RSA |EC |ENCRYPTED |DSA )?PRIVATE KEY)-----.*?-----END \1-----", re.S)
+PKCS7 = re.compile(rb"-----BEGIN PKCS7-----.*?-----END PKCS7-----", re.S)
+PKCS7_SIGNED = b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07\x02"
 DOMAIN = re.compile(r"(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}")
 
 
@@ -44,12 +46,15 @@ def password_line(password):
 def unpack(data, password, folder):
     # Binary DER and PFX can contain arbitrary bytes. Never derive paths from file names.
     require(0 < len(data) <= LIMIT)
-    if data.startswith(b"\x30"):
+    binary = data.startswith(b"\x30")
+    offset = 2 + ((data[1] & 127) if len(data)>1 and data[1]>=128 else 0)
+    if binary and data.startswith(PKCS7_SIGNED, offset):
+        data = run(data, "pkcs7", "-inform", "DER", "-print_certs")
+    elif binary:
         path = folder / "binary"
         path.write_bytes(data)
         # OpenSSL's x509/pkey decoders can silently extract just one item from
         # a PKCS#12 file. Identify its version + PKCS#7 ContentInfo first.
-        offset = 2 + ((data[1] & 127) if len(data)>1 and data[1]>=128 else 0)
         if not (data[offset:offset+3] == b"\x02\x01\x03" and
                 b"\x06\x09\x2a\x86\x48\x86\xf7\x0d\x01\x07" in data[offset:offset+32]):
             try:
@@ -66,6 +71,8 @@ def unpack(data, password, folder):
             if str(exc) != "api.cert_format":
                 raise
             data = run(password_line(password), *args, "-legacy", code="api.cert_container")
+    else:
+        data = PKCS7.sub(lambda block: run(block[0], "pkcs7", "-print_certs"), data)
     blocks = list(BLOCK.finditer(data))
     require(0 < len(blocks) <= 16)
     for block in blocks:

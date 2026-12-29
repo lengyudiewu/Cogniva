@@ -78,7 +78,16 @@ window.Library=(()=>{
   }
   return {files:()=>files.slice(),replace,status:text=>{caption=text;render()}}
  }
- const title=row=>row.folder?known(row.title):row.uri?.includes('/compiled/briefing/')&&/^index$/i.test(row.title)?t('briefing'):row.title
+ const title=row=>row.kind==='session'?(row.title||t('session')):row.folder?known(row.title):
+  row.uri?.includes('/compiled/briefing/')&&/^index$/i.test(row.title)?t('briefing'):row.title
+ function archiveSource(row,items){
+  if(row.kind!=='session'||row.role!=='archive')return ''
+  const match=/^(.*\/sessions\/)(cx-|import__codex__)([^/]+)$/.exec(row.uri)
+  if(!match)return ''
+  const live=match[2]==='cx-'
+  const other=match[1]+(live?'import__codex__':'cx-')+match[3]
+  return items.some(r=>r.uri===other)?t(live?'liveCopy':'historyCopy'):''
+ }
  const kinds=['reference','knowledge','report','experience']
  const profiles=['personal','workbench','archive']
  const learners=['hermes','codex','dot','grok']
@@ -102,7 +111,7 @@ window.Library=(()=>{
    S.reading=false
    if(!S.graph&&!S.loading&&!S.retryRead)draw()
    else host.classList.toggle('aMobileArticle',narrow&&!S.graph)
-  }
+  }else revealFilter()
  })
  let S,host,listEpoch=0,readEpoch=0,noticeTimer,pollTimer,graph=null,modal=null
  const send=(name,payload={})=>api((S.lock?'cabinet/':'knowledge/')+name,Object.fromEntries(Object.entries(payload).map(([k,v])=>[k,''+v])))
@@ -168,11 +177,12 @@ window.Library=(()=>{
   try{await callback()}catch(e){problem(el,e)}
   finally{if(b&&b.isConnected){b.disabled=false;b.removeAttribute('aria-busy')}}
  }
- function formDialog(name,fields,onSave,style='',save='save'){
+ function formDialog(name,fields,onSave,style='',save='save',protectChanges=true){
   const box=dialog(name,`<form autocomplete="off">${fields}<footer>${button('cancel',t('cancel'))}<button class="aBtn isBlue" type="submit">${t(save)}</button></footer></form>`,style)
-  protectDraft(box,'[data-lib=cancel],[data-lib=dismiss]','textarea,[name=title],[name=vname],.secretGrid input:not([type=file]):not([type=checkbox])')
+  const form=box.querySelector('form')
+  if(protectChanges)protectDraft(box,'[data-lib=cancel],[data-lib=dismiss]',()=>!form.hasAttribute('data-saved')&&dirtyForms([form]))
   box.querySelector('[data-lib=cancel]').onclick=()=>box.close()
-  box.querySelector('form').onsubmit=e=>{
+  form.onsubmit=e=>{
    e.preventDefault()
    const data=Object.fromEntries(new FormData(e.target))
    run(box,e.submitter||box.querySelector('[type=submit]'),async()=>{await onSave(data,box);box.close()})
@@ -224,8 +234,8 @@ window.Library=(()=>{
  }
  function bar(){
   const key=S.hidden?'show':'toggle'
-  const search=S.lock?'searchSecret':S.shelf==='stars'?'searchSaved':'search'
-  const query=!S.graph&&S.shelf!=='sessions'
+  const search=S.lock?'searchSecret':S.shelf==='stars'?'searchSaved':S.shelf==='sessions'?'searchSessions':'search'
+  const query=!S.graph
   const viewButtons=S.lock?'':`<div class="aViews" aria-label="${t('views')}">${['entries','network'].map((key,i)=>button('view',t(key),i?'net':'list',S.graph===!!i?'aSelected':'',key,`aria-pressed="${S.graph===!!i}"`)).join('')}</div>`
   const style=S.lock?['newest','oldest','name','expires']:['newest','oldest','name']
   const caption=S.lock?vLabel(S.filter):shelfLabel(S.shelf)
@@ -234,6 +244,11 @@ window.Library=(()=>{
    ${S.lock&&S.filter==='trash'?symbol('retention','retention','settings'):''}
    ${query?`<form id="aSearch" role="search">${icon('search',16)}<input type="search" name="query" value="${safe(S.query)}" placeholder="${t(search)}" aria-label="${t(search)}" maxlength="600" autocomplete="off"></form>`:''}
    <div class="aTools">${S.graph||S.query||S.shelf==='stars'?'':pick('sort',style,S.sort,'sort')}${viewButtons}</div></div>`
+ }
+ function revealFilter(){
+  const tabs=host.querySelector('.aLineFilters .aTabs')
+  if(tabs&&tabs.scrollWidth>tabs.clientWidth)
+   tabs.querySelector('.aSelected')?.scrollIntoView({block:'nearest',inline:'nearest',container:'nearest'})
  }
  function tabs(){
   if(S.graph||S.lock)return ''
@@ -291,6 +306,7 @@ window.Library=(()=>{
   host.className=(S.hidden||S.graph?'noFolders ':'')+(S.reading?'aReading ':'')+(S.narrow&&S.detail&&!S.graph?'aMobileArticle ':'')+(S.lock?'isVault ':'')+(S.graph?'isGraph':'')
   const hint=S.data?.partial&&S.data.items.length?'partialSearch':S.data?.direct?'otherHit':''
   host.innerHTML=top()+(hint&&!S.graph?`<div class="aHint" role="status">${t(hint)}</div>`:'')+`<div class="aWorkspace">${side()}<div class="aCenter">${bar()}${tabs()}<div class="aContent"></div>${S.data&&!S.graph?pager(S):''}</div></div>`
+  revealFilter()
   const folders=host.querySelector('.aFolders')
   if(folders){
    folders.scrollTop=S.folderTop||0
@@ -330,7 +346,7 @@ window.Library=(()=>{
   list.innerHTML=S.data.items.map((r,i)=>{
    const label=S.lock?r.name:title(r)
    const glyph=S.lock?secretIcon(r.kind):r.folder?'folder':documentIcons[r.kind]||'doc'
-   const meta=S.lock?[vLabel(r.kind),expiry(r)||renderTime(r.updated)]:[r.folder?'':t(r.kind),r.role==='owner'?known(r.author):t(r.role),renderTime(r.time)]
+   const meta=S.lock?[vLabel(r.kind),r.deletePending?t('unconfirmed'):expiry(r)||renderTime(r.updated)]:[r.folder?'':archiveSource(r,S.data.items)||t(r.kind),r.role==='owner'?known(r.author):t(r.role),renderTime(r.time)]
    return `<button data-lib="row" data-val="${i}" title="${safe(label)}" class="aRow ${S.selected===i?'aCurrent':''}" aria-pressed="${S.selected===i}">
      <i class="aMark mark-${safe(glyph)}">${icon(glyph,18)}</i><span><b>${safe(label)}</b><small>${safe(meta.filter(Boolean).join(' · '))}</small></span>
      ${r.folder?icon('next',15):(r.starred||r.favorite)?`<i class="aStar">${icon('star',14)}</i>`:''}</button>`
@@ -346,6 +362,10 @@ window.Library=(()=>{
   graph?.destroy();graph=null
   draw()
   if(S.graph)return
+  if(direct?.matchLine){
+   S.data={items:[direct],total:1,more:false};draw()
+   return select(0)
+  }
   try{
    const {page,size,query,filter,sort,role,shelf,kind,folder,author}=S
    const data=await send('list',{page,size,query,filter,sort,role,shelf,kind,folder,author})
@@ -359,13 +379,13 @@ window.Library=(()=>{
    if(S.graph)return
    draw()
    const i=want?data.items.findIndex(x=>(x.id||x.uri)===want):data.items.findIndex(x=>!x.folder)
-   if(i>=0&&(want||!S.narrow))await select(i)
+   if(i>=0&&(want||!S.narrow))await select(i,direct)
   }catch(e){
    if(epoch!==listEpoch)return
    host.querySelector('.aContent').innerHTML=blank(t('error'),e.message,button('retry',t('retry'),'refresh'))
   }
  }
- async function select(i){
+ async function select(i,direct=null){
   const r=S.data.items[i]
   if(!r)return
   if(r.folder){
@@ -375,9 +395,10 @@ window.Library=(()=>{
   S.listTop=host.querySelector('.aRows')?.scrollTop||0
   S.trailDoc=[];S.selected=i;rows()
   if(S.lock&&r.removed){readEpoch++;S.detail=r;if(S.narrow)host.classList.add('aMobileArticle');return detail()}
-  await read(r)
+  const target=direct?.matchLine?direct:r
+  await read(r,target.matchLine?{segment:target.segment,page:target.page,matchLine:target.matchLine}:{})
  }
- async function read(r,params={}){
+ async function read(r,{matchLine,...params}={}){
   const epoch=++readEpoch
   const pane=host.querySelector('.aArticle')
   if(!pane)return
@@ -388,11 +409,17 @@ window.Library=(()=>{
    const row=await send('read',S.lock?{id:r.id}:{uri:r.uri,role:r.role,...params})
    if(epoch!==readEpoch)return
    if(S.lock)row.favorite=r.favorite
+   if(row.kind==='session'){
+    row.title=r.title||row.title
+    if(row.segment===params.segment&&row.page===params.page)row.matchLine=matchLine
+   }
    S.loading=false;S.detail=row
    detail()
+   const match=pane.querySelector('.aMatch')
+   if(match)pane.scrollTop+=match.getBoundingClientRect().top-pane.getBoundingClientRect().top-14
   }catch(e){
    if(epoch!==readEpoch)return
-   S.loading=false;S.retryRead={r,params}
+   S.loading=false;S.retryRead={r,params:{...params,matchLine}}
    pane.innerHTML=blank(t('error'),e.message,button('back',t('back'),'prev')+button('retry',t('retry'),'refresh'))
   }
  }
@@ -542,8 +569,8 @@ window.Library=(()=>{
   const expand=symbol('expand',S.reading?'shrink':'open',S.reading?'collapse':'maximize')
   if(r.kind==='session'){
    const options=[['',t('live')],...r.segments.map(x=>[x,t('chapter',{n:+x.split('_')[1]})])]
-   return `<div class="aArticleBar"><b>${safe(roleLabel(r.role))}</b><div class="aTools">${pick('segment',options,r.segment,'sessions')}${button('sessionReport',t('sessionReport'),'trend')}${expand}</div></div>
-    <div class="aTranscript">${r.messages.map(m=>`<div class="${m.role==='user'?'aMine':''}"><small>${t(m.role==='user'?'me':'assistant')} · ${safe(renderTime(m.time,true))}</small><p>${safe(m.text)}</p></div>`).join('')||blank(t('messages'),'','','chat')}</div>
+   return `<div class="aArticleBar"><b class="aSessionTitle" title="${safe(title(r))}">${safe(title(r))}</b><div class="aTools">${pick('segment',options,r.segment,'sessions')}${button('sessionReport',t('sessionReport'),'trend')}${expand}</div></div>
+    <div class="aTranscript">${r.messages.map(m=>`<div class="${m.role==='user'?'aMine ':''}${r.matchLine&&m.line===r.matchLine?'aMatch':''}"><small>${[t(m.role==='user'?'me':'assistant'),safe(renderTime(m.time,true))].filter(Boolean).join(' · ')}</small><p>${safe(m.text)}</p></div>`).join('')||blank(t('messages'),'','','chat')}</div>
     <div class="aTools">${r.page>1?button('segmentPage',t('prev'),'prev','',r.page-1):''}${r.more?button('segmentPage',t('next'),'next','',r.page+1):''}</div>`
   }
   const note=r.uri.includes('/resources/notebook/')
@@ -551,9 +578,10 @@ window.Library=(()=>{
   const body=r.registered?r.content.replace(/^---\n[\s\S]*?\n---\n/,''):briefingBody(r)
   const heading=/^(?:index|README|SKILL)$/i.test(r.title)?r.content?.match(/^#\s+(.+)$/m)?.[1]||r.title:r.title
   const relate=r.role==='owner'&&r.kind!=='skill'?button('related',t('related'),'net'):''
-  const share=r.deliveryTag?(r.delivery?'':button('forwardBriefing',t('forwardBriefing'),'forward')):note?button('copyNote',t('copyNote'),'copy'):r.managed?button('share',t(r.shared?'unshare':'share')):r.role!=='owner'&&!r.registered?button('excerpt',t('copyAs'),'copy'):''
+  const share=r.shareReadPending?'':r.deliveryTag?(r.delivery?'':button('forwardBriefing',t('forwardBriefing'),'forward')):note?button('copyNote',t('copyNote'),'copy'):r.managed?button('share',t(r.shared?'unshare':'share')):r.role!=='owner'&&!r.registered?button('excerpt',t('copyAs'),'copy'):''
   const trackAction=r.registered||r.uri.includes('/memories/experiences/')?button('track',t(r.registered?'skillLog':'lineage'),'clock'):''
-  return `<div class="aArticleBar"><small>${t(r.kind)}</small><div class="aTools">${favorite}${expand}${r.editable?symbol('edit','edit','compose')+symbol('revisions','history','clock'):''}${r.issue?button('issue',msg('cal.openTask'),'doc'):''}${relate}${share}${trackAction}</div></div>
+  return `<div class="aArticleBar"><small>${t(r.kind)}</small><div class="aTools">${favorite}${expand}${r.editable&&!r.shareReadPending?symbol('edit','edit','compose')+symbol('revisions','history','clock'):''}${r.issue?button('issue',msg('cal.openTask'),'doc'):''}${relate}${share}${trackAction}</div></div>
+   ${r.shareReadPending?`<div class="aProcess"><small role="status">${t('written')}</small>${button('readShare',t('readAgain'),'refresh')}</div>`:''}
    ${r.deliveryTag&&r.delivery?`<div class="aProcess" role="status"><small>${t('deliveryProgress')} · ${safe(msg('cal.'+r.delivery))} ${r.delivery==='contact'?t('checkContact'):r.delivery==='detached'?t('checkTarget'):r.delivery==='unconfirmed'?t('checkBeforeSend'):''}</small>${button('checkDelivery',t('checkDelivery'),'refresh')}</div>`:''}
    <div class="aTrack" hidden></div><h2>${safe(heading)}</h2><small>${safe(info)}</small>
    <div class="aBody">${markdown(body,r.uri,r.role,heading)}</div>`
@@ -635,6 +663,7 @@ window.Library=(()=>{
     if(!receipt){
      receipt=await send('save',{...d,...(old?{uri:old.uri,version:old.version,documentTag:old.documentTag}:{})})
      if(!box.open||!S)return
+     box.querySelector('form').dataset.saved=''
      box.querySelector('[type=submit]').textContent=t('readAgain')
      box.querySelector('[data-lib=cancel]').textContent=t('close')
      for(const field of box.querySelectorAll('input,textarea'))field.readOnly=true
@@ -693,13 +722,21 @@ window.Library=(()=>{
   const el=dialog(t('compile'),spinner(),'aWide')
   const body=el.querySelector('.aModalBody')
   let config,jobEpoch=0
-  function saveLearning(enable){
+  async function saveLearning(enable){
    const save=async()=>{
-    const result=await send('automatic',{enable:enable?'1':'0'})
-    if(result?.automatic!==enable)throw Error(msg('api.operation_failed'))
+    try{
+     const result=await send('automatic',{enable:enable?'1':'0'})
+     if(result?.automatic!==enable)throw Error(msg('api.operation_failed'))
+    }catch(e){
+     if(!e.unconfirmed)throw e
+     const actual=await showLearning()
+     if(actual?.automatic!==enable)throw e
+     return actual
+    }
    }
-   // Track the confirmed write separately from the subsequent panel refresh.
-   return typeof trackedAction==='function'?trackedAction({type:'learning'},save):save()
+   // Only a lost reply requires reading back the setting before confirming the action.
+   const readback=await (typeof trackedAction==='function'?trackedAction({type:'learning'},save):save())
+   if(!readback)await showLearning(true)
   }
   async function showLearning(saved=false){
    if(!el.open)return
@@ -732,8 +769,7 @@ window.Library=(()=>{
    toggle.onchange=()=>run(el,toggle,async()=>{
     const enable=toggle.checked
     try{await saveLearning(enable)}
-    catch(e){toggle.checked=!enable;throw e}
-    await showLearning(true)
+    catch(e){if(toggle.isConnected)toggle.checked=!enable;throw e}
     if(el.open)body.querySelector('[data-learning]')?.focus({preventScroll:true})
    })
    const selector=body.querySelector('#aDocumentSearch')
@@ -747,7 +783,13 @@ window.Library=(()=>{
      config.documentSearch=wanted
      feedback.textContent=t('changed')
      if(el.open&&S?.query&&!S.lock&&!S.graph&&['all','library','notes'].includes(S.shelf))await refresh(true)
-    }catch(e){selector.value=config.documentSearch||'combined';throw e}
+    }catch(e){
+     if(e.unconfirmed){
+      const actual=await showLearning()
+      if(actual?.documentSearch===wanted)return
+     }else selector.value=config.documentSearch||'combined'
+     throw e
+    }
    })
    const receipts=body.querySelector('[data-receipts] div')
    const experience=m=>button('learned',(m.change?t('memory_'+m.change)+' · ':'')+m.title,'book','',m.uri,'data-owner="'+safe(m.role)+'"')
@@ -770,6 +812,7 @@ window.Library=(()=>{
    }
    loadReceipts().catch(e=>{receipts.innerHTML=safe(e.message)+button('reloadReceipts',t('reloadReceipts'),'refresh')})
    await loadJobs()
+   return config
   }
   async function loadJobs(saved=false){
    if(!el.open)return
@@ -826,7 +869,7 @@ window.Library=(()=>{
      }),{once:true})
      return
     }
-    if(b.dataset.lib==='upgradeLearning'){await saveLearning(true);return showLearning(true)}
+    if(b.dataset.lib==='upgradeLearning')return saveLearning(true)
     if(['learnSource','learned'].includes(b.dataset.lib)){
      const panel=b.closest('.aProcess')
      const old=panel.nextElementSibling
@@ -838,6 +881,7 @@ window.Library=(()=>{
      const source=b.dataset.lib==='learned'?await send('learned-experience',{role:b.dataset.owner,uri:b.dataset.val}):await send('learning-source',{session:b.dataset.val})
      if(!el.open||!panel.isConnected||panel.pendingSource!==b)return
      panel.insertAdjacentHTML('afterend',`<div class="aLearningText" data-ref="${safe(b.dataset.val)}">${source.messages.map(m=>`<p style="white-space:pre-wrap;overflow-wrap:anywhere">${safe(m.text)}</p>`).join('')||t('noRecords')}</div>`)
+     panel.nextElementSibling.scrollIntoView({block:'nearest'})
      return
     }
     const job=b.dataset.val,manual=b.dataset.lib==='run',pausing=b.dataset.lib==='auto'&&b.dataset.pause==='1'
@@ -1067,6 +1111,7 @@ window.Library=(()=>{
   const meta=`<div class="aArticleBar"><small>${safe(vLabel(r.kind))}</small><div class="aTools">`
   const heading=`<h2>${safe(r.name)}</h2>`
   if(r.removed)return meta+button('undelete',t('restore'),'refresh')+'</div></div>'+heading+`<p class="aHint">${t('undeletePrompt')}</p>`
+  if(r.deletePending)return meta+button('delete',t('delete'),'trash','danger')+'</div></div>'+heading+`<p class="aHint">${t('deletePending')}</p>`
   const v=r.values,model=r.kind==='api'&&v.auth==='bearer'&&v.model
   const actions=symbol('star',r.favorite?'unstar':'star','star','',r.favorite?'aStar':'')+button('edit',t('edit'),'compose')+
     button('history',t('history'),'clock')+symbol('delete','delete','trash','','danger')
@@ -1092,7 +1137,7 @@ window.Library=(()=>{
   return formDialog(t('secretCopy'),text,async (d,box)=>{
     const p=await send('reveal',{...d,id:r.id,version:r.version,field})
     try{if(box.open&&S?.detail===r)await copy(p.value)}finally{p.value=''}
-  },'','copy')
+  },'','copy',false)
  }
  function grant(r){
   const expired=r.expires&&r.expires<S.data.today
@@ -1235,22 +1280,14 @@ window.Library=(()=>{
    cycle.generation=data.generation
    picker=null
    const active=data.enabled,device=data.device,paused=data.state==='pausing',usable=active&&data.state!=='failed'&&options.model
-   const ready=device?.available
-   const progress=ready&&device.enabled?(device.online?t('deviceProgress',{n:device.seen,p:device.pending,b:device.blocked}):t('syncDisconnected')):''
    body.innerHTML=`<p class="aHint">${t('syncNotice')}</p>
     <div class="aProcess"><div><strong>${t(data.state)}</strong><small>${t('sessionsCount',{n:data.sessions})} · ${t('messagesCount',{n:data.messages})} · ${t('uncommitted',{n:data.pending})}</small></div>
     <div class="aTools">${symbol('status','retry','refresh')}${button('switch',t(active?'pauseSync':'startSync'),'',active?'':'isBlue',active?'0':'1',paused||!active&&!options.model?'disabled':'')}</div></div>
     ${active&&data.state==='failed'?`<p class="aHint">${t('archiveUnavailable')}</p>`:''}
     ${!options.model?`<p class="aHint">${options.unavailable?t('unsynced'):msg('api.knowledge_model')}</p>`:''}
-    ${usable?`<div class="aProcess"><div><strong>${safe(device?.machine||t('syncDevice'))}</strong>
-    <small>${progress||t(ready?device.online?'syncDevice':'syncDisconnected':'syncLegacy')}</small>
-    ${progress&&device.blocked?`<small>${t('syncBlocked')}</small>`:''}</div>
-    ${ready?button('sync',t(device.enabled?'syncOff':'syncOn'),'',device.enabled?'':'tint',device.enabled?'0':'1',!device.enabled&&!device.online?'disabled':''):''}</div>
-    <form class="syncForm" data-machine="${safe(device?.device)}" hidden autocomplete="off"><p class="aHint">${t('syncConsent')}</p>
-     <label>${t('recheck')}<input name="password" type="password" required autocomplete="current-password"></label>
-     <footer>${button('abort',t('cancel'))}<button class="aBtn isBlue" type="submit">${t('syncOn')}</button></footer>
-    </form>
-    <h3>${t('syncImport')}</h3><p class="aHint">${t('syncExplain')}</p>${filePickerMarkup({multiple:true,accept:'.jsonl'})}
+    ${device?.enabled?`<div class="aProcess"><div><strong>${safe(device.machine||t('syncDevice'))}</strong>
+    <small>${t('syncDevice')}</small></div>${button('syncOff',t('syncOff'))}</div>`:''}
+    ${usable?`<h3>${t('syncImport')}</h3><p class="aHint">${t('syncExplain')}</p>${filePickerMarkup({multiple:true,accept:'.jsonl'})}
     <div class="aImportState"><p role="status"></p><progress aria-label="${safe(t('importArchive'))}" hidden></progress>
     ${button('importFiles',t('importArchive'),'archive','isBlue','','disabled')}</div>`:''}`
    if(!usable)return
@@ -1268,22 +1305,10 @@ window.Library=(()=>{
   body.onclick=async e=>{
    const b=e.target.closest('button[data-lib]');if(!b||importing)return
    if(b.dataset.lib==='importFiles'){await run(el,b,importFiles);b.disabled=!picker?.files().length;return}
-   const form=body.querySelector('form')
-   if(b.dataset.lib==='sync'&&b.dataset.val==='1'){form.hidden=false;form.password.focus();return}
-   if(b.dataset.lib==='abort'){form.reset();form.hidden=true;return}
    run(el,b,async()=>{
-    if(b.dataset.lib==='sync')await send('sync-device',{enable:'0'})
+    if(b.dataset.lib==='syncOff')await send('sync-device',{enable:'0'})
     if(b.dataset.lib==='switch')await send('capture',{enable:b.dataset.val})
     await render(b.dataset.lib!=='status')
-   })
-  }
-  body.onsubmit=e=>{
-   e.preventDefault()
-   if(importing)return
-   const form=e.target
-   run(el,e.submitter,async()=>{
-    await send('sync-device',{enable:'1',device:form.dataset.machine,password:form.password.value})
-    form.reset();await render(true)
    })
   }
   async function importFiles(){
@@ -1445,12 +1470,33 @@ window.Library=(()=>{
     if(row)Object.assign(row,S.lock?{favorite:r.favorite}:{starred:r.starred})
     rows();detail(true);host.querySelector('[data-lib=star]')?.focus({preventScroll:true});return
    }
+   if(a==='readShare'){
+    let next
+    try{next=await send('read',{uri:r.uri,role:r.role})}
+    catch(e){
+     if(b.isConnected)b.closest('.aProcess').querySelector('[role=status]').textContent=t('changed')+' · '+e.message
+     return
+    }
+    if(S?.detail!==r)return
+    S.detail=next
+    detail(true)
+    host.querySelector('[data-lib=share]')?.focus({preventScroll:true})
+    return
+   }
    if(a==='share'){
     if(!r.shared&&!r.documentTag)throw Error(msg('api.object_conflict'))
     const action=t(r.shared?'unshare':'share')
     if(!await askConfirm(action,t(r.shared?'stopShare':'grantShare'),action))return
+    if(S?.detail!==r)return
     const next=await send('share',{uri:r.uri,role:r.role,value:r.shared?0:1,documentTag:r.documentTag})
-    if(S?.detail===r){S.detail=next;detail(true);host.querySelector('[data-lib=share]')?.focus({preventScroll:true})}
+    if(S?.detail!==r)return
+    if(next.readPending){
+     r.shared=next.shared
+     delete r.documentTag
+     r.shareReadPending=true
+    }else S.detail=next
+    detail(true)
+    host.querySelector(next.readPending?'[data-lib=readShare]':'[data-lib=share]')?.focus({preventScroll:true})
     return
    }
    if(a==='copy')return copy(r.values[v])
@@ -1498,7 +1544,7 @@ window.Library=(()=>{
  async function locate(r){
   if(!S||!r)return
   const id=r.id||r.uri
-  if(r.starred||r.favorite)await saved(r.title||r.name||'',id,r)
+  if((r.starred||r.favorite)&&!r.matchLine)await saved(r.title||r.name||'',id,r)
   else{
    Object.assign(S,{author:'',query:'',role:'owner',shelf:'all',filter:'all',folder:'',trail:[],kind:'',graph:false,focus:''})
    if(r.kind==='memory'||r.uri?.startsWith('viking://user/owner/memories/'))S.shelf='memory'
@@ -1567,5 +1613,5 @@ window.Library=(()=>{
    }
   }
  }
- return {filePickerMarkup,mountFilePicker,current,bookmark,documentAt,reports,reportAt:(uri,valid)=>documentAt(uri,valid,true),page,mount,leave,markdown,locate,pager,bindPages,saved,fromMember,output,jobs}
+ return {archiveSource,filePickerMarkup,mountFilePicker,current,bookmark,documentAt,reports,reportAt:(uri,valid)=>documentAt(uri,valid,true),page,mount,leave,markdown,locate,pager,bindPages,saved,fromMember,output,jobs}
 })()

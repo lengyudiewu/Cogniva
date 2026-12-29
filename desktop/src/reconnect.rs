@@ -38,7 +38,7 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-fn digest(input: &[u8], secret: Option<&[u8]>) -> Result<String> {
+pub(super) fn digest(input: &[u8], secret: Option<&[u8]>) -> Result<String> {
     let mut out = [0u8; 32];
     let (algorithm, key, len) = match secret {
         None => (BCRYPT_SHA256_ALG_HANDLE, null(), 0),

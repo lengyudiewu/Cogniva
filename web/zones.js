@@ -58,7 +58,6 @@ function cityLabel(zone){
  if(zone==='UTC'||zone==='Etc/UTC')return msg('ui.coordinated_universal_time')
  let canonical=zone
  try{canonical=new Intl.DateTimeFormat('en',{timeZone:zone}).resolvedOptions().timeZone}catch{}
- if(favorites[zone])return favorites[zone]
  if(zone==='Asia/Shanghai'||canonical==='Asia/Shanghai')return msg('ui.beijing')
  const cities=languagePacks[locale].cities||{}
  const city=cities[zone]||cities[canonical]

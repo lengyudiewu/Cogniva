@@ -208,6 +208,34 @@ class Access(unittest.TestCase):
             self.assertEqual(cloud.handle(db,"verify",form)["phase"],"ready")
             self.assertEqual(len(writes),1)
 
+    def test_site_writes_keep_binding_and_only_reset_receipt_for_https_endpoint_changes(self):
+        def binding():
+            with app.connect() as db:
+                return tuple(db.execute("SELECT agent,name,runner_binding,runner_origin,runner_test_started FROM external_members").fetchone())
+
+        cookie=self.login(BASE)
+        with app.connect() as db:
+            db.execute("INSERT INTO external_members(kind,agent,name,runner_origin,runner_binding) VALUES('dot','agent','Existing',?,'binding')",
+                       (BASE,))
+        self.request(BASE,"site",dict(domain=DOMAIN,https="1",mode="auto"),cookie)
+        moved=binding()
+        self.assertEqual(moved[:4],("agent","Existing","binding",DESK))
+        self.assertEqual(moved[4],(site.ROOT/"domain").stat().st_mtime)
+
+        cookie=self.login(DESK)
+        self.request(DESK,"site",dict(domain=DOMAIN,https="1",mode="keep"),cookie)
+        self.assertEqual(binding(),moved)
+        self.request(DESK,"site",dict(domain=DOMAIN,https="0"),cookie)
+        plain="http://"+DOMAIN+":8880"
+        self.assertEqual(binding(),moved)
+        self.request(plain,"site",dict(domain=DOMAIN,https="1",mode="auto"),self.login(plain))
+        self.assertEqual(binding(),moved)
+
+        self.request(DESK,"site",dict(domain="",https="1",mode="auto"),self.login(DESK))
+        restored=binding()
+        self.assertEqual(restored[:4],("agent","Existing","binding",BASE))
+        self.assertEqual(restored[4],(site.ROOT/"domain").stat().st_mtime)
+
     def login(self,url):
         _,headers=self.request(url,"login",dict(username="admin",password="first-password"))
         value=headers["Set-Cookie"]

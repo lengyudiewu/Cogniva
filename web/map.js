@@ -4,8 +4,8 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
  const colors=['#4367dc','#009482','#8256ce','#ca8125','#cf5874','#387eac']
  const palette=type=>colors[Array.from(type).reduce((a,c)=>(a*31+c.codePointAt(0))%65521,0)%colors.length]
  let all=[],more=false,offset=0,unreadable=0,filter='',query='',pick='',closed=false,article=0,frame=0
- let start=0,context=null
- let move=null,scale=1,x=0,y=0,nodes=[],lines=[],world=null,svg=null
+ let start=0,context=null,loading=false
+ let observer,move=null,scale=1,x=0,y=0,nodes=[],lines=[],world=null,svg=null
  const $=s=>container.querySelector(s)
  const text=(v,max=18)=>esc(v.length>max?v.slice(0,max-1)+'…':v)
  const zoom=()=>world?.setAttribute('transform',`translate(${x},${y}) scale(${scale})`)
@@ -21,6 +21,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
  function draw(){
   if(closed||!container.isConnected)return
   context=null;article++
+  observer?.disconnect()
   cancelAnimationFrame(frame)
   const types=new Map(all.map(e=>[e.type,e.label]))
   let relevant=all.filter(e=>(!filter||filter===e.type)&&(!focus||e.refs.includes(focus)))
@@ -56,6 +57,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    return
   }
   const dense=nodes.length>40
+  let width=1000,height=610
   // Anchor well-connected topics around an ellipse first, then let their sources settle.
   const hubs=nodes.filter(n=>n.degree>=3)
   if(dense&&hubs.length>1&&hubs.length<35){
@@ -70,7 +72,7 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    }
   }
   for(const n of nodes)n.radius=Math.min(23,(dense?4:8)+Math.sqrt(n.degree)*2.5)
-  $('.mapArea').innerHTML=`<svg viewBox="0 0 1000 610" class="mapCanvas" aria-label="${t('graph')}">
+  $('.mapArea').innerHTML=`<svg class="mapCanvas" aria-label="${t('graph')}">
     <defs><marker id="arrLink" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse"><path d="M0 0 10 5 0 10Z" fill="#7891c5"/></marker></defs>
     <g class="mapWorld">
      ${lines.map(l=>`<g class="mapLine" tabindex="0" role="button" aria-label="${esc(l.e.source+' → '+l.e.label+' → '+l.e.target)}" data-link="${l.i}"><title>${esc(l.e.source+' → '+l.e.label+' → '+l.e.target)}</title>
@@ -84,17 +86,18 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
   for(const n of nodes){
    n.el=$('[data-node="'+n.id+'"]')
    n.label=n.el.querySelector('text')
+   n.margin=Math.max(n.radius+10,n.label.getComputedTextLength()/2+5)
   }
   const ranked=nodes.slice().sort((a,b)=>b.degree-a.degree)
   function labels(){
    const used=[]
    for(const n of ranked){
-    const w=n.label.textContent.replace(/[^\x00-\x7F]/g,'xx').length*4.5+5
-    const y=n.y-n.radius-15
-    const covered=used.some(p=>Math.abs(n.x-p.x)<w+p.w&&Math.abs(y-p.y)<22)||
-      nodes.some(p=>p!==n&&Math.abs(n.x-p.x)<w+p.radius&&Math.abs(y-p.y)<p.radius+11)
+    const w=n.margin
+    const y=n.cy-n.radius-15
+    const covered=used.some(p=>Math.abs(n.cx-p.x)<w+p.w&&Math.abs(y-p.y)<22)||
+      nodes.some(p=>p!==n&&Math.abs(n.cx-p.cx)<w+p.radius&&Math.abs(y-p.cy)<p.radius+11)
     n.label.classList.toggle('quiet',covered)
-    if(!covered)used.push({x:n.x,y,w})
+    if(!covered)used.push({x:n.cx,y,w})
    }
   }
   for(const l of lines){
@@ -103,14 +106,19 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    if(lines.length>18)l.text.classList.add('quiet')
   }
   const layout=()=>{
-   for(const n of nodes)n.el.setAttribute('transform',`translate(${n.x},${n.y})`)
+   for(const n of nodes){
+    const room=width/2-n.margin
+    n.cx=500+Math.max(-room,Math.min(room,(n.x-500)*width/1000))
+    n.cy=305+(n.y-305)*height/610
+    n.el.setAttribute('transform',`translate(${n.cx},${n.cy})`)
+   }
    for(const {a,b,path,text,i} of lines){
-    const dx=b.x-a.x,dy=b.y-a.y,d=Math.hypot(dx,dy)||1
-    const ox=(a.x+b.x)/2-dy*.105,oy=(a.y+b.y)/2+dx*.105
+    const dx=b.cx-a.cx,dy=b.cy-a.cy,d=Math.hypot(dx,dy)||1
+    const ox=(a.cx+b.cx)/2-dy*.105,oy=(a.cy+b.cy)/2+dx*.105
     const m=(b.radius+4)/d
-    path.setAttribute('d',a===b?`M${a.x-7} ${a.y} c-65 -75,65 -75,17 -10`:`M${a.x} ${a.y} Q${ox} ${oy} ${b.x-dx*m} ${b.y-dy*m}`)
-    text.setAttribute('x',(ox+(a.x+b.x)/2)/2)
-    text.setAttribute('y',a===b?a.y-65:(oy+(a.y+b.y)/2)/2-6)
+    path.setAttribute('d',a===b?`M${a.cx-7} ${a.cy} c-65 -75,65 -75,17 -10`:`M${a.cx} ${a.cy} Q${ox} ${oy} ${b.cx-dx*m} ${b.cy-dy*m}`)
+    text.setAttribute('x',(ox+(a.cx+b.cx)/2)/2)
+    text.setAttribute('y',a===b?a.cy-65:(oy+(a.cy+b.cy)/2)/2-6)
    }
   }
   let turns=0
@@ -143,10 +151,24 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    if(turns<65&&!closed)frame=requestAnimationFrame(settle)
    else labels()
   }
-  if(nodes.length===2){nodes[0].x=315;nodes[1].x=685;nodes[0].y=nodes[1].y=305;layout()}
-  else if(nodes.length===1){nodes[0].x=500;nodes[0].y=305;layout()}
-  else if(matchMedia('(prefers-reduced-motion: reduce)').matches){while(turns<65){settle();cancelAnimationFrame(frame)}}
-  else settle()
+  // Project the same graph into the available space without restarting the simulation.
+  observer=new ResizeObserver(()=>{
+   width=Math.min(1000,Math.max(340,Math.round(svg.clientWidth*1.2)))
+   height=Math.min(610,Math.max(170,Math.round(svg.clientHeight*1.2)))
+   svg.setAttribute('viewBox',[500-width/2,305-height/2,width,height].join(' '))
+   if(nodes.length===2){
+    const vertical=width<height||width*.37<nodes[0].margin+nodes[1].margin
+    nodes.forEach((n,i)=>{n.x=vertical?500:315+370*i;n.y=vertical?170+270*i:305})
+   }
+   layout()
+   if(turns>=65)labels()
+  })
+  observer.observe(svg)
+  if(nodes.length===1){nodes[0].x=500;nodes[0].y=305}
+  if(nodes.length>2){
+   if(matchMedia('(prefers-reduced-motion: reduce)').matches){while(turns<65){settle();cancelAnimationFrame(frame)}}
+   else settle()
+  }
   svg.onwheel=e=>{e.preventDefault();const p=project(e);magnify(e.deltaY<0?1.13:.89,p.x,p.y)}
   svg.onpointerdown=e=>{
    if(e.target.closest('[data-node],[data-link]'))return
@@ -209,17 +231,32 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
   }
  }
  async function load(){
-  if(closed)return
+  if(closed||loading)return
+  loading=true
   if(!all.length)container.innerHTML=`<div class="aLoading"><i></i>${t('loading')}</div>`
-  const b=$('[data-lib=map-more]')
-  if(b)b.disabled=true
+  const trigger=$('[data-lib=map-more]')
+  const focused=trigger===document.activeElement
+  if(trigger)trigger.disabled=true
+  $('.mapWarning')?.remove()
   try{
    const page=await api('graph',{offset})
    if(closed)return
    if(all.length&&!query&&!focus&&!filter&&page.edges.length&&all.length%300===0)start=all.length
    all.push(...page.edges);unreadable+=page.unreadable;offset=page.offset;more=page.more
    draw()
-  }catch(e){context=null;article++;if(!closed)container.innerHTML=`<div class="aEmpty">${esc(e.message)}${button('map-more',t('retry'),'refresh')}</div>`}
+  }catch(e){
+   if(closed)return
+   if(all.length){
+    $('.mapLegend').insertAdjacentHTML('afterend',`<p class="aHint mapWarning" role="alert">${esc(e.message)}</p>`)
+    if(trigger?.isConnected)trigger.textContent=t('retry')
+   }else container.innerHTML=`<div class="aEmpty" role="alert">${esc(e.message)}${button('map-more',t('retry'),'refresh')}</div>`
+  }finally{
+   loading=false
+   if(trigger?.isConnected){
+    trigger.disabled=false
+    if(focused&&document.activeElement===document.body&&$('.mapWarning'))trigger.focus({preventScroll:true})
+   }
+  }
  }
  function bookmark(){
   return {focus,query,filter,start,pick,scale,x,y,uri:context?.id,position:$('.aGraphReader')?.scrollTop}
@@ -234,5 +271,5 @@ function KnowledgeMap(container,{api,focus,t,icon,esc,button,symbol,read:readArt
    if(!closed&&$('.aGraphReader'))$('.aGraphReader').scrollTop=saved.position||0
   }
  }
- return {load,read,bookmark,restore,current:()=>context,destroy(){closed=true;cancelAnimationFrame(frame);container.onclick=null}}
+ return {load,read,bookmark,restore,current:()=>context,destroy(){closed=true;observer?.disconnect();cancelAnimationFrame(frame);container.onclick=null}}
 }

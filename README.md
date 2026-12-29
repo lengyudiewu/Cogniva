@@ -23,7 +23,7 @@ Use the same command for installation and updates. After the script downloads, s
 1. 首次安装自动为公网 IP 申请 HTTPS 证书。首次签发失败时可以通过 HTTP 继续。按终端显示的完整地址访问，用临时密码登录并设置新密码。已有 HTTPS 站点不会因重跑安装或续期失败自动降级。
 2. 确认时区。可以继续用 IP，也可以输入域名，先将域名的 A 记录指向这台服务器。两种地址均可选择是否开启 HTTPS。切换访问地址后需重新登录。
 3. 开启 HTTPS 可选自动申请或导入。每次导入一套证书。把证书、私钥及中间证书拖到同一个区域，可分次补齐。也可以直接拖入 ZIP，浏览器在本地读取其中的证书文件，保存时只提交所选材料。加密 ZIP 请先解压。系统会识别文件类型并提示缺少的内容，也支持包含私钥的合并证书文件。支持 PEM、CRT、CER、DER、KEY 和 PFX/P12。原文件带密码时按提示输入。服务器设置可导出当前 IP 或域名证书。合并 PEM 含私钥，可直接用于同一地址重装，请妥善保管。手动证书需自行更换，到期前也可改用自动申请，验证成功后由 Caddy 管理新证书。
-4. 选择助手或暂不启用，按需设置模型、通道和成员。自动学习在知识库内单独开启。开启后，新对话和任务成果可交给提炼模型处理，可能产生模型费用。暂停不会删除已有经验，重新开启不会自动补扫历史。外部设备的历史同步需另外启用。
+4. 选择助手或暂不启用，按需设置模型、通道和成员。自动学习在知识库内单独开启。开启后，网页对话、个人助手的微信、飞书和 Telegram 私聊、提交的资料及计划成果可交给提炼模型处理，可能产生模型费用。普通团队工单不会因标记完成而自动提炼，成员可主动提交。暂停不会删除已有经验，重新开启不会自动补扫历史。外部设备的历史同步需另外启用。
 
 **HTTP 不加密密码、证书私钥、模型密钥或对话内容。** 仅在可信网络中使用，建议先启用 HTTPS 再传输敏感信息。依赖 HTTPS 的远程成员接入会暂时停用。限流解除后可从服务器设置再次启用 HTTPS。
 
@@ -31,7 +31,7 @@ Use the same command for installation and updates. After the script downloads, s
 
 Open the printed address and change the temporary password. Only initial IP issuance failure allows automatic HTTP fallback. HTTP exposes passwords, keys and messages in transit. Use a trusted network and enable HTTPS before sending sensitive information or connecting remote members. IP addresses and domains both support HTTPS. Use automatic issuance or drop the certificate, key and intermediate certificates into the same import area. Add them together or as needed. A single bundle is also supported. Protect exported private keys. Replace manual certificates before expiry or switch to a new automatically managed certificate. Keep public TCP 80 forwarded to the HTTP port for validation and renewal. Domains can also use TCP 443 with TLS passthrough. Use the port in the printed URL when browsing.
 
-Choose an assistant or skip it. Models, channels and members can be managed later. Automatic learning is optional in Knowledge. New conversations and task results may be processed by the configured extraction provider and incur usage charges. Desktop history sync remains a separate choice.
+Choose an assistant or skip it. Models, channels and members can be managed later. Automatic learning is optional in Knowledge. Web chats, direct messages to the personal assistant on WeChat, Feishu and Telegram, submitted materials and scheduled results may incur extraction charges. Completing a regular team task does not submit it for learning. Members can submit results explicitly. Desktop history sync remains a separate choice.
 
 接入 Dots 或 Grok Bot 时，在目标账号完成原生授权，配对码只在本人的授权页面使用。Windows 客户端只连接你信任的工作台，接入后可访问本机项目并发起操作。请勿公开分享邀请、二维码、个人数据或密钥。
 
@@ -39,7 +39,7 @@ Switching addresses requires signing in again and restarts Paperclip. Some integ
 
 ## 成员连接 · Member connections
 
-Windows 上先登录本机 Codex。默认只连接当前项目，也可选择一个指定目录。先选只读或可写，再将指引交给本机 Codex 下载并核对程序，回到知衍确认电脑和授权范围。单项目可从网页直接交办。只有明确选择全部项目时才开放团队转派，自动归档另行授权。旧版电脑升级前先等原有任务结束再断开重配。客户端未签名，无需配置开机启动。退出连接程序或电脑休眠会离线。
+Windows 上先登录本机 Codex。默认只连接当前项目，也可选择一个指定目录。先选只读或可写，再将指引交给本机 Codex 下载并核对程序，回到知衍确认电脑和授权范围。单项目可从网页直接交办。只有明确选择全部项目时才开放团队转派，跨会话记忆另行授权。旧版电脑升级前先等原有任务结束再断开重配。客户端未签名，无需配置开机启动。退出连接程序或电脑休眠会离线。
 
 Dots 和 Grok Bot 在已登录的同一浏览器打开授权链接时，知衍可以匹配待接入的成员。检查客户端、回调地址、成员和权限后批准。也可以手动配对。Grok 例程另需填写 Webhook，保存后会发起唤醒测试。
 
@@ -51,7 +51,7 @@ For Dots or Grok Bot, open the authorization link in your signed-in browser. Che
 
 知衍按成员类型在 Paperclip 建立独立的工具权限和网关。工具授权、工单、评论和运行记录由 Paperclip 管理。协作显示在 Agent 动态里。Hermes 通过内网 HTTPS 接收任务，使用独立的协作会话和主模型。个人对话与工作台助手保留各自的上下文。
 
-新版 Windows 连接程序为知衍启动的 Codex 任务临时提供网关访问。其他成员派来的任务只在已接入全部项目的电脑上开独立只读会话。桌面应用独立运行的会话不自动获得工具。Dots 和 Grok Bot 沿用原生接单和派单权限。本版 Grok Bot 接单时只能使用 Paperclip 自带的工具，新增外部工具仍受其客户端能力限制。
+新版 Windows 连接程序为知衍启动的 Codex 任务临时提供网关访问。其他成员派来的任务只在已接入全部项目的电脑上开独立只读会话。桌面独立会话不自动获得团队工具。Dots 和 Grok Bot 沿用原生接单和派单权限。本版 Grok Bot 接单时只能使用 Paperclip 自带的工具，新增外部工具仍受其客户端能力限制。
 
 Paperclip manages tool access, issues, comments and runs. The private Hermes gateway uses a separate collaboration profile. The Windows connector grants tool access for a managed turn only. Peer requests require the updated all-projects connector and run in a new read-only session. Existing independent desktop sessions are unchanged. Dot can use assigned tools and Grok Bot uses the runner's built-in tools.
 
@@ -124,9 +124,9 @@ Run the tests with Python 3.13 and IANA timezone data using `python3 -m unittest
 
 ### 隔离验收 · Offline integration tests
 
-在开发用源码目录运行 `python3 -IB tests/run_lab.py`。需要 Python 3.13、本机 Docker Compose、`compose.yaml` 中锁定的镜像、`wheels.json` 中的依赖和 `.local/models/bge-small-zh-v1.5-f16.gguf`。运行前会校验文件摘要。命令在两个空白环境依次验证成员协作和工作空间，使用真实的框架服务，推理和消息平台使用隔离测试端点。无需提供账号或密钥。测试会等待真实定时任务触发，请预留几分钟。可在命令末尾加 `team` 或 `workspace` 单独复测。
+在开发用源码目录运行 `python3 -IB tests/run_lab.py`。需要 Python 3.13、本机 Docker Compose、`compose.yaml` 中锁定的镜像、`wheels.json` 中的依赖和 `.local/models/bge-small-zh-v1.5-f16.gguf`。运行前会校验文件摘要。命令在两个空白环境依次验证成员协作和工作空间，使用真实的框架服务，推理和消息平台使用隔离测试端点。无需提供账号或密钥。工作空间测试会等待真实定时任务触发，并检查迁移后续聊、跨客户端同步和设备重新授权，建议预留 15 分钟。可在命令末尾加 `team` 或 `workspace` 单独复测。
 
-Run this command from a prepared source checkout with Python 3.13 and local Docker Compose. Cache the pinned images, wheels and embedding model first. The runner uses two disposable projects with internal networks, no published ports and no downloads. It removes its own test containers, networks and volumes after each suite. The workspace test waits for the native scheduler. It does not test public HTTPS, real cloud logins or external deliveries.
+Run this command from a prepared source checkout with Python 3.13 and local Docker Compose. Cache the pinned images, wheels and embedding model first. The runner uses two disposable projects with internal networks, no published ports and no downloads. It removes its own test containers, networks and volumes after each suite. Allow about 15 minutes for the workspace suite. It waits for the native scheduler and checks restored conversations, cross-client synchronization and device reauthorization. It does not test public HTTPS, real cloud logins or external deliveries.
 
 升级 Hermes 或微信插件前请复测分段补发。当前固定版本的通用直发接口只返回成败，知衍对自动通知使用插件内部的文本发送和续发接口，沿用原生分段规则和消息编号。手动试发保留原生发送回执检查。
 
@@ -144,7 +144,16 @@ Re-run the workspace suite before upgrading Hermes or the Weixin plug-in. Automa
 
 电脑重装后，重新接入同一台知衍服务器并授权任务，Codex 可查回已保存的手记。手记不包含客户端的全部设置，不会自动安装或运行技能。云端成员能否调用这些工具取决于对应客户端。导出时选择「记忆、人物、技能和成员手记」可包含手记。重装服务器前请另外保存数据卷和恢复资料。
 
-对话归档默认关闭。可以只导入选中的 Codex 历史文件，也可以在连接新版 Windows 客户端后，为当前电脑单独授权历史和后续会话同步。归档范围包括归档过的会话，仅同步用户和助手的文本。包含敏感信息的内容可能被跳过，自动过滤不能识别所有秘密。同步前请核实资料的使用权限和模型接收范围。暂停同步不会清除已入库的内容。
+### Codex 跨会话记忆
+
+在「Agent → 本机 Codex」配对或管理时可开启「跨会话记忆」，默认关闭。先配置知识提炼模型。Windows 需要 Node.js 22 或更高版本和支持插件的 Codex。连接器自带 OpenViking Context，安装后在 Codex 中信任该插件的钩子，再新建会话。
+
+- 授权项目的对话与工具输入、结果由 OpenViking 官方插件处理，可能发送给提炼模型。工具内容也可能包含敏感信息。单项目按当前工作目录判断，共享同一人的知识库身份。团队转派的独立会话不加载该插件。
+- 接入所有项目后，可选「导入已有历史会话」。首次授权时固定导入范围，包含本机已归档的会话。只导入用户和助手的可见文本，不补录旧工具调用。待处理的文件不影响其他正常文件。也可以在知识库手动导入选定的会话文件。
+- 重装电脑前先确认需要的原文已在「知识库 → 对话档案」中。重装后重新配对同一站点并启用记忆，新会话可召回已提炼的经验。授权全部项目时，Codex 还可以通过 OpenViking 的只读工具查询会话原文。后台提炼需要时间，原文入库和记忆生成可能先后完成。
+- 关闭记忆或断开设备会撤销该设备的访问权限。已保存的历史继续留在服务器。此功能不重建 Codex 侧栏、项目文件或本地设置。若同时重装服务器，先另做备份。
+
+**Codex memory** is optional. Configure an extraction model, enable cross-session memory when pairing or managing the PC and trust the OpenViking Context hooks in Codex. Use Node.js 22+ and a plugin-capable Codex. Authorized conversations and tool data can reach the extraction model. All-project access also enables read-only history tools and an optional one-time import of saved conversation text. After a PC reinstall, pair with the same site and enable memory again. Saved history and extracted context remain on the server. Local threads, files and settings are not recreated.
 
 本地索引使用随安装提供的 BGE 模型。长文优先取摘要，限制进入向量模型的片段长度。原文保留在 OpenViking，可打开阅读和查看版本。知识图谱展示原生输出的关系和方向，缺少关系数据时保留空态。
 
@@ -166,11 +175,13 @@ The knowledge library and credential vault use OpenViking and OpenBao. The bundl
 
 ### 迁移到另一台知衍 · Moving to another workspace
 
-在原站生成内容备份，按需选择资料、会话历史、记忆与技能、提炼结果、资源库、设置。新站完成首次设置后，在「备份与迁移」选择内容包并预览。默认保留新站设置。相同条目跳过，冲突保留本地版本。中断后重新预览，继续导入剩余内容。恢复归档原文和匹配的断点时，请选择会话历史并保持目标站归档暂停。旧包缺少断点时，重新开启归档可能从头处理。迁移不会自动恢复成员授权或启动提炼。团队技能以私人资料保存，确认内容后再决定是否注册。
+在原站生成内容备份，按需选择资料、会话和归档进度、记忆与技能、提炼结果、资源库、设置。新站完成首次设置后，在「备份与迁移」选择内容包并预览。默认保留新站设置。相同条目跳过，冲突保留本地版本。中断后重新预览，继续导入剩余内容。恢复归档原文和匹配的断点时，请选择「会话和归档进度」并保持目标站归档暂停。旧包缺少断点时，重新开启归档可能从头处理。迁移不会自动恢复成员授权或启动提炼。团队技能以私人资料保存，确认内容后再决定是否注册。
+
+勾选「会话和归档进度」可带走个人助手和工作台助手的网页问答。在新站配置好助手后，打开原对话直接发送下一条消息。知衍会先把备份中的问答导入对应的 Hermes 会话。旧工具操作不会重新执行。如果对话超出 Hermes 单次导入限制，原文仍可查看，需要新建对话继续。
 
 凭证柜另用迁移口令生成加密文件。在新站预览后确认导入，重新分配使用权。保管好独立口令。运行环境、整机备份与程序版本回退单独处理。
 
-Export a content ZIP on the source instance. In the destination's backup and migration settings, preview the selection before importing. A conflict keeps the local item. Export current cabinet records separately with a transfer passphrase. Reconnect agents and explicitly grant access on the new instance.
+Export a content ZIP on the source instance. In the destination's backup and migration settings, preview the selection before importing. A conflict keeps the local item. Export current cabinet records separately with a transfer passphrase. Reconnect agents and explicitly grant access on the new instance. To continue personal and workspace chats, select “Chats and archive progress”. Once the assistant is configured, your first follow-up restores the saved exchange in Hermes without replaying tool actions. If a chat exceeds the Hermes import limits, you can still read the transcript and start a new chat.
 
 ## 回收站 / Trash
 

@@ -32,7 +32,7 @@ window.Migration=(()=>{
   const {added,skipped,conflicts,items,warnings}=report
   return `<h3>${t(done?'result':'preview')}</h3>
    <p>${t(done?'added':'available',{added,skipped,conflicts,files:report.resourceFiles==null?'':t('fileCount',{n:report.resourceFiles})})}</p>
-   ${items.length?`<p>${t('kept')}${items.map(v=>esc(String(v))).join(' · ')}${conflicts>items.length?' …':''}</p>`:''}
+   ${items.length?`<details><summary>${t('kept')}</summary><p>${items.map(v=>esc(String(v))).join(' · ')}${conflicts>items.length?' …':''}</p></details>`:''}
    ${warnings.map(w=>`<p class="calNote">${esc(String(w).startsWith('api.')?msg(w):String(w))}</p>`).join('')}`
  }
 
@@ -103,7 +103,7 @@ window.Migration=(()=>{
     return
    }
    uploadSource=null
-   selected=(item.scopes||[]).filter(k=>k!=='settings')
+   selected=item.partialScopes||(item.scopes||[]).filter(k=>k!=='settings')
    preview()
   }
   async function upload(){
@@ -200,8 +200,10 @@ window.Migration=(()=>{
    catch(e){
     if(!host.isConnected)return
     const stale=e.code==='api.migration_stale',applying=mode==='apply'&&op!=='cancel'
+    // Reauthentication happens before the server consumes the preview.
+    const retryPassword=applying&&['api.password_wrong','api.too_many_attempts'].includes(e.code)
     if(mode==='recheck'||mode==='replaced')recheck()
-    else if(stale||item.id&&op==='cancel'||['content','safe','partial','apply'].includes(mode)){
+    else if(!retryPassword&&(stale||item.id&&op==='cancel'||['content','safe','partial','apply'].includes(mode))){
      const data=await call('status').catch(()=>null)
      if(!host.isConnected)return
      const original=item.id

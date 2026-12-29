@@ -1,0 +1,6 @@
+name: cogniva_learning
+version: 1.0.0
+description: "Applies the workspace learning settings to personal message channels."
+pip_dependencies: []
+requires_env: [COGNIVA_CHANNEL_LEARNING_KEY]
+hooks: []

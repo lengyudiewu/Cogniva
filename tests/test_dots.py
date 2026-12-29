@@ -197,6 +197,7 @@ class Dots(unittest.TestCase):
             item=before["items"][0]
             self.assertEqual(item["folder"],"Research")
             self.assertGreater(item["archived"],0)
+            self.assertEqual(self.handle("read",id=issue)["archived"],item["archived"])
             with self.assertRaisesRegex(cloud.Problem,"api.connection_changed"):
                 self.handle("chat-archive",id=issue,enabled="0",bot=agent,binding=old_binding)
             self.handle("chat-archive",id=issue,enabled="0",bot=agent,binding=replacement)

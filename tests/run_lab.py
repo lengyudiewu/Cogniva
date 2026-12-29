@@ -79,6 +79,9 @@ def suite(group):
             dc(*web,"/audit/knowledge_lab.py")
             dc(*web,"/audit/schedule_lab.py",stdin=password)
             dc(*web,"/audit/portal_lab.py")
+            dc(*web,"/audit/continuity_lab.py")
+            dc(*web,"/audit/native_chat_lab.py")
+            dc(*web,"/audit/archive_lab.py")
     finally:
         dc("--profile","setup","down","--volumes")
         empty()

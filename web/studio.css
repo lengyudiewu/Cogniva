@@ -85,6 +85,8 @@ main:has(.chatShell)>#error,.bubble>#error{position:absolute;top:55px;right:15px
 .composer textarea{resize:none;display:block;border:0;padding:0;min-height:60px}
 .composer button{background:var(--blue);color:#fff;border-radius:50%;width:36px;font-size:21px}
 .composer button:disabled{background:#c5d3ed}
+.composer button.connection{width:auto;background:transparent;color:var(--blue);font-size:13px;padding:0 4px}
+.composer button[aria-busy=true]{cursor:wait}
 .bubble .history{padding:15px 3px}
 .bubble .welcome{margin:18px 0;justify-items:start;text-align:left}
 .bubble .welcome .portrait{width:56px;height:56px;font-size:24px}
@@ -151,7 +153,7 @@ img.customAvatar:is(.cxMark,.providerMark){border-radius:50%;object-fit:cover;ba
 .channelTitle{display:inline-flex;gap:9px;align-items:center}
 .dot{width:8px;height:8px;border-radius:50%;background:currentColor}
 .dot.good{background:#15ad72;box-shadow:0 0 0 3px #15ad7214}
-.dot.bad,.dot.off{background:#e46757}.dot.unknown{background:#a2adc4}
+.dot.bad{background:#e46757}.dot.off,.dot.unknown{background:#a2adc4}
 .wait{color:#cc820b}.dot.wait{background:#f2ab2b;animation:breathe 1.45s infinite ease-in-out}
 @keyframes breathe{50%{opacity:.55;box-shadow:0 0 0 5px #f4b94730}}
 @media(prefers-reduced-motion:reduce){.dot.wait{animation:none}}
@@ -202,18 +204,14 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .memberLine .portrait{width:30px;height:30px}
  .memberDetail,.member .state{font-size:12px}
 }
-.trend .count{margin:0;white-space:nowrap}
-.trend .count strong{font-size:19px}
 @media(min-width:851px) and (min-height:600px){
  main:has(.dashboard){--gap:clamp(10px,1.8vh,18px);display:flex;flex-direction:column;height:100svh;max-width:1560px;padding:clamp(12px,2.5vh,34px) clamp(20px,3vw,52px)}
  main:has(.dashboard) .head{margin-bottom:var(--gap)}
- .dashboard{flex:1;min-height:0;grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);gap:var(--gap);grid-template-rows:auto minmax(0,1fr) auto clamp(124px,24vh,280px)}
+ .dashboard{flex:1;min-height:0;grid-template-columns:minmax(0,1.04fr) minmax(0,1fr);gap:var(--gap);grid-template-rows:max-content minmax(min-content,1fr) max-content clamp(124px,24vh,280px)}
  .dashboard section{min-width:0;padding:clamp(11px,1.9vh,22px) clamp(14px,1.45vw,24px)}
  .dashboard .health{padding-block:8px}
  .dashboard .team{grid-column:2;grid-row:2/4}
  .dashboard .trend,.dashboard .summary,.dashboard .team{display:flex;flex-direction:column}
- .dashboard .plot{margin-top:12px;flex:1;grid-template-rows:1fr auto}
- .dashboard .plot div{height:auto;margin-bottom:6px}
  .dashboard .empty{min-height:0;flex:1;gap:6px}
  .dashboard .summary .empty{padding-top:6px}
  .dashboard .summary:last-child .empty{padding-inline:0 54px}
@@ -229,7 +227,7 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .dashboard section{padding-inline:12px}
  .dashboard .usage{gap:6px}
  .dashboard .usage div+div{padding-left:7px}
- .dashboard .usage small,.dashboard .usage p,.dashboard .state,.dashboard .plot small{font-size:12px}
+ .dashboard .usage small,.dashboard .usage p,.dashboard .state{font-size:12px}
  .dashboard .usage strong{font-size:17px}
  .dashboard .usage{grid-template-columns:1fr 1fr 1.45fr}
  .health{gap:10px}
@@ -240,7 +238,6 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .dashboard .usage{grid-template-columns:1fr 1fr}
  .dashboard .usage div:last-child{grid-column:1/-1;display:flex;align-items:center;justify-content:space-between;padding:0;border:0;gap:5px}
  .dashboard .usage p{margin:0}
- .dashboard .plot small{font-size:11px}
  .team h2{font-size:15px;gap:5px}
  .team .pages{gap:2px}
  .team .pages button{width:23px}
@@ -255,7 +252,6 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  .memberName b{font-size:15px}
  .memberDetail{font-size:13px}
  .dashboard .usage{padding-block:6px}
- .dashboard .plot{margin-top:8px}
 }
 @media(max-width:850px),(max-height:599px){
  .dashboard{grid-template-columns:minmax(0,1fr)}
@@ -263,7 +259,6 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
  #health{grid-column:1/-1;grid-row:2;justify-content:flex-start;gap:8px 18px}
  .team .pages button{width:30px;min-height:30px}
  .team .empty{min-height:130px}
- .trend .plot{margin-top:14px}
 }
 @media(max-width:510px){
  .team h2{font-size:15px;gap:5px}
@@ -296,7 +291,7 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .modelDialog .modelError{margin:12px 0 0;color:#a7312f;font-size:14px}
 .modelDialog{scrollbar-width:thin;scrollbar-color:#b8c8e2 transparent}
 .pickModel select{width:100%;min-width:0;text-overflow:ellipsis}.roleModal .resetRole{width:100%}
-#roles .roleItem:first-child{border-top:0}#sendResult{color:#087850}
+#roles .roleItem:first-child{border-top:0}#sendResult{color:#087850}#sendResult.pending{color:#835116}
 .setup .steps,.steps{gap:6px;flex-wrap:wrap}.steps span{min-width:fit-content;font-size:12px}
 @media(max-width:580px){.steps span{min-width:0;font-size:11px;overflow-wrap:anywhere}.steps{gap:3px}}
 
@@ -365,7 +360,7 @@ button.memberLine:hover,button.memberLine:focus-visible{border-color:#a7bdf9;bac
 .otherReply{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;font-size:13px;color:var(--secondary)}
 .chatRecovery,.progressFailure,.channelRecheck{display:flex;align-items:center;justify-content:center;gap:8px;flex-wrap:wrap;padding:8px 12px;color:#835116;background:#fff6e6;border-radius:10px;overflow-wrap:anywhere;font-size:14px}
 #conversation[aria-busy=true] .chatRecovery{background:#f4f7fd;color:#475f87}
-#conversation .chatRecovery{margin:4px auto;max-width:min(770px,100%)}
+#conversation .chatRecovery{margin:4px auto;max-width:min(770px,100% - 32px)}
 #modelPanel .modelUsage{margin-block:14px;padding:12px 14px;border-radius:14px;background:#f4f7fe;font-size:14px}
 #usageSummary .hBillButton{grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;padding:6px 0 0;min-height:0}
 #usageSummary .hBillButton>span{min-width:0;padding-inline:0 4px}

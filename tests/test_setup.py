@@ -23,6 +23,18 @@ class SetupTests(unittest.TestCase):
         self.call=lambda op,**kw:studio.handle(db,{"step":"model"},op,kw)
         self.read.return_value={"p":{"mode":"key","label":"Example"},"q":{"mode":"device","label":"OAuth"}}
 
+    def test_saved_persona_and_photo_only_changes_keep_the_gateway(self):
+        args=dict(name="First",workName="Second")
+        self.call("profile",**args)
+        rev=studio.config(self.db)["rev"]
+        self.write.reset_mock()
+        for photo in ("", "data:image/webp;base64,YWJj"):
+            self.call("profile",**args,avatar=photo,workAvatar=photo)
+            self.assertEqual(studio.config(self.db)["rev"],rev)
+        self.write.assert_not_called()
+        self.call("profile",**args,workStyle="Revised")
+        self.assertNotEqual(studio.config(self.db)["rev"],rev)
+
     def test_personas_do_not_overwrite_each_others_photo(self):
         photo="data:image/webp;base64,YWJj"
         self.call("profile",name="First",workName="Second",avatar=photo,workAvatar=photo)

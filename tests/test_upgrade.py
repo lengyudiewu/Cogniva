@@ -31,6 +31,16 @@ class Upgrade(unittest.TestCase):
         with redirect_stdout(io.StringIO()):
             upgrade.apply(self.src,self.dest)
 
+    def test_current_preview_requires_the_published_archive(self):
+        version="v0.3.0-preview.16"
+        release=self.dest/".release"
+        release.write_text(version+" example.invalid\nunknown\n")
+        with self.assertRaisesRegex(SystemExit,"Unsupported build"):self.apply(version)
+        self.assertEqual((self.dest/"app.py").read_text(),"old")
+        release.write_text(version+" example.invalid\n9d5f91818731af69da57997704cee7143a3af34aaf281750c7d64aca32996f5f\n")
+        self.apply(version)
+        self.assertEqual((self.dest/"app.py").read_text(),"new")
+
     def test_resume_interrupted_replace(self):
         replace=Path.replace
         def interrupted(path,dest):

@@ -202,6 +202,7 @@ def handle(db, state, sid, action, data, env):
                     db.rollback()
                     if dirty:
                         item["partial"] = True
+                        if scopes:item["partialScopes"] = scopes.split(",")
                         raise Issue("api.migration_partial") from exc
                     raise
                 discard(sid)
@@ -216,6 +217,7 @@ def handle(db, state, sid, action, data, env):
         info = dict(id=item["id"], kind=item["kind"], size=item["size"], offset=item["path"].stat().st_size)
         if item.get("partial"):
             info["partial"] = True
+            if "partialScopes" in item:info["partialScopes"] = item["partialScopes"]
         if "meta" in item:
             info["scopes"] = item["meta"]["scopes"]
         return info

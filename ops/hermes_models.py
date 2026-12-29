@@ -99,7 +99,6 @@ if __name__=="__main__":
         action=req["action"]
         if action=="catalog":send(catalog())
         elif action=="group_options":send({p:options(p,names) for p,names in req["groups"].items()})
-        elif action=="options":send(options(req["provider"],req["models"]))
         elif action=="verify":
             # Keep key validation separate from the active Hermes credential pool.
             with tempfile.TemporaryDirectory() as temp:

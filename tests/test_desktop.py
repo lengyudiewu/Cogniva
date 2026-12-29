@@ -1,12 +1,17 @@
 """Desktop handshake, directory filtering and delivery, without a live Codex login."""
+import hashlib
 import secrets
 import sqlite3
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "ops"))
 import desktop
+import archive
+import knowledge
 
 
 class DesktopTests(unittest.TestCase):
@@ -69,6 +74,105 @@ class DesktopTests(unittest.TestCase):
         self.assertTrue(self.poll()["online"])
         self.action("forget",code=self.request["code"])
         self.assertTrue(self.poll()["unbound"])
+
+    def test_single_project_memory_needs_neither_team_nor_write_access(self):
+        self.info.update(memoryVersion=1,readOnly=True,team=False)
+        memory_key=secrets.token_hex(32)
+        pair=self.poll(join=True,memoryFingerprint=hashlib.sha256(memory_key.encode()).hexdigest())
+        self.assertTrue(self.action("status")["request"]["memoryAvailable"])
+        with self.assertRaisesRegex(desktop.Problem,"api.scope"):
+            self.action("approve",code=pair["code"],memory="1",historyImport="1")
+        self.assertIsNone(desktop.device(self.db))
+        with self.assertRaisesRegex(desktop.Problem,"api.knowledge_model"):
+            self.action("approve",code=pair["code"],memory="1")
+        self.enterContext(patch.object(desktop,"memory_model",return_value=True))
+        view=self.action("approve",code=pair["code"],memory="1")["device"]
+        self.assertEqual(view["memoryStatus"],"setup")
+        self.assertFalse(view["historyImport"])
+        self.assertTrue(view["readOnly"])
+        self.assertFalse(view["team"])
+        self.assertTrue(self.poll(memoryStatus="trust")["memory"])
+        self.assertEqual(self.action("status")["device"]["memoryStatus"],"trust")
+        import workspace_status
+        with patch.object(workspace_status,"server",return_value={}):
+            for state in ("trust","error","ready"):
+                self.poll(memoryStatus=state)
+                member=workspace_status.team(self.db,{},"codex")["members"][0]
+                self.assertEqual(member["memoryStatus"],state)
+                self.assertNotIn("roots",member)
+        self.assertIsNotNone(desktop.memory_device(self.db,memory_key))
+        self.assertIsNone(desktop.memory_device(self.db,self.token))
+        with patch.object(desktop,"memory_model",return_value=False):
+            self.assertEqual(self.action("status")["device"]["memoryStatus"],"error")
+        with patch.object(desktop,"moved",return_value=True):
+            self.assertIsNone(desktop.memory_device(self.db,memory_key))
+        with self.assertRaisesRegex(desktop.Problem,"api.device_changed"):
+            self.action("memory",code="wrong",memory="0")
+        self.action("memory",code=pair["code"],memory="0")
+        self.assertFalse(self.poll()["memory"])
+        self.assertIsNone(desktop.memory_device(self.db,memory_key))
+
+    def test_old_pairing_upgrades_without_enabling_memory(self):
+        view=self.action("approve",**self.request)["device"]
+        self.assertFalse(view["memoryAvailable"])
+        self.assertFalse(view["memory"])
+        with self.assertRaisesRegex(desktop.Problem,"api.device_changed"):
+            self.action("memory",code=view["code"],memory="1")
+        self.poll(memoryVersion=True)
+        self.assertFalse(self.action("status")["device"]["memoryAvailable"])
+        self.poll(memoryVersion=1)
+        self.assertTrue(self.action("status")["device"]["memoryAvailable"])
+        self.assertFalse(self.action("status")["device"]["memory"])
+
+    def test_one_time_history_excludes_legacy_capture_and_closes_on_receipt(self):
+        knowledge.studio.dbinit(self.db)
+        root=Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.enterContext(patch.multiple(archive,FEED=root,ROOT=root/"sessions",ACTIVE=root/"active"))
+        model=self.enterContext(patch.object(knowledge,"settings",return_value={"model":""}))
+        self.info.update(roots=["*"],memoryVersion=1,readOnly=False,team=False)
+        pair=self.poll(join=True)
+        bound=self.action("approve",code=pair["code"])["device"]
+        code=bound["code"]
+        with self.assertRaisesRegex(desktop.Problem,"api.knowledge_model"):
+            self.action("memory",code=code,memory="1",historyImport="1")
+        self.assertFalse(archive.ACTIVE.exists())
+        self.assertFalse(self.action("status")["device"]["memory"])
+        model.return_value={"model":"fictional"}
+        self.assertTrue(self.action("memory",code=code,memory="1",historyImport="1")["device"]["historyImport"])
+        self.assertTrue(archive.ACTIVE.exists())
+        self.action("memory",code=code,memory="0")
+        archive.switch(True)
+        with self.db:
+            self.assertFalse(archive.poll(self.db,{"seen":1},self.token))
+            archive.authorize(self.db,True,archive.device_status(self.db)["device"])
+        view=self.action("memory",code=code,memory="1",historyImport="1")["device"]
+        self.assertTrue(view["historyImport"])
+        self.assertFalse(archive.device_status(self.db)["enabled"])
+        self.assertFalse(desktop.device(self.db)["feed"])
+        with self.db:
+            self.assertFalse(archive.poll(self.db,{"seen":3,"blocked":1},self.token))
+        self.assertEqual(self.action("status")["device"]["historyBlocked"],1)
+        with self.assertRaisesRegex(archive.Issue,"api.connection_changed"), self.db:
+            archive.authorize(self.db,True,archive.device_status(self.db)["device"])
+        sid="00000000-0000-0000-0000-000000000001"
+        batch=dict(id=sid,offset=0,items=[dict(role="user",text="fictional test")])
+        with self.assertRaisesRegex(archive.Issue,"api.archive_changed"), self.db:
+            archive.receive(self.db,batch,self.token)
+        with self.db:
+            receipt=archive.receive(self.db,{"id":sid},self.token)
+            batch["generation"]=receipt["generation"]
+            self.assertEqual(archive.receive(self.db,batch,self.token),dict(offset=1,written=True))
+            self.assertFalse(archive.receive(self.db,batch,self.token)["written"])
+            conflict=dict(batch,items={"verify":[dict(role="user",text="different")]})
+            self.assertEqual(archive.receive(self.db,conflict,self.token),dict(blocked=True))
+        for _ in range(2):
+            self.assertFalse(self.poll(historyDone=True)["historyImport"])
+        self.assertTrue(self.action("status")["device"]["historyImported"])
+        self.assertFalse(self.action("memory",code=code,memory="1",historyImport="1")["device"]["historyImport"])
+        with self.assertRaisesRegex(archive.Issue,"api.object_denied"), self.db:
+            archive.receive(self.db,batch,self.token)
+        self.assertEqual(archive.position(archive.path(sid)),1)
+        self.assertTrue(archive.state()["enabled"])
 
     def test_only_bound_roots(self):
         self.action("approve", **self.request)
