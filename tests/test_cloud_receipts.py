@@ -95,6 +95,30 @@ class Receipts(unittest.TestCase):
         with self.assertRaises(cloud.Problem):self.send("Same\nB",requestId=rid)
         self.assertNotEqual(self.send("Same\nB",requestId=uid())["id"],first)
         self.assertEqual(len(self.rows),2)
+    def test_board_can_distinguish_a_chat_before_its_receipt(self):
+        import portal
+        desktop.init(self.db)
+        self.db.execute("UPDATE external_members SET kind='grok'")
+        self.info["binding"].update(providerKind="grok_bot",routine=dict(
+            bindingId=self.binding,configured=True,revision=1,verified=True,verifiedAt="2026-01-01T00:00:00Z"))
+        rid=uid()
+        def send_grok():
+            return cloud.handle(self.db,"send",dict(provider="grok",bot=self.agent,binding=self.binding,
+                                                   prompt="Same title",requestId=rid))
+        self.lose=True
+        with self.assertRaises(TimeoutError):
+            send_grok()
+        private,=self.rows.values()
+        self.assertIsNone(self.db.execute("SELECT receipt FROM member_requests WHERE request=?",(rid,)).fetchone()[0])
+        task_request=uid()
+        _,retry,known=cloud.reserve(self.db,task_request,"delegate",self.company,self.actor,self.agent,"Same title")
+        task=cloud.create_task(self.db,lambda p,d=None:self.board(p,d,actor=self.actor),
+                               self.prefix,self.actor,self.agent,"Same title",task_request,retry,known,scope="delegate")
+        for issue in (private,task):
+            issue["status"]="done"
+        self.assertEqual([r["id"] for r in portal.task_rows(self.db,map(portal.issue,(private,task)))],[task["id"]])
+        self.assertEqual(send_grok()["id"],private["id"])
+        self.assertEqual(len(self.rows),2)
     def test_wrong_creation_or_comment_never_acknowledged(self):
         item=self.send()
         for change in (dict(deduplicated=True),dict(parentId=uid()),dict(description="old"),dict(id=item["id"]),

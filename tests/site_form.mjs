@@ -15,7 +15,7 @@ const root={addEventListener:(type,fn)=>events[type]=fn}
 const state={site:{address:'1.1.1.1',domain:''}}
 let continued=false,redirect
 const ctx=vm.createContext({
- root,state,btoa,preferredLanguage:null,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{createElement:()=>({})},
+ root,state,btoa,preferredLanguage:null,location:{origin:'https://1.1.1.1',replace:url=>redirect=url},locale:'en',siteLanguagePrefix:'#cogniva-lang=',availableLanguages:['zh-CN','en'],localStorage:{getItem:()=>null},$:id=>controls[id],msg:k=>k,esc:s=>s,document:{...root,createElement:()=>({append(){},setAttribute(){}})},
  choose:()=>continued=true,
  api:async(name,payload)=>{
   requests.push({name,payload})
@@ -233,7 +233,7 @@ for(const target of ['', 'desk.example']){
    assert.equal(controls['#sitePreview'].textContent,expected.origin)
    assert.equal(controls['#certOptions'].hidden,!secure)
    assert.equal(controls['#certImport'].hidden,!secure||choice!=='import')
-   assert.equal(controls['#certHint'].textContent,!secure?'ui.http_limited':choice==='import'?'ui.cert_update ui.http_key':target?'ui.cert_domain_renew':'ui.cert_forward')
+   assert.equal(controls['#certHint'].textContent,!secure?'ui.http_limited':'')
    await ctx.bindSite(settings)
    assert.equal(posts.length,1)
    const [[action,p]]=posts
@@ -253,21 +253,23 @@ console.log('PASS IP and domain, HTTP omits retained imports, HTTPS auto/import 
 const previousMsg=ctx.msg
 ctx.msg=(key,args)=>key+(args?' '+Object.values(args).join(' '):'')
 state.site={...site(true,'desk.example'),certificate:{manual:false}}
-assert.match(ctx.domainFields(),/ui.cert_domain_renew 8080 8443/)
+assert.doesNotMatch(ctx.domainFields(),/ui.cert_domain_renew|ui.site_reconnect/)
 keep.disabled=false
 mode.value='auto'
 protocol.checked=true
 for(const [host,expected] of [['','ui.cert_forward 8080'],['1.1.1.1','ui.cert_forward 8080'],['new.example','ui.cert_domain_renew 8080 8443']]){
  domain.value=host
  events.input({target:domain})
- assert.equal(controls['#certHint'].textContent,expected)
+ assert.equal(controls['#certHint'].textContent,'')
+ assert.equal(ctx.certificateHelp(state.site,host||state.site.address),expected)
 }
-assert.equal(ctx.siteHint({address:'desk.example',domain:''},true,'auto'),'ui.cert_domain_renew 80 443')
-assert.equal(ctx.siteHint({address:'1.1.1.1',domain:''},true,'auto'),'ui.cert_renew')
-assert.equal(ctx.siteHint(state.site,true,'import'),'ui.cert_update')
+assert.equal(ctx.certificateHelp({},'desk.example'),'ui.cert_domain_renew 80 443')
+assert.equal(ctx.certificateHelp({},'1.1.1.1'),'ui.cert_renew')
+assert.equal(ctx.siteHint(state.site,true,'import'),'')
+assert.match(ctx.domainFields(),/<p class="certNotice">ui.cert_update<\/p>/)
 state.site.certificate.manual=true
 assert.equal(ctx.siteHint(state.site,true,'keep'),'ui.cert_update')
-assert.equal(ctx.siteHint(state.site,true,'auto'),'ui.cert_domain_renew 8080 8443')
+assert.equal(ctx.siteHint(state.site,true,'auto'),'')
 ctx.msg=previousMsg
 console.log('PASS public port guidance follows typed host, defaults, installed and replacement certificates')
 
@@ -375,6 +377,15 @@ assert.equal(firstChange[0][1].zone,controls['#zone'].value)
 assert.equal(controls['#siteStatus'].textContent,'DNS')
 assert.equal(domain.value,'new.example')
 console.log('PASS failed address change does not commit first timezone')
+const errors=[]
+ctx.askConfirm=async(...args)=>{errors.push(args);return true}
+ctx.api=async()=>{throw Object.assign(Error('TLS'),{code:'api.domain_tls'})}
+await ctx.bindSite(form)
+assert.equal(errors.at(-1)[0],'ui.cert_failed')
+assert.match(errors.at(-1)[1],/TLS.*ui.cert_domain_renew/s)
+assert.equal(errors.at(-1)[3],false)
+assert.equal(domain.value,'new.example')
+ctx.askConfirm=async()=>true
 
 // A committed but unverified address must never be retried as a rejected certificate.
 redirect=null

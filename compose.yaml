@@ -20,6 +20,7 @@ services:
       - ./ops:/app/ops:ro
       - ./app.py:/app/app.py:ro
       - accounts:/state
+      - resources:/resources
       - site:/site
       - seal:/seal
       - link:/link
@@ -29,12 +30,12 @@ services:
       - ingest:/ingest
     command: ["python", "ops/prepare.py"]
   web:
-    labels: {"io.cogniva.release": "preview.14"}
+    labels: {"io.cogniva.release": "preview.15"}
     <<: *python
     user: "10001:10001"
     init: true
     read_only: true
-    tmpfs: ["/tmp:rw,noexec,nosuid,size=16m,mode=1777"]
+    tmpfs: ["/tmp:rw,noexec,nosuid,size=96m,mode=1777"]
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     networks: [edge, private]
@@ -48,6 +49,7 @@ services:
       - ./app.py:/app/app.py:ro
       - ./ops:/app/ops:ro
       - accounts:/state
+      - resources:/resources
       - vector-jobs:/vectors
       - site:/site
       - certificate-api:/certificate-api:ro
@@ -55,7 +57,7 @@ services:
     ports:
       - "127.0.0.1:${COGNIVA_PORT:-18231}:8080"
   assistant:
-    labels: {"io.cogniva.release": "preview.14"}
+    labels: {"io.cogniva.release": "preview.15"}
     image: nousresearch/hermes-agent:v1.1.0@sha256:33935c28e77a282086c6e976adb9887221b846fa7f8ef775a93b8b5d47f0c84e
     entrypoint: ["/opt/hermes/.venv/bin/python","-B","/bundle/engine.py"]
     working_dir: /opt/hermes
@@ -108,7 +110,7 @@ services:
       interval: 2s
       retries: 15
   paperclip:
-    labels: {"io.cogniva.release": "preview.14"}
+    labels: {"io.cogniva.release": "preview.15"}
     depends_on:
       team-tls:
         condition: service_healthy
@@ -165,7 +167,7 @@ services:
     volumes:
       - ./.local/models:/models:ro
   archive-import:
-    labels: {"io.cogniva.release": "preview.14"}
+    labels: {"io.cogniva.release": "preview.15"}
     image: ghcr.io/volcengine/openviking:v0.5.10@sha256:d445cd6d5216f3a06b193128464cc326575dc456568ccb2ef97bdf8476c46285
     entrypoint: ["/app/.venv/bin/python","-IB","/bundle/ingest.py"]
     healthcheck:
@@ -191,7 +193,7 @@ services:
       - feed:/feed
       - ingest:/ingest
   openviking:
-    labels: {"io.cogniva.release": "preview.14"}
+    labels: {"io.cogniva.release": "preview.15"}
     depends_on:
       indexer:
         condition: service_started
@@ -240,6 +242,7 @@ volumes:
   seal: {}
   recovery: {}
   accounts: {}
+  resources: {}
   site: {}
   certificate-api: {}
   bao: {}

@@ -20,6 +20,8 @@ from locker import read
 ORIGIN=os.getenv("COGNIVA_PAPERCLIP_ORIGIN","").rstrip("/")
 SESSION=Path("/state/pairing-session")
 LABELS={"grok":"Grok Bot","dot":"Dots"}
+DIRECT_CHAT_LABEL="cogniva.activity"
+DIRECT_CHAT_VALUE="private-chat"
 class Problem(Exception):pass
 
 def public_origin():
@@ -438,7 +440,8 @@ def _handle(db,op,data):
     if op=="recover" and data.get("provider")!="grok":raise Problem("api.invalid")
     key=data.get("provider")
     if key not in LABELS:raise Problem("api.member_type")
-    if op in ("list","read","send"):return direct_tasks(db,op,data)
+    if op in ("list","read","send","chat-folder","chat-move","chat-archive"):
+        return direct_tasks(db,op,data)
     previous=member(db,key,data.get("bot"))
     if key=="dot" and data.get("bot") and (not previous or data["bot"]!=previous[0]):
         raise Problem("api.connection_changed")
@@ -855,19 +858,58 @@ def _direct(db,op,data,assistant):
                                (issue.get("id"),agent)).fetchone())
     def brief(i):
         return dict(id=i["id"],number=i.get("identifier"),title=i["title"],status=i["status"],updated=i.get("updatedAt"))
+    folder_scope=(company,agent)
+    def folders():
+        return [name for name, in db.execute(
+            "SELECT name FROM member_chat_folders WHERE company=? AND agent=? ORDER BY name COLLATE NOCASE",folder_scope)]
+    def change_layout():
+        state=handle(db,"state",{"provider":key,"bot":agent})
+        if not state.get("binding") or data.get("binding")!=state["binding"]:
+            raise Problem("api.connection_changed")
+        if op in ("chat-folder","chat-move"):
+            folder=data.get("folder")
+            if not isinstance(folder,str) or len(folder.strip())>44:
+                raise Problem("api.invalid")
+            folder=folder.strip()
+        if op=="chat-folder":
+            if not folder:raise Problem("api.invalid")
+            db.execute("INSERT OR IGNORE INTO member_chat_folders VALUES(?,?,?)",(*folder_scope,folder))
+        elif op=="chat-move":
+            if folder and folder not in folders():raise Problem("api.invalid")
+            db.execute("""INSERT INTO member_chat_layout(company,agent,issue,folder) VALUES(?,?,?,?)
+                       ON CONFLICT(company,agent,issue) DO UPDATE SET folder=excluded.folder""",
+                       (*folder_scope,issue_id,folder))
+        else:
+            enabled=data.get("enabled")
+            if enabled not in ("0","1"):raise Problem("api.invalid")
+            db.execute("""INSERT INTO member_chat_layout(company,agent,issue,archived) VALUES(?,?,?,?)
+                       ON CONFLICT(company,agent,issue) DO UPDATE SET archived=excluded.archived""",
+                       (*folder_scope,issue_id,int(time.time()) if enabled=="1" else 0))
+        return {"ok":True}
+    if op=="chat-folder":return change_layout()
     if op=="list":
         try:offset=int(data.get("offset") or 0)
         except (ValueError,TypeError):raise Problem("api.invalid") from None
         if offset<0:raise Problem("api.invalid")
         rows=call(prefix+f"issues?assigneeAgentId={agent}&limit=50&offset={offset}")
         if isinstance(rows,dict):rows=rows["issues"]
-        return dict(items=[brief(i) for i in rows if direct(i)],more=len(rows)==50)
+        result=dict(items=[brief(i) for i in rows if direct(i)],more=len(rows)==50)
+        if not assistant:
+            result["folders"]=folders()
+            for item in result["items"]:
+                layout=db.execute("""SELECT folder,archived FROM member_chat_layout
+                                  WHERE company=? AND agent=? AND issue=?""",(*folder_scope,item["id"])).fetchone()
+                item["folder"],item["archived"]=layout or ("",0)
+        return result
     issue_id=data.get("id","")
     if issue_id:
         try:path="issues/"+str(uuid.UUID(issue_id))
         except (ValueError,AttributeError):raise Problem("api.invalid") from None
         issue=call(path)
         if issue["id"]!=issue_id or not direct(issue):raise Problem("api.grok_changed" if key=="grok" else "api.dot_changed")
+    if op in ("chat-move","chat-archive"):
+        if not issue_id:raise Problem("api.invalid")
+        return change_layout()
     if op=="read":
         if not issue_id:raise Problem("api.invalid")
         if data.get("terminal_only") is True and issue["status"] not in ("done","blocked"):
@@ -894,6 +936,9 @@ def _direct(db,op,data,assistant):
     check=data.get("checkOnly") in ("1",True)
     if not check and state["phase"]!="ready":raise Problem(offline)
     if "binding" in data and data["binding"]!=state.get("binding"):raise Problem("api.connection_changed")
+    if issue_id and not assistant and not check and db.execute(
+        "SELECT 1 FROM member_chat_layout WHERE company=? AND agent=? AND issue=? AND archived>0",
+        (*folder_scope,issue_id)).fetchone():raise Problem("api.restore")
     request,retry,known=reserve(db,data.get("requestId"),"comment" if issue_id else "direct",
                                 company,author,agent,text,issue_id,state.get("binding"),check=check)
     if check and not issue_id and not known:
@@ -933,6 +978,9 @@ def create_task(db,call,prefix,author,agent,text,request,retry,known,*,scope="di
     if scope=="delegate" and re.search(r" · [0-9a-f]{8}$",title):title="“"+title+"”"
     fields=dict(title=title,description=text,status="todo",assigneeAgentId=agent,
                 allowDuplicate=True,idempotencyKey=scope+"-"+request)
+    if scope=="direct":
+        # The board can persist an issue before our local receipt is recorded.
+        fields["kvLabels"]={DIRECT_CHAT_LABEL:DIRECT_CHAT_VALUE}
     if parent:fields["parentId"]=parent
     issue=call("issues/"+known) if known else call(prefix+"issues",fields)
     if (not isinstance(issue,dict) or issue.get("companyId")!=company or issue.get("assigneeAgentId")!=agent
@@ -997,6 +1045,12 @@ def delivery_schema(db):
         request TEXT PRIMARY KEY, signature TEXT NOT NULL, scope TEXT NOT NULL,
         issue TEXT, receipt TEXT UNIQUE, parent TEXT, target TEXT)""")
     db.execute("CREATE TABLE IF NOT EXISTS grok_route(slot INTEGER PRIMARY KEY,agent TEXT NOT NULL)")
+    db.execute("""CREATE TABLE IF NOT EXISTS member_chat_folders(
+        company TEXT NOT NULL, agent TEXT NOT NULL, name TEXT NOT NULL, PRIMARY KEY(company,agent,name))""")
+    db.execute("""CREATE TABLE IF NOT EXISTS member_chat_layout(
+        company TEXT NOT NULL, agent TEXT NOT NULL, issue TEXT NOT NULL,
+        folder TEXT NOT NULL DEFAULT '', archived INTEGER NOT NULL DEFAULT 0,
+        PRIMARY KEY(company,agent,issue))""")
     db.execute("CREATE TABLE IF NOT EXISTS dot_delivery(issue TEXT PRIMARY KEY, after_id TEXT, target TEXT, bot TEXT DEFAULT '')")
     if not any(row[1]=="bot" for row in db.execute("PRAGMA table_info(dot_delivery)")):
         db.execute("ALTER TABLE dot_delivery ADD COLUMN bot TEXT DEFAULT ''")

@@ -193,6 +193,8 @@ def preferences(bundle,db):
     # access grants, delivery addresses, device keys or pairing codes.
     public["profile"]={k:v for k,v in cfg.get("profile",{}).items() if k in ("name","avatar","call","style")
         and isinstance(v,str) and not archive.SENSITIVE.search(v)}
+    if cfg.get("workStyle") and not archive.SENSITIVE.search(cfg["workStyle"]):
+        public["workStyle"]=cfg["workStyle"]
     public["models"]={role:{k:m[k] for k in ("provider","native","id") if k in m} for role,m in
         {"main":cfg.get("model"),**cfg.get("routes",{})}.items() if m}
     public["members"]=[dict(provider=kind.partition(":")[0],name=name)
@@ -265,6 +267,18 @@ def build(db,uid,scopes):
                 sources(bundle,db,meta)
             if "settings" in scopes:
                 knowledge.bookmarks(db)
+            if "resources" in scopes:
+                import migration_resources, resources
+                progress("copyResources")
+                with resources.preserve_objects():
+                    # Capture preferences and references together. Release SQLite
+                    # before copying file bodies, which may take much longer.
+                    with db:
+                        db.execute("BEGIN")
+                        if "settings" in scopes:preferences(bundle,db)
+                        snapshot=migration_resources.snapshot(db)
+                    meta["resourceFiles"]=migration_resources.export(snapshot,bundle)
+            elif "settings" in scopes:
                 preferences(bundle,db)
             roots=[]
             if "knowledge" in scopes:roots.extend([viking.LIBRARY,viking.INBOX])
@@ -318,6 +332,7 @@ def build(db,uid,scopes):
         # hashes live in the package, not in a second library index.
         inventory=dict(scopes=scopes,packages=len(meta["packages"]),sessions=meta.get("sessions"),
                        omitted=meta.get("omittedTurns",0),rebuild=sum(not p["vectors"] for p in meta["packages"]))
+        if "resourceFiles" in meta:inventory["resourceFiles"]=meta["resourceFiles"]
         receipt=dict(inventory=inventory,detail=detail,bytes=temp.stat().st_size,checksum=checksum)
         route=dict(scopes=scopes,phase="verifying",stored=len(meta["packages"]),sealed=receipt)
         ensure(db.execute("UPDATE occurrences SET route=? WHERE id=? AND state='working'",

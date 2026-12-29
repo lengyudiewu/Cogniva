@@ -1,16 +1,18 @@
 'use strict'
 const remoteChats=new Map()
+let remoteFreshBot=''
 const memberMark=k=>`<img alt="" class="providerMark ${k}" src="/${k==='grok'?'grok':'openai'}.svg">`
 function remotePage(k){
  const dotMark=memberPicture(k),name=providers[k].name
  const searchLabel=msg(k==='grok'?'ui.grok_search':'ui.dot_search')
  const prompt=msg(k==='grok'?'ui.grok_prompt':'ui.dot_prompt')
  return `<div class="cxPage"><div class="cxWorkspace" id="dotBoard">
- <div class="cxRail"><div class="row"><h2>${msg('ui.chats')}</h2><button type="button" id="dotBack" class="cxSwitch softBtn">${msg('ui.back')}</button></div>${chatTabs()}
+ <div class="cxRail"><div class="row"><h2>${msg('ui.chats')}</h2><button type="button" id="dotBack" class="cxSwitch softBtn">${msg('ui.back_to_chats')}</button></div>${chatTabs()}
  <div id="botMenu" hidden></div>
  <button class="cxNew" id="dotNew">${icon('compose',17)}${msg('ui.new_chat')}</button>
  <label class="cxSearch">${icon('search',17)}<input id="dotSearch" type="search" placeholder="${searchLabel}" aria-label="${searchLabel}"></label>
- <div id="dotList"></div></div>
+ <div class="row" id="dotGroups" hidden><small>${msg('ui.my_groups')}</small><button id="dotFolder" type="button" class="link">${msg('ui.new_group')}</button></div>
+ <div id="dotList"></div><button id="dotArchive" class="link remoteArchive" type="button" aria-pressed="false" hidden>${icon('archive',16)}${msg('ui.archived')}</button></div>
  <div class="dotTalk"><div class="cxTop">
  <button class="cxSwitch" aria-label="${msg('ui.chats')}">${icon('collapse')}</button>${dotMark}
  <div><h2 id="dotTitle">${name}</h2><small id="dotStatus"></small></div>
@@ -31,17 +33,20 @@ async function mountRemote(k){
   const key=JSON.stringify([k,bot,binding])
   if(!remoteChats.has(key))remoteChats.set(key,{selected:'',drafts:new Map(),uncertain:new Map(),pending:false})
   board.chat=chat=remoteChats.get(key);dotDrafts=chat.drafts
+  if(k==='grok'&&remoteFreshBot===bot){remoteFreshBot='';chat.selected=''}
   board.resumeChat=()=>{input.value=dotDrafts.get(chat.selected)||'';loadRemote()}
   input.value=dotDrafts.get(chat.selected)||''
  }
  const board=$('#dotBoard'),log=$('#dotLog'),list=$('#dotList'),form=$('#dotForm'),input=$('#dotText'),send=$('#dotSend')
  const warning=$('#dotWarning'),search=$('#dotSearch'),refresh=$('#dotRefresh'),create=$('#dotNew')
+ const archiveButton=$('#dotArchive'),groups=$('#dotGroups'),folderButton=$('#dotFolder')
  const request=(op,data)=>cloudApi(op,k,{...data,bot,binding})
  const status=s=>issueStates()[s]||s
- let seq=0,timer,rows=[],pages=1,more=false,ready=false,changed=false,last=''
+ let seq=0,timer,rows=[],folders=[],pages=1,more=false,ready=false,changed=false,last='',archived=false
  function buttons(){
   const pending=!!chat?.pending,unknown=chat?.uncertain.get(chat.selected)
   create.disabled=pending||!ready
+  archiveButton.disabled=folderButton.disabled=pending||changed
   refresh.disabled=pending||changed
   send.disabled=pending||!ready||!input.value.trim()||!!unknown
   input.readOnly=pending||!!unknown||changed
@@ -75,11 +80,38 @@ async function mountRemote(k){
  }
  function renderList(){
   const q=search.value.trim().toLowerCase()
-  const filtered=rows.filter(t=>(t.title+' '+t.number).toLowerCase().includes(q))
-  const html=filtered.map(t=>`<button data-task="${esc(t.id)}" aria-pressed="${t.id===chat.selected}"><span>${esc(t.title)}</span><small>${esc(t.number||'')} · ${esc(status(t.status))}</small></button>`).join('')||
-   '<small>'+msg(q?'ui.no_projects_or_chats_found':'ui.no_chats_yet_2')+'</small>'
+  const filtered=rows.filter(t=>!!t.archived===archived&&(t.title+' '+(t.number||'')).toLowerCase().includes(q))
+  const row=t=>`<div class="remoteRow"><button type="button" data-task="${esc(t.id)}" aria-pressed="${t.id===chat.selected}"><span>${esc(t.title)}</span><small>${esc(archived?dateStr(t.archived):status(t.status))}</small></button><button type="button" class="link" data-organize="${esc(t.id)}" aria-label="${esc(msg(archived?'ui.restore':'ui.chat_more')+' · '+t.title)}" ${ready?'':'disabled'}>${archived?msg('ui.restore'):'•••'}</button></div>`
+  const folded=new Set([...list.querySelectorAll('details:not([open])')].map(d=>d.dataset.folder))
+  const html=(archived?filtered.map(row).join(''):[...folders,''].map(folder=>{
+   const items=filtered.filter(t=>(t.folder||'')===folder)
+   if(!items.length&&(!folder||q))return ''
+   return `<details data-folder="${esc(folder)}" ${q||!folded.has(folder)?'open':''}><summary>${icon('expand',13)}${icon('folder',16)}${esc(folder||msg('ui.ungrouped'))}</summary>${items.map(row).join('')||'<small>'+msg('ui.no_chats_yet')+'</small>'}</details>`
+  }).join(''))||'<small>'+msg(q?'ui.no_matching_chats':'ui.no_chats_yet_2')+'</small>'
   const next=html+(more?'<button class="softBtn" id="dotMore">'+msg('ui.dot_more')+'</button>':'')
   if(list.dataset.render!==next){list.innerHTML=next;list.dataset.render=next}
+ }
+ function layout(op,data,button,done){
+  button.disabled=true
+  return request(op,data).then(()=>{
+   if(board.isConnected){done?.();return loadRemote()}
+  }).catch(e=>{
+   if(!board.isConnected)return
+   if(identityChanged(e))return reselect()
+   const host=button.closest('dialog')?.querySelector('[role=alert]')||warning
+   host.textContent=e.message;host.hidden=false
+  }).finally(()=>{if(button.isConnected)button.disabled=false})
+ }
+ function organize(id,b){
+  const row=rows.find(r=>r.id===id)
+  if(!row||!ready)return
+  function afterArchive(){if(chat.selected===id){chat.selected='';input.value=dotDrafts.get('')||''}}
+  if(archived)return layout('chat-archive',{id,enabled:'0'},b,afterArchive)
+  cxModal(msg('ui.chat_more'),`<label>${msg('ui.move_to')}<select id="remoteFolder">${['',...folders].map(name=>`<option value="${esc(name)}" ${name===(row.folder||'')?'selected':''}>${esc(name||msg('ui.ungrouped'))}</option>`).join('')}</select></label>
+   <p role="alert" hidden></p><div class="row actions"><button type="button" class="link" id="remoteHide">${msg('ui.archive')}</button><button type="button" class="primary" id="remoteMove">${msg('ui.save')}</button></div>`)
+  const dialog=$('#cxDialog'),hide=$('#remoteHide'),move=$('#remoteMove')
+  hide.onclick=()=>layout('chat-archive',{id,enabled:'1'},hide,()=>{dialog.close();afterArchive()})
+  move.onclick=()=>layout('chat-move',{id,folder:$('#remoteFolder').value},move,()=>dialog.close())
  }
  function choose(id){
   if(!chat||chat.pending)return
@@ -112,16 +144,19 @@ async function mountRemote(k){
    if(menu.dataset.current!==itemsMenu){menu.innerHTML=itemsMenu;menu.hidden=!itemsMenu;menu.dataset.current=itemsMenu}
    ready=!!bot&&!!binding&&info.phase==='ready'
    const known=ready||['subscribe','expired','rejected','verify','recovery','checking','routine'].includes(info.phase)
+   groups.hidden=!ready||archived
+   archiveButton.hidden=!known
    if(!known){
     rows=[];more=false;renderList();form.hidden=true;last=''
     $('#dotTitle').textContent=info.name||name;$('#dotStatus').textContent=memberPhase[info.phase]||''
-    log.innerHTML=`<div class="cxWelcome">${dotMark}<h2>${msg(k==='grok'?'ui.grok_connect':'ui.dot_connect')}</h2>${deskButton('cloud',msg('ui.instructions'),'softBtn accent',k)}</div>`
+    log.innerHTML=`<div class="cxWelcome">${dotMark}<h2>${msg('ui.not_connected')}</h2><p>${msg('ui.chat_connect_hint')}</p>${deskButton('cloud',msg('ui.connect'),'softBtn accent',k)}</div>`
     warning.hidden=true;return
    }
    const items=[]
    for(let i=0;i<pages;i++){
     const page=await request('list',{offset:String(i*50)})
     if(!valid())return
+    if(i===0)folders=page.folders||[]
     items.push(...page.items);more=page.more
     if(!more)break
    }
@@ -132,7 +167,7 @@ async function mountRemote(k){
    $('#dotStatus').textContent=item?[k==='grok'?info.name:'',item.number,status(item.status)].filter(Boolean).join(' · '):providers[k].host+' · '+name
    const content=item?item.messages.map(m=>`<div class="${m.mine?'cxMine':'cxReply'}">${m.mine?'':dotMark}<p>${esc(m.text)}</p></div>`).join(''):
     `<div class="cxWelcome">${dotMark}<h2>${msg(k==='grok'?'ui.grok_empty':'ui.dot_empty')}</h2></div>`
-   form.hidden=!ready
+   form.hidden=!ready||archived||rows.some(r=>r.id===id&&r.archived)
    warning.hidden=ready
    if(!ready)warning.innerHTML=cloudPill(info.phase)+deskButton('cloud',msg('ui.instructions'),'softBtn',k)
    if(last!==content){
@@ -156,14 +191,42 @@ async function mountRemote(k){
  }
   board.querySelector('.dotTalk .cxSwitch').onclick=()=>{board.classList.add('choose');$('#dotBack').focus()}
   $('#dotBack').onclick=()=>{board.classList.remove('choose');board.querySelector('.dotTalk .cxSwitch').focus()}
- create.onclick=()=>choose('')
+ create.onclick=()=>{
+  const picker=menu.querySelector('.botPicker')
+  const fresh=()=>{archived=false;archiveButton.setAttribute('aria-pressed','false');choose('')}
+  if(!picker)return fresh()
+  cxModal(msg('ui.new_chat'),`<label>${msg('ui.bot_name')}<select id="dotNewBot">${picker.innerHTML}</select></label><div class="row actions"><button class="primary" type="button" id="dotNewConfirm">${msg('ui.new_chat')}</button></div>`)
+  $('#dotNewBot').value=bot
+  $('#dotNewConfirm').onclick=()=>{
+   const next=$('#dotNewBot').value
+   $('#cxDialog').close()
+   if(next===bot)return fresh()
+   remoteFreshBot=grokAgent=next
+   Promise.resolve(workspace()).finally(()=>{if(remoteFreshBot===next)remoteFreshBot=''})
+  }
+ }
+ folderButton.onclick=()=>{
+  cxModal(msg('ui.new_group_2'),`<form id="remoteFolderForm"><label>${msg('ui.new_group_2')}<input name="name" maxlength="44" required></label><p role="alert" hidden></p><div class="row actions"><button class="primary">${msg('ui.save')}</button></div></form>`)
+  const form=$('#remoteFolderForm'),dialog=form.closest('dialog')
+  form.onsubmit=e=>{
+   e.preventDefault()
+   const folder=form.elements.name.value.trim()
+   if(folder)layout('chat-folder',{folder},e.submitter,()=>{if(dialog.open)dialog.close()})
+  }
+ }
+ archiveButton.onclick=()=>{
+  archived=!archived
+  archiveButton.setAttribute('aria-pressed',String(archived))
+  choose('')
+ }
  refresh.onclick=()=>loadRemote()
  search.oninput=renderList
  list.onclick=e=>{
   const b=e.target.closest('button')
   if(!b||!chat||chat.pending)return
   if(b.id==='dotMore'){b.disabled=true;pages++;loadRemote().finally(()=>b.disabled=false)}
-  else choose(b.dataset.task)
+  else if(b.dataset.organize)organize(b.dataset.organize,b)
+  else if(b.dataset.task)choose(b.dataset.task)
  }
  input.oninput=()=>{if(!input.readOnly)dotDrafts.set(chat.selected,input.value);buttons()}
  input.onkeydown=e=>{

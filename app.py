@@ -1,7 +1,7 @@
 """Single-owner Cogniva web service. Business integrations run separately."""
 import studio
-import desktop, cloud, i18n, public_site
-from urllib.parse import parse_qs, urlsplit
+import desktop, cloud, i18n, public_site, resources
+from urllib.parse import parse_qs, urlsplit, quote, unquote
 from functools import lru_cache
 import hashlib
 import hmac
@@ -22,12 +22,18 @@ from zoneinfo import ZoneInfo, available_timezones
 
 BASE = Path(__file__).resolve().parent
 STATE = Path(os.environ.get("COGNIVA_DATA", "/state"))
+resources.ROOTS["local"]=STATE/"resources"
+resources.ROOTS["extra"]=Path("/resources/files")
 COOKIE = "cogniva_" + os.environ.get("INSTANCE", "local")
 ORIGIN = os.environ.get("PUBLIC_ORIGIN", "").rstrip("/")
 ZONES = sorted(available_timezones() - {"localtime","Factory"})
 TTL = 12 * 3600
 IDLE_MINUTES = (5,15,30,60,120,240,720)
-ASSETS = {"/library.js":("library.js","text/javascript; charset=utf-8"),
+ASSETS = {"/resources-ui.js":("resources-ui.js","text/javascript; charset=utf-8"),
+          "/resource-api.js":("resource-api.js","text/javascript; charset=utf-8"),
+          "/resources.js":("resources.js","text/javascript; charset=utf-8"),
+          "/resources.css":("resources.css","text/css; charset=utf-8"),
+          "/library.js":("library.js","text/javascript; charset=utf-8"),
           "/portraits.css":("portraits.css","text/css; charset=utf-8"),
           "/portraits.png":("portraits.png","image/png"),
           "/motion.js":("motion.js","text/javascript; charset=utf-8"),
@@ -233,7 +239,7 @@ def api(env,path):
     if method not in ("GET","POST"):
         raise Failure(405,"api.method")
     form={}
-    if change and path=="/api/migration/chunk":
+    if change and path in ("/api/migration/chunk","/api/resources/upload"):
         if env.get("HTTP_X_COGNIVA")!="1" or env.get("CONTENT_TYPE")!="application/octet-stream":
             raise Failure(403,"api.submit")
     elif change:
@@ -261,7 +267,7 @@ def api(env,path):
         if not 0<n<=(1500000 if path=="/api/site" else 540000 if path=="/api/studio/profile" else 300000):
             raise Failure(400,"api.length")
         form=json.loads(env["wsgi.input"].read(n))
-        if not isinstance(form,dict) or not all(type(v) is str for v in form.values()):
+        if not isinstance(form,dict) or (not path.startswith("/api/resources/") and not all(type(v) is str for v in form.values())):
             raise Failure(400,"api.format")
     if not change and path=="/api/health":
         return {"status":"ok"},[]
@@ -295,6 +301,41 @@ def api(env,path):
                 raise Failure(403,"api.first_password")
         # All workspace actions have exactly one verb after their module.
         if change and path.count("/")>3:raise Failure(404,"api.page_missing")
+        if path.startswith("/api/resources/"):
+            action=path.rsplit("/",1)[-1]
+            avatar=change and action=="upload" and env.get("HTTP_X_RESOURCE_SOURCE")=="avatar"
+            if row["step"]!="home" and not (row["step"] in ("profile","check") and
+                    (avatar or change and action=="list" or not change and action.isdecimal())):
+                raise Failure(403,"api.not_ready")
+            try:
+                if not change and action.isdecimal() and path.count("/")==3:
+                    name,raw=resources.content(db,int(action))
+                    mime=studio.raster_type(raw)
+                    download=not mime or env.get("QUERY_STRING")=="download=1"
+                    disposition="attachment" if download else "inline"
+                    return raw,[("Content-Disposition",disposition+"; filename*=UTF-8''"+quote(name,safe="")),
+                                ("Content-Type","application/octet-stream" if download else mime)]
+                if not change:raise Failure(405,"api.method")
+                if action=="upload":
+                    size=int(env.get("CONTENT_LENGTH") or 0)
+                    name=unquote(env.get("HTTP_X_FILE_NAME",""))
+                    if avatar and size>10*1024*1024:raise Failure(413,"ui.use_a_valid_jpg_png_or_webp")
+                    if not 0<size<=resources.MAX_FILE:raise Failure(413,"api.length")
+                    data=env["wsgi.input"].read(size)
+                    if len(data)!=size:raise Failure(400,"api.length")
+                    if avatar and (resources.extension(name) not in resources.AVATAR_EXTENSIONS or
+                                   studio.raster_type(data) not in ("image/png","image/jpeg","image/webp")):
+                        raise Failure(400,"ui.use_a_valid_jpg_png_or_webp")
+                    return resources.upload(db,name,data,"avatar" if avatar else "upload"),[]
+                result=resources.handle(db,action,form)
+                if action=="list":
+                    names=dict(db.execute("SELECT agent,name FROM external_members"))
+                    result["refNames"]={studio.avatar_slot(key):names.get(key.split(":",1)[1]) or "Codex"
+                                        for _,key in studio.member_identities(db)}
+                return result,[]
+            except studio.Issue as e:raise Failure(400,*e.args)
+            except (TypeError,ValueError,KeyError,OverflowError):raise Failure(400,"api.invalid")
+            except OSError:raise Failure(503,"api.resource_storage")
         if change and path in ("/api/site","/api/site/export"):
             try:
                 if path=="/api/site/export":return public_site.download(form),[]
@@ -467,7 +508,7 @@ def app(env,start):
     path=env["PATH_INFO"]
     headers=[("Cache-Control","no-store"),("X-Content-Type-Options","nosniff"),
              ("Referrer-Policy","same-origin"),("Content-Security-Policy",
-              "default-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")]
+              "default-src 'self'; img-src 'self' data: blob:; frame-ancestors 'none'; base-uri 'none'; form-action 'self'; object-src 'none'")]
     status=200
     lang=i18n.language(env)
     headers.extend([("Content-Language",lang),("Vary","Accept-Language")])
@@ -557,6 +598,9 @@ def app(env,start):
         else:
             result,extra=api(env,path)
             headers.extend(extra)
+            if isinstance(result,bytes):
+                start("200 OK",headers)
+                return [result]
             if path in ('/api/plans/download','/api/migration/export'):
                 start('200 OK',headers+result.headers)
                 return result
@@ -597,6 +641,7 @@ if __name__=="__main__":
         print(json.dumps(checks()))
     elif action=="serve":
         from waitress import serve
+        resources.root_for("local")
         with connect() as db:
             session_schema(db)
             studio.dbinit(db)
@@ -605,6 +650,6 @@ if __name__=="__main__":
         import plans
         cloud.watch_results(connect)
         plans.launch(connect)
-        serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=4000000,
+        serve(app,host="0.0.0.0",port=8080,threads=6,max_request_body_size=resources.MAX_FILE,
               max_request_header_size=16384,expose_tracebacks=False)
 

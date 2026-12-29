@@ -65,6 +65,9 @@ def main(req):
     # a native job in its own store, including its execution ledger.
     folder=HOME/"profiles"/"workbench"
     op=req["op"]
+    if op=="warm":
+        from cron import jobs, executions
+        return {}
     if op in ("list","zone"):
         with scope(HOME):
             base=one(req)

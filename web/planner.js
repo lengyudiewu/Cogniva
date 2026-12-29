@@ -9,7 +9,7 @@ window.Planner=(()=>{
  const label=(name,field)=>`<label>${t(name)}${field}</label>`
  const progress=()=>`<div class="hWait" role="status"><i></i>${t('loading')}</div>`
  const blank=(text,act='',glyph='schedule')=>`<div class="calEmpty">${icon(glyph,28)}<p>${s(text)}</p>${act}</div>`
- const scopes=['knowledge','memory','history','compiled','settings']
+ const scopes=['knowledge','memory','history','compiled','resources','settings']
  const week=[1,2,3,4,5,6,7]
  const day=v=>new Intl.DateTimeFormat(locale,{timeZone:'UTC',weekday:'short'}).format(new Date(Date.UTC(2026,0,4+Number(v))))
  const date=(v,long=false)=>v&&Number.isFinite(new Date(v).getTime())?new Intl.DateTimeFormat(locale,{timeZone:S?.zone||state.zone,year:long?'numeric':undefined,month:'short',day:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(new Date(v)):'—'
@@ -22,7 +22,7 @@ window.Planner=(()=>{
  const running=r=>r.busy||r.requested||['assigned','working','queued'].includes(r.latest?.state)
  const stateOf=r=>running(r)?'busy':r.terminal?'terminal':r.state==='paused'?'paused':'scheduled'
  const category=r=>r.target.edition?'edition':r.target.kind
- const person=id=>S.people.find(p=>p.id===id)?.name||t(S.membersFailed?'unknown':'off')
+ const person=id=>S.people.find(p=>p.id===id)?.name||t(S.membersFailed||!S.membersLoaded?'unknown':'off')
  const author=r=>person(r.target.agent)
  const channel=()=>typeof platforms!=='undefined'&&platforms[S.channel]||S.channel
  const destination=r=>r.detached?t('changedChannel'):r.notify&&r.notify===S.notify?t('sendChannel',{channel:channel()}):t('quiet')
@@ -121,13 +121,15 @@ window.Planner=(()=>{
   if(filter){filter.hidden=past;$('#planner .calKind').hidden=!past}
   const note=$('#planner .calNotice')
   note.hidden=true
-  if(S.backup||!S.loaded)return
-  $('#planner [data-plan=new]').disabled=!S.ready
+  if(S.backup)return
+  $('#planner [data-plan=new]').disabled=!S.loaded||!S.ready
+  if(!S.loaded)return
   if(!S.ready||S.contact||S.limited||S.membersFailed){
    note.hidden=false
-   note.innerHTML=!S.ready?`<p>${t(active()?'offline':'inactive')}</p>${cmd('settings',msg('ui.settings'),'settings')}`:S.contact?`<p>${t('wx',{n:S.contact})}</p>`:''
+   note.innerHTML=!S.ready&&!S.unavailable?.includes('Hermes')?`<p>${t(active()?'offline':'inactive')}</p>${cmd('settings',msg('ui.settings'),'settings')}`:S.contact?`<p>${t('wx',{n:S.contact})}</p>`:''
    if(S.limited)note.insertAdjacentHTML('beforeend',`<p>${s(t('sourceUnavailable',{source:(S.unavailable||[]).join(' · ')}))}</p>`)
-   if(S.membersFailed)note.insertAdjacentHTML('beforeend',`<p>${s(t('membersFailed'))}</p>${cmd('refresh',t('retry'),'refresh')}`)
+   if(S.membersFailed)note.insertAdjacentHTML('beforeend',`<p>${s(t('membersFailed'))}</p>`)
+   if(S.limited||S.membersFailed)note.insertAdjacentHTML('beforeend',cmd('refresh',t('retry'),'refresh'))
   }
  }
  function render(){
@@ -153,12 +155,26 @@ window.Planner=(()=>{
    })
   }
  }
+ function loadMembers(ctx){
+  if(ctx.memberRequest)return ctx.memberRequest
+  ctx.memberRequest=call('targets').then(result=>{
+   ctx.people=distinguish(result.members)
+   ctx.unavailableMembers=result.unavailable
+   ctx.membersFailed=false
+   ctx.membersLoaded=true
+  }).catch(()=>{
+   ctx.people=[]
+   ctx.membersFailed=true
+   ctx.membersLoaded=false
+  }).finally(()=>{ctx.memberRequest=null})
+  return ctx.memberRequest
+ }
  async function refresh(quiet=false){
   const ctx=S,version=++S.version
   const current=()=>S===ctx&&ctx.version===version
   const host=$('#planner .calList')
   clearTimeout(refreshTimer)
-  if(!quiet){host.innerHTML=progress();ctx.content=''}
+  if(!quiet){host.innerHTML=progress();ctx.content='';$('#planner .calError').hidden=true}
   const b=$('#planner .calTools [data-plan=refresh]')
   b.disabled=true
   try{
@@ -168,16 +184,26 @@ window.Planner=(()=>{
     S.zone=result.zone||S.zone||state.zone
     S.items=result.items;S.more=result.more;S.total=result.total;S.num=result.page
    }else{
-    const [data,people]=await Promise.all([call('list',{page:S.num,size:S.size,filter:S.filter}),call('targets').catch(()=>null)])
+    const data=await call('list',{page:S.num,size:S.size,filter:S.filter})
     if(!current())return
     S.jobs=data.jobs;S.num=data.page;S.more=data.more;S.total=data.total
     S.ready=data.ready;S.limited=!!data.limited;S.unavailable=data.unavailable;S.channel=data.channel;S.notify=data.notify
-    S.zone=data.zone||state.zone;S.contact=data.contact;S.membersFailed=!people;S.loaded=true
-    if(people){S.people=distinguish(people.members);S.unavailableMembers=people.unavailable}
+    S.zone=data.zone||state.zone;S.contact=data.contact;S.loaded=true
+    if(S.jobs.some(j=>j.target.kind==='agent')){
+     loadMembers(ctx).then(()=>{if(current())render()})
+    }else{
+     S.membersFailed=false;S.membersLoaded=false;S.people=[]
+    }
    }
    $('#planner .calError').hidden=true;render()
   }catch(e){
-   if(current()&&!quiet){host.innerHTML=blank(e.message,cmd('refresh',t('retry'),'refresh'),'refresh');ctx.content=''}
+   if(current()&&!quiet){
+    if(ctx.tab==='plans'){
+     ctx.loaded=false;ctx.ready=false
+     changeTab()
+    }
+    host.innerHTML=blank(e.message,cmd('refresh',t('retry'),'refresh'),'refresh');ctx.content=''
+   }
    else if(current())warn(e)
   }finally{
    if(current()){
@@ -198,6 +224,7 @@ window.Planner=(()=>{
   const items=[field('backupTitle',data.scopes.filter(k=>scopes.includes(k)).map(k=>t(k)).join(' · '))]
   if(data.phase)items.push(field('stage',data.phase==='exporting'?t('exporting',{n:data.stored}):text(data.phase)))
   if(data.packages)items.push(field('packageCount',data.rebuild?t('rebuildCount',{n:data.rebuild,total:data.packages}):t('packed',{n:data.packages})))
+  if(data.resourceFiles!=null)items.push(field('resourceFiles',data.resourceFiles))
   if(data.sessions!=null)items.push(field('codexArchives',data.sessions))
   if(data.omitted)items.push(field('skipped',data.omitted))
   return items.join('')
@@ -327,7 +354,9 @@ window.Planner=(()=>{
   const native=kind==='native',target=j?.target||{}
   let token=requestId(),submitted='',people=S.people
   const template=target.edition?'edition':kind
+  const ctx=S
   function memberFields(target){
+   if(!S.membersLoaded&&!S.membersFailed)return progress()
    if(S.membersFailed)return `<p class="calNote">${s(t('membersFailed'))}</p>${cmd('members',t('retry'),'refresh','','','data-members')}`
    const partners=(target.partners||[]).filter(id=>!people.some(p=>p.id===id)).map(id=>({name:t('off'),id}))
    const available=people.map(m=>[m.id,m.name])
@@ -399,20 +428,22 @@ window.Planner=(()=>{
   }
   const all=form.querySelector('[data-all]')
   if(all)all.onclick=()=>{for(const field of form.querySelectorAll('[name=scopes]'))field.checked=true}
+  async function updateMembers(){
+   await loadMembers(ctx)
+   if(el!==modal||ctx!==S)return
+   const old=selected('agent')?{agent:selected('agent'),partners:Array.from(form.querySelectorAll('[name=partners]:checked'),p=>p.value),
+    models:{...target.models,...Object.fromEntries(Array.from(form.querySelectorAll('[data-model-for]'),p=>[p.dataset.modelFor,p.querySelector('select').value]))}}:target
+   people=S.people
+   form.querySelector('[data-people]').innerHTML=memberFields(old)
+   sync();render()
+  }
   form.onchange=sync;sync()
+  if(!native&&!manual&&(!S.membersLoaded||S.memberRequest))updateMembers()
   el.onclick=async e=>{
    const b=e.target.closest('[data-members]')
    if(!b)return clicked(e)
    b.disabled=true
-   try{
-    const result=await call('targets')
-    if(el!==modal)return
-    const old=selected('agent')?{agent:selected('agent'),partners:Array.from(form.querySelectorAll('[name=partners]:checked'),p=>p.value),
-     models:{...target.models,...Object.fromEntries(Array.from(form.querySelectorAll('[data-model-for]'),p=>[p.dataset.modelFor,p.querySelector('select').value]))}}:target
-    people=S.people=distinguish(result.members);S.membersFailed=false;S.unavailableMembers=result.unavailable
-    form.querySelector('[data-people]').innerHTML=memberFields(old)
-    sync();render()
-   }catch(e){if(el===modal)warn(e)}
+   try{await updateMembers()}
    finally{b.disabled=false}
   }
   form.onsubmit=async e=>{

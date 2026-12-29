@@ -171,7 +171,7 @@ def settings(db,prefs,out,labels=None):
             activate=True
     cfg=studio.config(db)
     profile_changed=False
-    for key,limit in (("workName",28),("workAvatar",239999),("name",28),("avatar",239999),("call",50),("style",1600)):
+    for key,limit in (("workName",28),("workStyle",1600),("workAvatar",239999),("name",28),("avatar",239999),("call",50),("style",1600)):
         work=key.startswith("work")
         value=(prefs if work else prefs.get("profile",{})).get(key)
         if not value:continue
@@ -181,9 +181,12 @@ def settings(db,prefs,out,labels=None):
             except studio.Issue:raise studio.Issue(CORRUPT) from None
         target=cfg if work else cfg.setdefault("profile",{})
         if out.accept(key,target.get(key) or MISSING,value):
+            if key in ("workAvatar","avatar") and target.get(key)!=value:
+                import resources
+                resources.bind(db,"workbench" if work else "personal",None)
             target[key]=value
             profile_changed=True
-            if key in ("workName","name","call","style"):activate=True
+            if key in ("workName","workStyle","name","call","style"):activate=True
     # Retain unbound names and model hints as owner-only data. A live agent ID,
     # recall consent or an operational route cannot be inferred from a label.
     members=[{k:m[k] for k in ("provider","name")} for m in prefs.get("members",[])]
@@ -443,4 +446,7 @@ def run(db,bundle,meta,scopes,*,apply=False,policy="skip",plan=None,writing=lamb
         if "compiled" in scopes:
             compiled(db,json.loads(bundle.read("state/compile.json")),out)
         if "settings" in scopes:settings(db,prefs,out,labels)
+        if "resources" in scopes:
+            import migration_resources
+            migration_resources.restore(db,bundle,out,settings="settings" in scopes)
         return dict(out)

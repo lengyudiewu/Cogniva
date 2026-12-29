@@ -86,7 +86,10 @@ function fixture(){
    case 'finish':return ok({code:'api.not_ready',error:'busy'},409)
    case 'checks':return failure?ok({error:'offline'},503):ok(healthy)
    case 'studio/status':return ok(assistantStatus)
-   case 'studio/info':return ok({roles:[],catalog:{}})
+   case 'studio/info':return ok({roles:['workbench','fallback'],catalog:{native:{label:'Native',mode:'key',models:['native-fast','native-pro']}},
+    providers:{DeepSeek:'https://fixture.invalid/v1'}})
+   case 'studio/compatible-models':return ok({models:data.ref==='second-ref'?['different']:['demo','another']})
+   case 'knowledge/settings':return ok({models:[],mode:'off'})
    case 'codex/status':return ok({tasks:[]})
    case 'members/state':
     if(!multiple||data.provider!=='grok')return ok({phase:'new'})
@@ -316,9 +319,62 @@ function fixture(){
    search.onsubmit=e=>e.preventDefault()
    root.append(search);search.requestSubmit();await pause()
    assert(calls.filter(name=>name==='password').length===4,'local form ownership')
-   account.assistant={active:false};account.step='model';await load()
+   account.assistant={active:true,profile:{name:'Helper'},
+    model:{id:'provider/'+'a'.repeat(80),provider:'DeepSeek',url:'https://fixture.invalid/v1',ref:'fixture'},
+    refs:{fixture:{url:'https://fixture.invalid/v1',label:'Fixture'},'second-ref':{url:'https://fixture.invalid/v1',label:'Second'}}}
+   account.step='model';await load()
+   assert(!$('#usageSummary')&&!$('#roles'),'setup avoids usage and inline auxiliary roles')
+   $('[data-x=modelRoles]').click()
+   assert($('.auxModels[open] [data-model-role=fallback]'),'auxiliary dialog')
+   $('.auxModels button').click();await pause()
+   $('[data-model-role=workbench] button').click();await pause()
+   assert($('#reuse')?.type==='hidden'&&$('.roleModal [data-x=reuse]')&&$('.roleModal [data-x=roleNew]'),'single saved model is summarized with both actions')
+   const modal=$('.roleModal[open]')
+   assert(modal.scrollWidth<=modal.clientWidth+1,'long model identifiers fit the dialog')
+   $('.roleModal [data-x=roleNew]').click();await pause()
+   $('[data-x=listCompatible]').click();await pause()
+   assert([...$('#modelList').options].some(o=>o.value==='another'),'second model with saved credential')
+   change($('#modelList'),'another')
+   assert(modelData($('form[data-form=model]')).model==='another'&&
+    modelData($('form[data-form=model]')).ref==='fixture','fixed second model uses same credential')
+   const modelForm=$('form[data-form=model]')
+   const beforeLists=()=>calls.filter(name=>name==='studio/compatible-models').length
+   let listed=beforeLists()
+   change(modelForm.elements.provider,'native')
+   assert(!$('#modelList').hidden&&[...$('#modelList').options].map(o=>o.value).join(',')==='native-fast,native-pro,','native list after reading compatible models')
+   assert(!modelForm.elements.key.value&&modelForm.elements.key.required,'compatible credential stays isolated')
+   modelForm.elements.key.value='native-fixture-only'
+   change(modelForm.elements.provider,'DeepSeek')
+   assert(!modelForm.elements.key.value&&modelForm.elements.key.disabled,'native key stays isolated')
+   assert(beforeLists()===listed&&$('#modelList').hidden,'return to compatible without automatic requests')
+   $('[data-x=listCompatible]').click();await pause()
+   change(modelForm.elements.ref,'second-ref')
+   assert($('#modelList').hidden&&![...$('#modelList').options].some(o=>o.value==='another'),'old models cleared on credential change')
+   listed=beforeLists()
+   $('[data-x=listCompatible]').click();await pause()
+   assert(beforeLists()===listed+1&&[...$('#modelList').options].some(o=>o.value==='different'),'read models for second credential only')
+   change($('#modelList'),'')
+   assert(!$('[name=model]').disabled,'manual model entry')
+   modelForm.elements.model.value='manual-fixture'
+   assert(modelData(modelForm).model==='manual-fixture'&&modelData(modelForm).ref==='second-ref','manual model uses selected credential')
+   change(modelForm.elements.provider,'native')
+   assert(modelForm.elements.key.value==='native-fixture-only'&&
+    [...$('#modelList').options].map(o=>o.value).join(',')==='native-fast,native-pro,','provider draft only restores its own key and models')
+   $('.roleModal [data-x=roleBack]').click();await pause()
+   account.assistant.routes={fallback:{id:'native-pro',native:'native',provider:'Native'}}
+   await load()
+   $('[data-model-role=workbench] button').click();await pause()
+   assert($('#reuse')?.tagName==='SELECT'&&$('#reuse').options.length===2,'multiple saved models have a working selector')
+   $('.roleModal [data-x=roleBack]').click();await pause()
    const openVector=async()=>{$('[data-vector-open]').click();await waitFor(()=>$('.vectorDialog[open] form'));return $('.vectorDialog[open] form')}
    let form=await openVector()
+   change(form.elements.pick,'new')
+   assert(!form.querySelector('[data-estimate]')&&estimate===0&&
+    form.querySelector('[type=submit]').textContent===vText('setup_accept'),'setup vector fields')
+   assert(!form.elements.allow.disabled&&form.elements.allow.required,'setup keeps disclosure and consent')
+   $('.vectorDialog[open]').close();await pause()
+   account.step='home';await setupView('model','',()=>true,account)
+   form=await openVector()
    change(form.elements.pick,model.key)
    const submit=form.querySelector('[type=submit]')
    assert(submit.disabled&&form.innerText.includes(model.endpoint),'estimate wait and endpoint')

@@ -166,11 +166,17 @@ The knowledge library and credential vault use OpenViking and OpenBao. The bundl
 
 ### 迁移到另一台知衍 · Moving to another workspace
 
-在原站生成内容备份，按需选择资料、会话历史、记忆与技能、提炼结果、设置。新站完成首次设置后，在「备份与迁移」选择内容包并预览。默认保留新站设置。相同条目跳过，冲突保留本地版本。中断后重新预览，继续导入剩余内容。恢复归档原文和匹配的断点时，请选择会话历史并保持目标站归档暂停。旧包缺少断点时，重新开启归档可能从头处理。迁移不会自动恢复成员授权或启动提炼。团队技能以私人资料保存，确认内容后再决定是否注册。
+在原站生成内容备份，按需选择资料、会话历史、记忆与技能、提炼结果、资源库、设置。新站完成首次设置后，在「备份与迁移」选择内容包并预览。默认保留新站设置。相同条目跳过，冲突保留本地版本。中断后重新预览，继续导入剩余内容。恢复归档原文和匹配的断点时，请选择会话历史并保持目标站归档暂停。旧包缺少断点时，重新开启归档可能从头处理。迁移不会自动恢复成员授权或启动提炼。团队技能以私人资料保存，确认内容后再决定是否注册。
 
 凭证柜另用迁移口令生成加密文件。在新站预览后确认导入，重新分配使用权。保管好独立口令。运行环境、整机备份与程序版本回退单独处理。
 
 Export a content ZIP on the source instance. In the destination's backup and migration settings, preview the selection before importing. A conflict keeps the local item. Export current cabinet records separately with a transfer passphrase. Reconnect agents and explicitly grant access on the new instance.
+
+## 资源库 / Resource library
+
+资源库管理图片和普通附件，按内容去重。证书通过服务器设置导入。上传文件不会加入知识库。手动备份和新建定时备份默认包含资源库，已有定时计划请在备份内容中勾选「资源库」。下载 ZIP 保存到服务器以外。迁移到新站时，图片、附件、分组、标签、归类规则、收藏和回收站会恢复到新站选用的存储位置。需要迁移助手头像时，导出和导入都应勾选「成员配置和工作空间偏好」。新站已有设置优先，外部成员需重新接入。做整机备份时请在停止写入后一并保存 accounts 卷（含 space.db 和 resources 目录）和 resources 卷（含 files 目录）。独立卷可以映射到其他磁盘，默认可能和数据卷共用磁盘。
+
+The library manages platform images and attachments independently of the knowledge base. Import certificates through server settings. Manual backups and new schedules include the library by default. Select it explicitly in older schedules. Download the ZIP off the server. Files, groups, tags, rules, favorites and trash restore into the destination storage. To migrate assistant pictures, include workspace preferences in both export and import. Local settings win conflicts. Reconnect external members separately. For a consistent full backup, stop writes and preserve both the accounts volume (space.db and resources) and the resources volume (files). Separate volumes may share one disk.
 
 ## Overview, schedules and backups
 

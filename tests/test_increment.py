@@ -53,7 +53,7 @@ class Increment(unittest.TestCase):
                 (self.new/name).write_text("v=1")
 
     def test_migration_delta_and_rollback(self):
-        changes=["ops/migration"+suffix+".py" for suffix in ("","_local","_safe","_ov")]
+        changes=["ops/migration"+suffix+".py" for suffix in ("","_local","_resources","_safe","_ov")]
         for name in changes:
             (self.old/name).write_text("version=1")
             (self.new/name).write_text("version=2")

@@ -126,6 +126,8 @@ def run(db, item, data, apply, writing=lambda: None):
             for key in ("added", "skipped", "conflicts"):
                 result[key] += part[key]
             result["items"] = (result["items"] + part["items"])[:20]
+            if "resourceFiles" in part:
+                result["resourceFiles"] = part["resourceFiles"]
             result["warnings"].extend(part["warnings"])
     result["warnings"] = list(dict.fromkeys(result["warnings"]))
     return result

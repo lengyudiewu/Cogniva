@@ -121,8 +121,13 @@ window.Library=(()=>{
   }
   return box
  }
- const notebookLabel=role=>({grok:'grokShared',hermes:'hermesShared'}[role]||role)
  function shelfLabel(k,role=S.role){return t(k==='memory'&&role==='owner'?'ownerMemory':k==='library'?'libraryOnly':k)}
+ function roleLabel(role){
+  const assistant=state.assistant
+  const name=role==='personal'?assistant?.profile?.name:role==='workbench'?assistant?.workName:''
+  const label=t(role)
+  return name&&name!==label?`${label} · ${name}`:label
+ }
  function sideGroup(keys,role){
   return keys.map(k=>{
    const v=role+':'+k
@@ -137,9 +142,9 @@ window.Library=(()=>{
   if(S.lock){
    inner=sideGroup(['all','stars'],'owner')+`<h3>${t('category')}</h3>`+sideGroup(Object.keys(S.data?.types||{}),'owner')+`<div class="aBottom">${sideGroup(['trash'],'owner')}</div>`
   }else{
-   inner=sideGroup(['all','stars','library','memory','notes','skills'],'owner')+`<h3>${t('compiled')}</h3>`+sideGroup(derived,'owner')
-   inner+=learners.map(role=>`<details ${S.role===role?'open':''}><summary>${icon('expand',14)}${safe(t(notebookLabel(role)))}</summary>${sideGroup(['notebook','memory','peers','skills','sessions'],role)}</details>`).join('')
-   inner+=Portal.profileBtn()+profiles.map(role=>`<details ${role===S.role?'open':''}><summary>${icon('expand',14)}${safe(t(role))}</summary>${sideGroup(role==='archive'?['sessions','memory','peers']:['memory','peers','skills','sessions'],role)}</details>`).join('')
+   inner=sideGroup(['all','stars','library','memory','notes','skills'],'owner')+Portal.profileBtn()+`<h3>${t('compiled')}</h3>`+sideGroup(derived,'owner')
+   inner+=`<h3>${t('taskSpaces')}</h3>`+learners.map(role=>`<details ${S.role===role?'open':''}><summary>${icon('expand',14)}${safe(t(role))}</summary>${sideGroup(['notebook','memory','peers','skills','sessions'],role)}</details>`).join('')
+   inner+=`<h3>${t('chatSpaces')}</h3>`+profiles.map(role=>`<details ${role===S.role?'open':''}><summary>${icon('expand',14)}${safe(roleLabel(role))}</summary>${sideGroup(role==='archive'?['sessions','memory','peers']:['memory','peers','skills','sessions'],role)}</details>`).join('')
   }
   return `<div class="aFolders" aria-label="${t('category')}">${inner}</div>`
  }
@@ -165,7 +170,7 @@ window.Library=(()=>{
   if(S.graph||S.lock)return ''
   if(S.shelf==='stars')return ''
   if(!['all','notes','library'].includes(S.shelf)){
-   return `<div class="aTrail">${S.role!=='owner'?safe(t(S.role))+' / ':''}${button('folder',shelfLabel(S.shelf),'','',-1)}${S.trail.map((r,i)=>icon('next',13)+button('folder',title(r),'','',i)).join('')}</div>`
+   return `<div class="aTrail">${S.role!=='owner'?safe(t(learners.includes(S.role)?'taskSpaces':'chatSpaces'))+' / '+safe(roleLabel(S.role))+' / ':''}${button('folder',shelfLabel(S.shelf),'','',-1)}${S.trail.map((r,i)=>icon('next',13)+button('folder',title(r),'','',i)).join('')}</div>`
   }
   const choices=[['',t('authors')],...['owner','hermes','codex','dot','grok'].map(k=>[k,known(k)])]
   return `<div class="aLineFilters"><div class="aTabs">${['',...kinds].map(k=>button('kind',t(k||'all'),'',S.kind===k?'aSelected':'',k,`aria-pressed="${S.kind===k}"`)).join('')}</div>${pick('author',choices,S.author)}</div>`
@@ -210,9 +215,26 @@ window.Library=(()=>{
   if(previous&&S.detail)S.articleTop=previous.scrollTop
   const list=host.querySelector('.aRows')
   if(list&&S.data&&!S.narrow)S.listTop=list.scrollTop
+  const previousFolders=host.querySelector('.aFolders')
+  if(previousFolders?.clientHeight)S.folderTop=previousFolders.scrollTop
+  const previousShelf=previousFolders?.querySelector('[aria-pressed=true]')?.dataset.val
   host.className=(S.hidden||S.graph?'noFolders ':'')+(S.reading?'aReading ':'')+(S.narrow&&S.detail&&!S.graph?'aMobileArticle ':'')+(S.lock?'isVault ':'')+(S.graph?'isGraph':'')
   const hint=S.data?.partial&&S.data.items.length?'partialSearch':S.data?.direct?'otherHit':''
   host.innerHTML=top()+(hint&&!S.graph?`<div class="aHint" role="status">${t(hint)}</div>`:'')+`<div class="aWorkspace">${side()}<div class="aCenter">${bar()}${tabs()}<div class="aContent"></div>${S.data&&!S.graph?pager(S):''}</div></div>`
+  const folders=host.querySelector('.aFolders')
+  if(folders){
+   folders.scrollTop=S.folderTop||0
+   const selected=folders.querySelector('[aria-pressed=true]')
+   if(selected&&selected.dataset.val!==previousShelf){
+    const top=folders.getBoundingClientRect().top+folders.clientTop
+    const rect=selected.getBoundingClientRect()
+    const label=selected.closest('details')?.querySelector('summary')?.getBoundingClientRect()
+    const start=label&&rect.bottom-label.top<=folders.clientHeight?label.top:rect.top
+    // Scroll only the directory. Include the identity heading when it fits with the selected item.
+    if(start<top)folders.scrollTop+=start-top
+    else if(rect.bottom>top+folders.clientHeight)folders.scrollTop+=rect.bottom-top-folders.clientHeight
+   }
+  }
   bindPages(host,(p,n)=>{S.page=p;S.size=n;refresh()})
   if(S.graph)return renderMap()
   const area=host.querySelector('.aContent')
@@ -447,7 +469,7 @@ window.Library=(()=>{
   const expand=symbol('expand',S.reading?'shrink':'open',S.reading?'collapse':'maximize')
   if(r.kind==='session'){
    const options=[['',t('live')],...r.segments.map(x=>[x,t('chapter',{n:+x.split('_')[1]})])]
-   return `<div class="aArticleBar"><b>${t(r.role)}</b><div class="aTools">${pick('segment',options,r.segment,'sessions')}${button('sessionReport',t('sessionReport'),'trend')}${expand}</div></div>
+   return `<div class="aArticleBar"><b>${safe(roleLabel(r.role))}</b><div class="aTools">${pick('segment',options,r.segment,'sessions')}${button('sessionReport',t('sessionReport'),'trend')}${expand}</div></div>
     <div class="aTranscript">${r.messages.map(m=>`<div class="${m.role==='user'?'aMine':''}"><small>${t(m.role==='user'?'me':'assistant')} · ${safe(renderTime(m.time,true))}</small><p>${safe(m.text)}</p></div>`).join('')||blank(t('messages'),'','','chat')}</div>
     <div class="aTools">${r.page>1?button('segmentPage',t('prev'),'prev','',r.page-1):''}${r.more?button('segmentPage',t('next'),'next','',r.page+1):''}</div>`
   }
@@ -741,9 +763,12 @@ window.Library=(()=>{
  }
  function vaultForm(old){
   const types=Object.keys(S.data.types),drafts=new Map()
+  const initial=old?.kind||(types.includes(S.filter)?S.filter:'')
   let request='',reading=0
-  const nameField=`<label>${t('vname')}<input autocomplete="off" autofocus maxlength="90" required name="vname" value="${safe(old?.name)}"></label>`
-  const fields=`<div class="aPair"><label>${t('category')}<select name="kind" ${old?'disabled':''}>${types.map(v=>`<option value="${safe(v)}" ${v===old?.kind?'selected':''}>${safe(vLabel(v))}</option>`).join('')}</select></label>${nameField}</div>
+  const nameField=`<label>${t('vname')}<input autocomplete="off" ${initial?'autofocus':''} maxlength="90" required name="vname" value="${safe(old?.name)}"></label>`
+  const fields=`<div class="aPair"><label>${t('category')}<select name="kind" required ${old?'disabled':initial?'':'autofocus'}>
+    ${initial?'':`<option value="" disabled selected>${t('chooseCategory')}</option>`}
+    ${types.map(v=>`<option value="${safe(v)}" ${v===initial?'selected':''}>${safe(vLabel(v))}</option>`).join('')}</select></label>${nameField}</div>
    <div class="secretGrid"></div>
    <div class="aPair aExpiry"><label>${t('expireAt')}<input type="date" name="expires" value="${safe(old?.expires)}"></label>
    <label>${t('purpose')}<input name="purpose" maxlength="260" autocomplete="off" placeholder="${t('vnote')}" value="${safe(old?.purpose)}"></label></div>

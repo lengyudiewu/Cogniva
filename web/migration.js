@@ -31,7 +31,7 @@ window.Migration=(()=>{
  function summary(report,done=false){
   const {added,skipped,conflicts,items,warnings}=report
   return `<h3>${t(done?'result':'preview')}</h3>
-   <p>${t(done?'added':'available',{added,skipped,conflicts})}</p>
+   <p>${t(done?'added':'available',{added,skipped,conflicts,files:report.resourceFiles==null?'':t('fileCount',{n:report.resourceFiles})})}</p>
    ${items.length?`<p>${t('kept')}${items.map(v=>esc(String(v))).join(' · ')}${conflicts>items.length?' …':''}</p>`:''}
    ${warnings.map(w=>`<p class="calNote">${esc(String(w).startsWith('api.')?msg(w):String(w))}</p>`).join('')}`
  }

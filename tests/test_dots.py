@@ -156,6 +156,61 @@ class Dots(unittest.TestCase):
             with self.assertRaises(cloud.Problem):self.handle(op,id=issue,prompt="test")
         with self.assertRaises(cloud.Problem):self.assist("invite")
         with self.assertRaises(cloud.Problem):self.handle("read",id="../agents")
+    def test_owner_chat_organization(self):
+        self.handle("send",prompt="Explore")
+        target=dict(bot=agent,binding=binding)
+        layout=lambda op,**d:self.handle("chat-"+op,**target,**d)
+        posts=len(self.pc.posts)
+        layout("folder",folder="Research")
+        layout("folder",folder=" Research ")
+        with self.assertRaises(cloud.Problem):layout("move",id=issue,folder="Unknown")
+        layout("move",id=issue,folder="Research")
+        self.assertEqual(self.handle("list")["folders"],["Research"])
+        self.assertEqual(self.handle("list")["items"][0]["folder"],"Research")
+        with self.assertRaisesRegex(cloud.Problem,"api.connection_changed"):
+            self.handle("chat-archive",id=issue,enabled="1",bot=agent,binding="stale")
+        layout("archive",id=issue,enabled="1")
+        self.assertGreater(self.handle("list")["items"][0]["archived"],0)
+        self.assertEqual(self.handle("read",id=issue)["id"],issue)
+        with self.assertRaisesRegex(cloud.Problem,"api.restore"):
+            self.handle("send",id=issue,prompt="Archived")
+        layout("archive",id=issue,enabled="0")
+        item=self.handle("list")["items"][0]
+        self.assertEqual((item["folder"],item["archived"]),("Research",0))
+        self.assertEqual(len(self.pc.posts),posts)
+        self.pc.tasks[0]["assigneeAgentId"]="other"
+        with self.assertRaises(cloud.Problem):layout("move",id=issue,folder="")
+    def test_chat_organization_tracks_agent_not_oauth_binding(self):
+        self.handle("send",prompt="Explore")
+        self.handle("chat-folder",folder="Research",bot=agent,binding=binding)
+        self.handle("chat-move",id=issue,folder="Research",bot=agent,binding=binding)
+        self.handle("chat-archive",id=issue,enabled="1",bot=agent,binding=binding)
+        self.handle("disconnect",bot=agent,binding=binding)
+        self.handle("invite")
+        self.pc.phase="ready"
+        old_binding=binding
+        replacement=str(uuid.uuid4())
+        with patch(__name__+".binding",replacement):
+            self.assertEqual(self.handle("state")["binding"],replacement)
+            before=self.handle("list")
+            self.assertEqual(before["folders"],["Research"])
+            item=before["items"][0]
+            self.assertEqual(item["folder"],"Research")
+            self.assertGreater(item["archived"],0)
+            with self.assertRaisesRegex(cloud.Problem,"api.connection_changed"):
+                self.handle("chat-archive",id=issue,enabled="0",bot=agent,binding=old_binding)
+            self.handle("chat-archive",id=issue,enabled="0",bot=agent,binding=replacement)
+            self.assertEqual(self.handle("list")["items"][0]["archived"],0)
+        other=str(uuid.uuid4())
+        self.db.execute("UPDATE external_members SET agent=? WHERE kind='dot'",(other,))
+        with patch(__name__+".agent",other):
+            self.assertEqual(self.handle("list")["folders"],[])
+            self.assertEqual(self.handle("list")["items"],[])
+            self.pc.tasks.append(dict(id=str(uuid.uuid4()),companyId="test",assigneeAgentId=other,
+                                      createdByUserId="owner",title="Other Agent",status="done"))
+            with patch.object(cloud,"read",return_value=dict(owner="owner",company="test")):
+                other_item,=self.handle("list")["items"]
+                self.assertEqual((other_item["folder"],other_item["archived"]),("",0))
     def test_summary(self):
         self.handle("send",prompt="test")
         self.pc.tasks[0]["status"]="done"

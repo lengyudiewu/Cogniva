@@ -6,6 +6,7 @@
 .calHead{gap:12px;flex-wrap:wrap}
 .calHead .aBtn{min-height:40px;padding:0 16px}
 .calControls,.calFoot{justify-content:flex-end}
+.calNotice{flex-wrap:wrap}
 .calNotice,.calNote{background:#fff6e8;border:1px solid #f5e6cb;color:#8c520f;font-size:14px;border-radius:11px;padding:13px 16px;margin-top:18px}
 .calTools{margin:25px 0 14px}
 .calTabs{margin-right:auto;align-self:stretch}

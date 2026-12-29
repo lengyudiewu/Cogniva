@@ -42,11 +42,23 @@ def service(name):
             "openbao":"OpenBao","openviking":"OpenViking","paperclip":"Paperclip",
             "assistant":"Hermes","indexer":"llama.cpp"}.get(name,name)
 
+def verification(status):
+    start=None
+    def report(done,total):
+        nonlocal start
+        if not total or done>total:return
+        now=time.monotonic()
+        if start is None:start=now
+        metrics=dict(pct=done*100//total)
+        if 0<done<total and now>start:metrics["speed"]=done/(now-start)
+        status("verifying",f"{done/1048576:.1f} / {total/1048576:.1f} MiB",**metrics)
+    return report
+
 def fetch(url,target,meta,workers,update,status):
     def retry(message):
         log(message)
         status("retrying")
-    download.fetch(url,target,meta,workers,update,notify=retry)
+    download.fetch(url,target,meta,workers,update,notify=retry,verify=verification(status))
 
 def log(msg):
     print(f"[{time.monotonic()-start:5.1f}s] {msg}", flush=True)
@@ -80,7 +92,7 @@ def private_dir(folder):
     else:
         folder.chmod(0o700)
 
-def model(update=lambda *args:None, workers=4, status=lambda *args:None):
+def model(update=lambda *args:None, workers=4, status=lambda *args,**kwargs:None):
     # The official OpenViking image loads this model by default on its first index.
     folder=ROOT/".local"/"models"
     if not folder.parent.exists() or folder.parent.is_symlink():private_dir(folder.parent)
@@ -88,11 +100,7 @@ def model(update=lambda *args:None, workers=4, status=lambda *args:None):
     target=folder/"bge-small-zh-v1.5-f16.gguf"
     expected="ab9b81d9cd329c712eee379cf0068eabe6a5e2a01d0def61535eba9384085e2c"
     def matches(path):
-        h=hashlib.sha256()
-        with path.open("rb") as f:
-            for part in iter(lambda:f.read(1024*1024),b""):
-                h.update(part)
-        return h.hexdigest()==expected
+        return download.digest(path,verification(status))==expected
     if target.is_symlink() or target.with_suffix(".part").is_symlink():raise RuntimeError("模型路径异常")
     if target.exists():
         status("verifying")
@@ -200,7 +208,7 @@ def ready(wait,initialize_board=False):
             raise RuntimeError("基础服务尚未就绪。稍后运行 python3 install.py status 再检查。")
         time.sleep(.6)
 
-def paperclip_image(image, update=lambda *args:None, workers=4, status=lambda *args:None):
+def paperclip_image(image, update=lambda *args:None, workers=4, status=lambda *args,**kwargs:None):
     # This tag belongs to the local build. Never resolve it via a public registry.
     release=image.rsplit(":",1)[1]
     def version():
@@ -230,7 +238,7 @@ def paperclip_image(image, update=lambda *args:None, workers=4, status=lambda *a
                 fetch(url,package,meta,workers,update,status)
             else:
                 status("verifying")
-                if download.digest(package)!=meta["sha256"]:
+                if download.digest(package,verification(status))!=meta["sha256"]:
                     raise RuntimeError("镜像校验失败，请检查缓存或离线包")
             status("extracting")
             run("docker","load","-i",str(package))
@@ -238,11 +246,7 @@ def paperclip_image(image, update=lambda *args:None, workers=4, status=lambda *a
             status("verifying")
             log("校验并载入内置 Paperclip")
             expected=archive.with_suffix(".sha256").read_text("ascii").strip()
-            h=hashlib.sha256()
-            with archive.open("rb") as f:
-                for chunk in iter(lambda:f.read(4194304),b""):
-                    h.update(chunk)
-            if h.hexdigest()!=expected:
+            if download.digest(archive,verification(status))!=expected:
                 raise RuntimeError("内置 Paperclip 镜像校验失败。")
             status("extracting")
             run("docker","load","-i",str(archive))
@@ -325,11 +329,7 @@ def image_asset(image,update,status,workers):
         if "nousresearch/hermes-agent" in image and cache.is_file():
             status("verifying")
             log("从离线包载入 Hermes")
-            with cache.open("rb") as f:
-                checksum=hashlib.sha256()
-                for block in iter(lambda:f.read(4194304),b""):
-                    checksum.update(block)
-            if checksum.hexdigest()!="8b4c0055e07095d6ce9c3be93df85678c2fc0acc7a071ef70113321cd1fac147":
+            if download.digest(cache,verification(status))!="8b4c0055e07095d6ce9c3be93df85678c2fc0acc7a071ef70113321cd1fac147":
                 raise RuntimeError("内置 Hermes 镜像校验失败。")
             status("extracting")
             run("docker","load","-i",str(cache))
@@ -408,7 +408,10 @@ class Downloads:
             metrics=dict(pct=done*100//total)
             if speed>0 and done<total:
                 metrics.update(speed=speed,eta=round((total-done)/speed))
-            status("verifying" if done==total else "downloading",size,**metrics)
+            if done==total:
+                status("assembling",size)
+            else:
+                status("downloading",size,**metrics)
         status("downloading")
         try:
             result=image_asset(image,update,status,workers) if image else model(update,workers,status)
@@ -467,14 +470,25 @@ def prepare_services(images, fresh):
             with downloads.launching(launching,ready_now):
                 dc("up","-d",*ready_now)
         for future in jobs.values():future.result()
-        progress(7,label("正在准备凭证、知识库和 Paperclip","Preparing credentials, knowledge base and Paperclip") if fresh else
-                 label("正在准备凭证服务","Preparing credential service"))
-        dc("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","bootstrap" if fresh else "vault")
-        progress(7,label("正在启动资料导入服务","Starting archive import"))
-        dc("up","-d","archive-import")
+        tasks=[
+            (label("凭证与知识库","Workspace") if fresh else label("凭证服务","Credentials"),
+             ("run","--rm","--no-deps","-T","prepare","python","ops/prepare.py","bootstrap" if fresh else "vault")),
+            (label("资料导入","Archive import"),("up","-d","archive-import")),
+        ]
         if not fresh:
-            progress(7,label("正在启动助手和工作台","Starting assistant and workspace"))
-            dc("up","-d","assistant","web")
+            tasks.append((label("助手和工作台","Assistant & web"),("up","-d","assistant","web")))
+        rows=[dict(name=name,state="waiting") for name,_ in tasks]
+        for row,(_,args) in zip(rows,tasks):
+            row["state"]="starting"
+            progress(7,rows=rows)
+            try:
+                dc(*args)
+            except Exception:
+                row["state"]="failed"
+                progress(7,rows=rows)
+                raise
+            row["state"]="done"
+        progress(7,rows=rows)
 
 def remember_instance(confirmed=""):
     updated=dict(saved) if instance.exists() else dict(project=project,port=port,origin=origin)
@@ -495,6 +509,7 @@ def remember_instance(confirmed=""):
         tmp.replace(instance)
 
 def install():
+    progress(5,label("正在检查本地组件","Checking local components"))
     marker=ROOT/".local"/project/"installed"
     # Public installs predating saved ports still own their site and TLS volumes.
     established=(ROOT/".release").is_file() and (
@@ -530,7 +545,6 @@ def install():
                 if (data.get("com.docker.compose.project",project)!=project or
                         data.get("com.docker.compose.volume",key)!=key):
                     raise RuntimeError("数据卷与原安装不匹配，请核对备份　"+key)
-    progress(5,label("正在检查本地组件","Checking local components"))
     log("核对基础镜像。已下载的版本会复用")
     images=sorted(set(dc("--profile","setup","config","--images",capture=True).splitlines()))
     fresh=not marker.exists() and not (ROOT/".local"/project/"首次登录.txt").exists() and not instance.exists()

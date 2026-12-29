@@ -264,13 +264,13 @@ async function setupView(which,role='',valid=()=>true,nextState=state){
  pendingStep=which
  modelRole='main'
  const wizard=state.step!=='home'
- const titles={profile:msg('ui.meet_your_assistant'),model:wizard?msg('ui.model_settings'):workFeatures().model?.name,channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
- const tip={profile:msg('ui.you_can_change_names_and_preferences_at'),model:msg(cfg().active?(cfg().model?'ui.assignments_tip':'ui.models_tip'):'ui.knowledge_tip'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
+ const titles={profile:msg(wizard?'ui.meet_your_assistant':'ui.profile'),model:wizard?msg('ui.model_settings'):workFeatures().model?.name,channels:msg('ui.connect_channels'),install:msg('ui.install_hermes')}
+ const tip={profile:msg(wizard?'ui.workspace_default':'ui.shared_address'),model:cfg().active&&cfg().model?'':msg(cfg().active?'ui.models_tip':'ui.knowledge_tip'),channels:msg('ui.add_one_or_more_channels_or_use'),install:msg('ui.preparing_the_assistant_environment')}
  const body={profile:profileForm,model:modelPanel,channels:channelForm,install:progressForm}[which]()
  page(`<div id="start" class="scenic">${morningSky}<div class="wrap"><div class="art">${brand}${lakeLight}</div><div class="flow setup">
  <div class="row subtle">${wizard?msg('ui.setup'):msg(which==='model'?'ui.settings':'ui.set_up_assistant_2')}${wizard?logout:act('manage',msg(view==='team'?'ui.back_to_agent':'ui.back_to_settings'))}</div>
  <div class="main">${wizard?setupSteps(['install','profile','model','channels'].indexOf(which)+1):''}
- <h1>${titles[which]}</h1><p class="lead">${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
+ <h1>${titles[which]}</h1><p class="lead" ${tip[which]?'':'hidden'}>${tip[which]}</p>${body}<p id="error" role="alert" hidden></p></div><small>知衍 Cogniva</small>
  </div></div></div>`,titles[which])
  const actions=$('.setup .actions')
  if(actions)actions.before($('#error'))
@@ -325,23 +325,29 @@ function memberPicture(kind,id,editable=false){
 }
 function renderPhoto(who){
  const work=who==='work',src=work?workAvatar:avatar
- $('#photo-'+who).innerHTML=avatarButton(who,work?workPortrait(src):portrait({avatar:src}))
- $('button[data-x=defaultPhoto][data-v='+who+']').hidden=!src
+ const slot=$('#photo-'+who),picture=work?workPortrait(src):portrait({avatar:src})
+ if(!slot.firstElementChild)slot.innerHTML=avatarButton(who,'')
+ slot.firstElementChild.innerHTML=picture+'<span class="photoEdit">'+icon('compose',20)+'</span>'
 }
+let draftPhotos={}
 function profileForm(){
+ draftPhotos={}
  const p=cfg().profile||{}
  avatar=p.avatar||''
  workAvatar=cfg().workAvatar||''
- const row=(who,title,key,value,placeholder)=>`<div class="personaRow">
-  <div class="photoSlot" id="photo-${who}"></div>
-  <label>${msg(title)}<input name="${key}" autocomplete="off" maxlength="28" value="${esc(value)}" placeholder="${msg(placeholder)}" ${key==='name'?'required':''}></label>
-  <div class="photoActions">${act('upload',msg('ui.upload_image'),'photoBtn',who)}${act('defaultPhoto',msg('ui.reset'),'photoBtn',who)}</div></div>`
+ const section=(who,title,key,value,styleKey,style,hint)=>`<div role="group" class="personaFields" aria-label="${msg(title)}">
+  <div class="personaRow">
+   <div class="photoSlot" id="photo-${who}"></div>
+   <label>${msg(title)}<input name="${key}" autocomplete="off" maxlength="28" value="${esc(value)}" placeholder="${msg('ui.name_your_assistant')}" ${key==='name'?'required':''}></label>
+  </div>
+  <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="${styleKey}" rows="3" maxlength="1600" placeholder="${esc(msg(hint))}">${esc(style)}</textarea></label>
+ </div>`
+ const personal=section('personal','ui.personal','name',p.name||'Hermes','style',p.style,'ui.for_example_start_with_the_answer_and')
+ const work=section('work','ui.role_workbench','workName',cfg().workName??msg('ui.role_workbench'),'workStyle',cfg().workStyle,'ui.workspace_default')
  return `<form autocomplete="off" data-form="profile" class="studioForm">
- <div class="personaFields">
- ${row('personal','ui.personal','name',p.name||'Hermes','ui.name_your_assistant')}
- ${row('work','ui.role_workbench','workName',cfg().workName??msg('ui.role_workbench'),'ui.name_your_assistant')}
- </div>${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
- <label>${msg('ui.communication_and_responsibilities_optional')}<textarea autocomplete="off" name="style" rows="3" maxlength="1600" placeholder="${msg('ui.for_example_start_with_the_answer_and')}">${esc(p.style)}</textarea></label>
+ ${field(msg('ui.your_name_optional'),'call',p.call,msg('ui.nickname'),'text',false)}
+ ${personal}
+ ${state.step==='home'?work:`<details class="workCustomization"><summary>${msg('ui.customize_workspace')}${icon('expand',16)}</summary>${work}</details>`}
  ${formEnd('choose',state.step==='home'&&cfg().model?msg('ui.save'):msg('ui.next'))}</form>`
 }
 let loginNonce=''
@@ -370,10 +376,11 @@ function modelTargets(a=cfg(),roles=meta.roles||[]){
 function modelTarget(role){
  const panel=$('#modelPanel')
  if(!panel||!role)return panel
- const row=[...panel.querySelectorAll('[data-model-role]')].find(el=>el.dataset.modelRole===role)
+ const group=$('#extraModelRoles')
+ const scope=group?.content.querySelector('[data-model-role="'+CSS.escape(role)+'"]')?openAuxModels():panel
+ if(scope===panel&&$('.auxModels')?.open){const dialog=$('.auxModels');dialog.close();dialog.remove()}
+ const row=[...scope.querySelectorAll('[data-model-role]')].find(el=>el.dataset.modelRole===role)
  if(!row)return null
- const group=row.closest('details')
- if(group)group.open=true
  const button=row.querySelector('button')
  if(!button)return null
  panel.dataset.target=role
@@ -401,16 +408,30 @@ function modelPanel(){
   return `<div class="roleItem" data-model-role="${esc(k)}"><div><b>${targets[k]}</b><small>${esc(status)}</small></div>${action}</div>`
  }
  const extra=Object.keys(targets).filter(k=>!['main','workbench','search','extract'].includes(k))
- const hermes=a.active&&!a.profile?resumeAssistant():targets.main?`<h2>${msg('ui.assistant_group')}</h2>
- ${item('main')}${targets.workbench?item('workbench'):''}${extra.length?`<details><summary>${msg('ui.model_roles')}</summary>
- <div id="roles">${extra.map(item).join('')}</div></details>`:''}`:''
+ const hermes=a.active&&!a.profile?resumeAssistant():targets.main?`<div class="modelSectionTitle">
+ <h2>${msg('ui.assistant_group')}</h2>${extra.length?act('modelRoles',msg('ui.model_roles'),'softBtn'):''}</div>
+ ${item('main')}${targets.workbench?item('workbench'):''}${extra.length?`<template id="extraModelRoles">${extra.map(item).join('')}</template>`:''}`:''
  const back=wizard?act('edit',msg('ui.back'),'link',a.active?'profile':'choose'):''
  const next=wizard?act('edit',msg('ui.next'),'primary',a.active?'channels':'check'):act('manage',msg('ui.done'),'primary')
- const usage=typeof Portal.usageSummary==='function'?`<section class="modelUsage"><div class="row"><b>${msg('ui.usage_week')}</b>${act('viewUsage',msg('ui.usage_open'))}</div><div id="usageSummary" role="status">${msg('ui.checking_2')}</div></section>`:''
+ const usage=!wizard&&typeof Portal.usageSummary==='function'?`<section class="modelUsage"><div class="row"><b>${msg('ui.usage_week')}</b>${act('viewUsage',msg('ui.usage_open'))}</div><div id="usageSummary" role="status">${msg('ui.checking_2')}</div></section>`:''
  return `<div id="modelPanel">${usage}${hermes}<h2>${msg('ui.knowledge_group')}</h2>${vectorRow()}
  <div class="roleItem" data-model-role="extract"><div><b>${targets.extract}</b><small id="extractStatus" role="status">${msg('ui.checking_2')}</small></div>
  ${act('role',msg('ui.role_set'),'softBtn','extract')}</div>
  <div class="row actions">${back}${a.active&&!a.model?'':next}</div></div>`
+}
+function openAuxModels(){
+ const current=$('.auxModels[open]')
+ if(current)return current
+ const d=document.createElement('dialog')
+ d.className='roleModal auxModels'
+ d.setAttribute('aria-labelledby','auxModelsTitle')
+ d.innerHTML=`<div class="row"><h2 id="auxModelsTitle">${msg('ui.model_roles')}</h2><button type="button" class="toggle" aria-label="${msg('ui.close')}">×</button></div><div id="roles"></div>`
+ d.querySelector('button').onclick=()=>d.close()
+ d.querySelector('#roles').append($('#extraModelRoles').content.cloneNode(true))
+ d.onclose=()=>d.remove()
+ root.append(d)
+ d.showModal()
+ return d
 }
 async function refreshUsage(){
  const box=$('#usageSummary')
@@ -431,6 +452,7 @@ async function refreshModels(){
  try{
   const info=await api('knowledge/settings',{})
   if(!status.isConnected)return
+  status.dataset.mode=info.mode
   const mode=info.mode==='follow'&&cfg().active?'ui.follow_main':info.mode==='fixed'?'ui.fixed_model':'ui.not_configured'
   const note=info.incompatible?'ui.extraction_incompatible':info.paused&&mode!=='ui.not_configured'?'ui.extraction_paused':''
   status.textContent=[msg(mode),info.modelId,note&&msg(note)].filter(Boolean).join(' · ')
@@ -461,7 +483,7 @@ async function chooseRole(role){
  if(role==='main')return editRole(roleDialog(role,''))
  if(role==='extract'){
   const panel=$('#modelPanel'),info=await api('knowledge/settings',{})
-  if(!panel.isConnected||$('.roleModal'))return
+  if(!panel.isConnected||$('.roleModal:not(.auxModels)'))return
   const options=info.models.map(m=>[m.key,msg('ui.fixed_model')+' · '+[providerName(m.provider),m.name,m.label].filter(Boolean).join(' · ')])
   if(info.canFollow)options.unshift(['follow',msg('ui.follow_main')+' · '+cfg().model.id])
   options.push(['off',msg('ui.configure_later')])
@@ -485,9 +507,13 @@ async function chooseRole(role){
   if(role==='fallback'&&m.id===main.id&&m.native===main.native&&m.url===main.url||seen.has(id))return false
   seen.add(id);return true
  })
+ const savedLabel=m=>esc(providerName(m.provider)+' · '+m.id+' · '+(cfg().refs?.[m.ref]?.label||msg('ui.sign_in_2')))
+ const saved=choices.length===1
+  ? `<div class="savedRoleModel"><small>${msg('ui.fixed_model')}</small><strong style="overflow-wrap:anywhere">${savedLabel(choices[0][1])}</strong><input type="hidden" id="reuse" value="${esc(choices[0][0])}"></div>`
+  : choices.length?`<label>${msg('ui.fixed_model')}<select id="reuse">${choices.map(([key,m])=>`<option value="${esc(key)}">${savedLabel(m)}</option>`).join('')}</select></label>`:''
  const reset=role==='fallback'?'ui.clear_backup':role==='workbench'?'ui.follow_main':'ui.auto_restore'
- const d=roleDialog(role,`${choices.length?`<label>${msg('ui.fixed_model')}<select id="reuse">${choices.map(([key,m])=>`<option value="${key}">${esc(providerName(m.provider)+' · '+m.id+' · '+(cfg().refs?.[m.ref]?.label||msg('ui.sign_in_2')))}</option>`).join('')}</select></label>`:''}
- <div class="row">${act('roleNew',msg('ui.configure_new'),'softBtn')}${choices.length?act('reuse',msg('ui.use_model'),'primary'):''}</div>
+ const d=roleDialog(role,`${saved}
+ <div class="row">${act('roleNew',msg('ui.choose_service_model'),'softBtn')}${choices.length?act('reuse',msg('ui.use_model'),'primary'):''}</div>
  ${role!=='fallback'&&role!=='workbench'&&!cfg().followRoles?.includes(role)?act('followRole',msg('ui.follow_main'),'softBtn resetRole'):''}
  ${cfg().routes?.[role]?act('resetRole',msg(reset),'softBtn resetRole'):''}`)
  if(!choices.length&&!roleModel())editRole(d)
@@ -526,6 +552,16 @@ async function saveModel(button,data){
  const before=cfg().knowledge
  let updated,capture
  try{
+  const previous=cfg().model,providers=meta.providers||{}
+  const provider=providerEntry(data.provider)
+  const sameService=provider?previous?.native===data.provider:
+   previous?.url===(providers[data.provider]||data.url?.trim().replace(/\/$/,''))
+  const follows=!cfg().routes?.workbench||cfg().followRoles?.length||
+   $('#extractStatus')?.dataset.mode==='follow'
+  if(data.role==='main'&&previous&&follows&&
+   !(sameService&&previous.id===data.model?.trim()&&(previous.ref||'')===(data.ref||'')&&!data.key)&&
+   !await askConfirm(msg('ui.change_main_confirm'),msg('ui.assignments_tip'),msg('ui.save')))return
+  if(!live())return
   if(before&&['main','extract'].includes(data.role)){
    capture=await api('knowledge/archive',{}).catch(()=>null)
    if(!live())return
@@ -556,9 +592,11 @@ async function saveModel(button,data){
 function rolesUpdated(updated){
  Object.assign(state,updated)
  const role=modelRole,offset=$('#roles')?.scrollTop
- if(cfg().active&&cfg().model)$('.setup .lead').textContent=msg('ui.assignments_tip')
- const d=$('.roleModal')
+ if(cfg().active&&cfg().model)$('.setup .lead').hidden=true
+ const d=$('.roleModal:not(.auxModels)')
  if(d){d.close();d.onclose()}
+ const group=$('.auxModels')
+ if(group){group.close();group.remove()}
  const bar=$('#error')
  $('#modelPanel').outerHTML=modelPanel()
  $('#modelPanel .actions').before(bar)
@@ -589,7 +627,7 @@ function modelForm(){
  <div id="accountAccess"></div>
  <div id="refPicker"></div><div id="addKey">${field(msg('ui.credential_name_optional'),'label','',msg('ui.personal_account'),'text',false)}
  ${field(msg('ui.api_key'),'key','',msg('ui.only_for_this_provider'),'password',false)}</div>
- <div id="removeRef"></div><div class="row actions">${act('roleBack',msg('ui.cancel'),'softBtn')}<button type="submit" class="primary">${msg('ui.verify_and_save')}</button></div></form>`
+ <div id="compatiblePicker"></div><div id="removeRef"></div><div class="row actions">${act('roleBack',msg('ui.cancel'),'softBtn')}<button type="submit" class="primary">${msg('ui.verify_and_save')}</button></div></form>`
 }
 function initModel(changed=false){
  const f=$('form[data-form=model]'),m=modelRole==='extract'?{}:roleModel()||cfg().model||{}
@@ -601,6 +639,8 @@ function initModel(changed=false){
   f.drafts.set(f.lastProvider,{manual:f.model.value,list:$('#modelList').value,ref:f.ref?.value,
    key:f.key.value,label:f.label.value})
  }
+ // The fetched list belongs to the previous provider and credential.
+ f.listedCredential=''
  if(!changed)f.provider.value=m.native||m.provider||(modelRole!=='extract'&&meta.catalog?.deepseek?'deepseek':'DeepSeek')
  if(!f.provider.value)f.provider.value='自定义'
  const p=f.provider.value, entry=providerEntry(p),mode=entry?.mode||'key'
@@ -642,7 +682,31 @@ function showKey(f){
  if(ref)f.lastRef=ref
  const hide=!!ref||!!entry&&entry.mode!=='key'
  $('#addKey').hidden=hide;f.key.required=!hide;f.key.disabled=hide;f.label.disabled=hide
+ if(f.listedCredential&&f.listedCredential!==ref){
+  const list=$('#modelList')
+  list.replaceChildren(new Option(msg('ui.enter_model_id_manually'),''))
+  list.hidden=$('#listed').hidden=true
+  f.listedCredential=''
+  selectModel()
+ }
+ $('#compatiblePicker').innerHTML=ref&&!entry?act('listCompatible',msg('ui.list_compatible_models'),'softBtn'):''
  $('#removeRef').innerHTML=!ref&&f.ref?act('cancelKey',msg('ui.cancel_new_key')):ref&&![cfg().model,cfg().knowledge,...Object.values(cfg().routes||{})].some(m=>m?.ref===ref)?act('forget',msg('ui.remove_credential'),'link',ref):''
+}
+async function listCompatible(button){
+ const form=button.form,ref=form.ref?.value
+ if(!ref)return
+ button.disabled=true
+ try{
+  const {models}=await studio('compatible-models',{ref})
+  if(!button.isConnected||form.ref?.value!==ref)return
+  const previous=form.model.value,list=$('#modelList')
+  form.listedCredential=ref
+  list.replaceChildren(...models.map(id=>new Option(id,id)),new Option(msg('ui.enter_model_id_manually'),''))
+  list.hidden=$('#listed').hidden=!models.length
+  list.value=models.includes(previous)?previous:''
+  selectModel()
+  if(models.length)list.focus()
+ }finally{button.disabled=false}
 }
 async function cancelLogin(){
  const nonce=loginNonce;loginNonce=''
@@ -688,7 +752,7 @@ function channelForm(){
  ${opts.length?`<section class="homeTargets"><b>${msg('ui.home_channels')}</b><small>${msg('ui.home_help')}</small>
  ${opts.map(k=>`<label>${platforms[k]}<input type="checkbox" role="switch" data-home="${k}" ${cfg().homes?.[k]?'checked':''}></label>`).join('')}</section>`:''}
  <label ${opts.length?'':'hidden'}>${msg('ui.send_notifications_to')}<select id="notify"><option value="">${msg('ui.web_only')}</option>${opts.map(k=>`<option value="${k}" ${cfg().notify===k?'selected':''}>${platforms[k]}</option>`).join('')}</select></label>
- <div id="testSend" ${cfg().notify?'':'hidden'}><small id="wxTip" ${cfg().notify==='weixin'?'':'hidden'}>${msg('ui.wx_intro')}</small><small id="sendResult" role="status" hidden></small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
+ <div id="testSend" ${cfg().notify?'':'hidden'}><small id="sendResult" role="status" hidden></small>${act('preview',msg('ui.preview_and_send_a_test'),'softBtn')}</div>
  <div class="row actions channelActions">${state.step==='home'?'':act('edit',msg('ui.back'),'link','model')}${act('done',state.step==='home'?msg('ui.done'):msg(opts.length?'ui.connect_members':'join.web'),'primary')}</div>`
 }
 const bindingFor=platform=>$('#authPanel')?.bindings?.[platform]||''
@@ -1062,10 +1126,10 @@ function chatPage(){
  if(chatMode==='dot'||chatMode==='grok')return remotePage(chatMode)
  if(!active())return `<div class="chatShell"><div class="rail"><h2>${msg('ui.chats')}</h2>${chatTabs()}</div><div class="talk"><div class="welcome">${chatTabs()}<h2>${msg('ui.hermes_is_disabled')}</h2>${act('manage',msg('ui.open_settings'),'primary')}</div></div></div>`
  return `<div class="chatShell"><div class="rail"><div class="row"><h2>${archive?msg('ui.archived'):msg('ui.chats')}</h2>${act('rail','×','fold')}</div>
- ${chatTabs()}<button class="new" data-x="${archive?'archiveList':'new'}">${archive?msg('ui.back_to_chats'):icon('compose',17)+msg('ui.new_chat')}</button>
+ ${chatTabs()}${archive?'':`<button class="new" data-x="new">${icon('compose',17)+msg('ui.new_chat')}</button>`}
  <input autocomplete="off" type="search" id="filter" aria-label="${msg('ui.search_chats')}" placeholder="${msg('ui.search_chats')}">
- <div class="row"><small>${msg('ui.my_groups')}</small>${archive?'':act('folder',msg('ui.new_group'))}</div>
- <div id="threads"></div>${archive?'':act('archiveList',msg('ui.archived'),'archive')}</div>
+ ${archive?'':`<div class="row"><small>${msg('ui.my_groups')}</small>${act('folder',msg('ui.new_group'))}</div>`}
+ <div id="threads"></div><button type="button" data-x="archiveList" class="archive" aria-pressed="${archive}">${icon('archive',16)}<span>${msg('ui.archived')}</span></button></div>
  <div class="talk"><div class="talkTop">${act('rail',icon('collapse'),'toggle')}${heading()}</div><div id="conversation"></div></div></div>`
 }
 function groupRows(){
@@ -1096,7 +1160,6 @@ function groupRows(){
   if(b.dataset.x==='more')b.setAttribute('aria-expanded','false')
  }
  syncRail()
- const b=$('.archive');if(b)b.textContent=msg('ui.archived_3')+allChats.items.filter(c=>c.archived).length
 }
 function dateStr(t){return new Date(t*1000).toLocaleString(locale,{timeZone:state.zone,hour12:false})}
 function syncRail(){
@@ -1679,6 +1742,8 @@ async function runX(b){
  if(k==='retryProgress')return progress()
  if(k==='refreshUsage')return refreshUsage()
  if(k==='viewUsage')return Portal.usage()
+ if(k==='modelRoles')return openAuxModels()
+ if(k==='listCompatible')return listCompatible(b)
  if(k==='cancelKey'){
   const f=b.closest('form')
   f.ref.value=f.lastRef
@@ -1708,13 +1773,12 @@ async function runX(b){
    await studio('disable');resetChat();return load()
  }
  if(k==='restart'){await studio('restart');return manage()}
- if(k==='upload'||k==='chooseAvatar')return photoDialog(id,k==='upload')
- if(k==='defaultPhoto'){if(id==='work')workAvatar='';else avatar='';renderPhoto(id);return}
+ if(k==='chooseAvatar')return photoDialog(id)
  if(k==='role'){
   modelTarget(id)
   return chooseRole(id)
  }
- if(k==='roleNew')return editRole($('.roleModal'))
+ if(k==='roleNew')return editRole($('.roleModal:not(.auxModels)'))
  if(k==='roleBack'){workFeedback({type:'model',id:modelRole},'cancelled',{action:true});return b.closest('dialog').close()}
  if(['reuse','resetRole','followRole','saveExtract'].includes(k)){
   const choice=$('#extractChoice')?.value
@@ -1756,13 +1820,14 @@ async function runX(b){
   const text=msg('ui.cogniva_connected_this_is_a_test_notification')
   const platform=cfg().notify,binding=bindingFor(platform)
   if(!platform||$('#notify').value!==platform)return
-  if(!await askConfirm(msg('ui.send_to')+platforms[platform]+(locale==='zh-CN'?'？':'?'),text,msg('ui.send'))||!b.isConnected)return
+  const preview=platform==='weixin'?text+'\n\n'+msg('ui.wx_intro'):text
+  if(!await askConfirm(msg('ui.send_to')+platforms[platform]+(locale==='zh-CN'?'？':'?'),preview,msg('ui.send'))||!b.isConnected)return
   return channelAction(async panel=>{
    $('#sendResult').hidden=true;b.dataset.pending='1';b.textContent=msg('ui.working_2')
    try{
     await studio('deliver',{text,platform,binding})
     if(!panel.isConnected)return
-    $('#wxTip').hidden=true;$('#sendResult').hidden=false
+    $('#sendResult').hidden=false
     $('#sendResult').textContent=msg(platform==='weixin'?'ui.wx_accepted':'ui.sent_to',{channel:platforms[platform]})
     b.textContent=msg('ui.test_again')
    }catch(e){
@@ -1774,7 +1839,7 @@ async function runX(b){
  if(k==='done')return state.step==='home'?manage():go('check')
  return chatAction(k,id,b)
 }
-function photoDialog(who,upload=false){
+function photoDialog(who){
  const draft=$('[data-form=profile]')
  const initial=draft?(who==='work'?workAvatar:avatar):who==='work'?cfg().workAvatar:who==='personal'?cfg().profile?.avatar:state.avatars?.[who]
  const kind=who.split(':')[0]
@@ -1783,7 +1848,7 @@ function photoDialog(who,upload=false){
  const motion=src=>src.startsWith('/motion-')
  const labels={builtin:msg('ui.avatar_builtin'),motion:msg('ui.avatar_motion'),upload:msg('ui.avatar_upload')}
  const tabs=Object.keys(labels)
- let selected=initial||'',tab=upload?'upload':motion(selected)?'motion':'builtin'
+ let selected=initial||'',tab=motion(selected)?'motion':'builtin'
 
  const dialog=document.createElement('dialog')
  dialog.className='cropper'
@@ -1793,8 +1858,7 @@ function photoDialog(who,upload=false){
  <div class="avatarTabs">${tabs.map(t=>`<button type="button" data-tab="${t}">${labels[t]}</button>`).join('')}</div>
  <div class="avatarGrid"></div>
  <div class="avatarUpload">
- <input type="file" accept="image/jpeg,image/png,image/webp" hidden>
- <button class="dropZone"><svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16v3q0 2 2 2h12q2 0 2-2v-3M12 16V3M6 9l6-6 6 6"/></svg>
+ <button type="button" class="dropZone"><svg width="38" height="38" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 16v3q0 2 2 2h12q2 0 2-2v-3M12 16V3M6 9l6-6 6 6"/></svg>
  <b>${msg('ui.drop_an_image_here_or_click_to')}</b><small>JPG、PNG、WebP · ${msg('ui.up_to_10_mb')}</small></button>
  <div class="cropArea" hidden><div class="stage"><canvas width="640" height="640" tabindex="0" aria-label="${msg('ui.drag_or_use_arrow_keys_to_adjust')}"></canvas></div>
  <small>${msg('ui.drag_to_reposition')}</small>
@@ -1802,8 +1866,8 @@ function photoDialog(who,upload=false){
  </div><p role="alert" hidden></p><div class="row"><button class="link" data-pick hidden>${msg('ui.choose_another')}</button><button class="link" data-close>${msg('ui.cancel')}</button><button class="primary" disabled>${msg('ui.use_picture')}</button></div>`
  document.body.append(dialog)
  const find=q=>dialog.querySelector(q),canvas=find('.cropArea canvas'),ctx=canvas.getContext('2d')
- const range=find('[type=range]'),file=find('[type=file]'),drop=find('.dropZone'),err=find('p'),ok=find('.primary')
- let bmp,offsetX=0,offsetY=0,drag,ver=0
+ const range=find('[type=range]'),drop=find('.dropZone'),err=find('p'),ok=find('.primary')
+ let photoSource,bmp,offsetX=0,offsetY=0,drag,ver=0
  const preview=find('.avatarPreview'),grid=find('.avatarGrid')
  function previewAvatar(src){
   preview.src=src||fallback
@@ -1844,26 +1908,32 @@ function photoDialog(who,upload=false){
   ctx.clearRect(0,0,640,640)
   ctx.drawImage(bmp,offsetX-x,offsetY-y,640+2*x,640+2*y)
  }
- async function read(f){
-  if(!f||file.disabled)return
+ async function read(f,source){
+  if(!f)return
   const req=++ver
   err.hidden=true;ok.disabled=true
   try{
    if(!['image/jpeg','image/png','image/webp'].includes(f.type)||f.size>10485760)throw Error()
    const next=await createImageBitmap(f)
    if(!dialog.open||req!==ver){next.close();return}
-   bmp?.close();bmp=next;offsetX=offsetY=0;range.value=1;draw()
+   photoSource=source;bmp?.close();bmp=next;offsetX=offsetY=0;range.value=1;draw()
    drop.hidden=true;find('.cropArea').hidden=false;find('[data-pick]').hidden=false
    tab='upload';display();canvas.focus()
   }catch{if(req===ver){ok.disabled=tab==='upload'?!bmp:selected===initial;err.hidden=false;err.textContent=msg('ui.use_a_valid_jpg_png_or_webp')}}
  }
  dialog.querySelectorAll('[data-close]').forEach(b=>b.onclick=()=>dialog.close())
  dialog.onclose=()=>{bmp?.close();dialog.remove();window.MotionAvatar?.sync()}
- drop.onclick=find('[data-pick]').onclick=()=>file.click()
- file.onchange=()=>{read(file.files[0]);file.value=''}
- dialog.ondragover=e=>{e.preventDefault();drop.classList.add('over')}
+ const choose=(files=[])=>ResourceAPI.chooseImage(dialog,read,files)
+ drop.onclick=find('[data-pick]').onclick=()=>choose()
+ dialog.ondragover=e=>{
+  if(!e.dataTransfer.types.includes('Files'))return
+  e.preventDefault();drop.classList.add('over')
+ }
  dialog.ondragleave=()=>drop.classList.remove('over')
- dialog.ondrop=e=>{e.preventDefault();drop.classList.remove('over');read(e.dataTransfer.files[0])}
+ dialog.ondrop=e=>{
+  if(!e.dataTransfer.files.length)return
+  e.preventDefault();drop.classList.remove('over');choose([...e.dataTransfer.files])
+ }
  canvas.onpointerdown=e=>{canvas.setPointerCapture(e.pointerId);drag=e}
  canvas.onlostpointercapture=()=>{drag=null}
  canvas.onpointermove=e=>{
@@ -1891,6 +1961,8 @@ function photoDialog(who,upload=false){
   }
   if(draft){
    if(!draft.isConnected)return dialog.close()
+   if(tab==='upload')draftPhotos[who+'Resource']=photoSource
+   else delete draftPhotos[who+'Resource']
    if(who==='work')workAvatar=src;else avatar=src
    renderPhoto(who)
   }else{
@@ -1899,7 +1971,7 @@ function photoDialog(who,upload=false){
    dialog.oncancel=e=>e.preventDefault()
    try{
     const epoch=sessionEpoch
-    await studio('avatar',{id:who,avatar:src})
+    await studio('avatar',{id:who,avatar:src,...(tab==='upload'?{resource:photoSource}:{})})
     if(epoch!==sessionEpoch||!dialog.open||!state)return
     if(who==='personal')cfg().profile.avatar=src
     else if(who==='work')cfg().workAvatar=src
@@ -1949,7 +2021,7 @@ root.addEventListener('change',async e=>{
    await trackedAction({type:'channels',id:platform},()=>studio('notify',{platform,binding:bindingFor(platform)}))
    if(!panel.isConnected)return
    cfg().notify=platform
-   $('#sendResult').hidden=true;$('#testSend').hidden=!platform;$('#wxTip').hidden=platform!=='weixin'
+   $('#sendResult').hidden=true;$('#testSend').hidden=!platform
    $('[data-x=preview]').textContent=msg('ui.preview_and_send_a_test')
   }catch(ex){if(channelRejected(ex))f.value=cfg().notify||'';throw ex}
  },true)
@@ -1976,7 +2048,7 @@ root.addEventListener('submit',e=>{
  const b=f.querySelector('button:not([type=button])')
  const submitting=perform(b,async()=>{
   if(k==='profile'||k==='model'){
-   if(k==='profile')Object.assign(data,{avatar,workAvatar})
+   if(k==='profile')Object.assign(data,{avatar,workAvatar,...draftPhotos})
    const label=b.textContent
    if(k==='model'){
     Object.assign(data,modelData(f))

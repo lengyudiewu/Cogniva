@@ -27,6 +27,7 @@ STATES = {
     "awaiting_init": ("待初始化", "Awaiting setup"),
     "downloading": ("下载中", "Downloading"),
     "extracting": ("解压中", "Extracting"),
+    "assembling": ("整理中", "Assembling"),
     "building": ("构建中", "Building"),
     "verifying": ("校验中", "Verifying"),
     "cached": ("已缓存", "Cached"),
@@ -114,7 +115,18 @@ def _layers(value):
     return None
 
 
-def _component(row, en, width, name_width, download, size=None):
+def _track(size, fill, tick=None):
+    # Solid cells always represent measured work. A dot travels in unused space.
+    free = size - fill
+    tail = "·" * free
+    if tick is not None and free >= 2:
+        end = free - 1
+        pos = end - abs(end - tick % (2 * end))
+        tail = tail[:pos] + "●" + tail[pos+1:]
+    return "[" + "█" * fill + tail + "]"
+
+
+def _component(row, en, width, name_width, download, size=None, tick=None):
     name = _clean(row.get("name", ""))
     pct = row.get("pct")
     layers = _layers(row.get("layers"))
@@ -143,8 +155,9 @@ def _component(row, en, width, name_width, download, size=None):
             fill = int(size * pct / 100)
             if state == "downloading":
                 status = f"{int(pct):3}%"
-        # Unknown totals have an empty track. Only actual counts and bytes fill it.
-        bar = "[" + "█" * fill + "·" * (size - fill) + "]"
+        active = state in ("assembling", "downloading", "extracting", "building", "verifying", "starting", "running", "retrying")
+        measured = layers or (_number(pct) and pct <= 100)
+        bar = _track(size, fill, tick if active and not measured else None)
         if width >= name_width + size + 2 + len(gap) * 2 + _width(status):
             status = bar + gap + status
     line = _pad(name, min(name_width, max(1, width - _width(status) - len(gap)))) + gap + status
@@ -198,7 +211,7 @@ def _layout(en, width):
     return column, size, gap
 
 
-def _parent(i, state, en, width, rows=()):
+def _parent(i, state, en, width, rows=(), tick=None):
     column, size, gap = _layout(en, width)
     label = f"{i}. {STEPS[i-1][en]}"
     if en and len(label) > column:
@@ -212,7 +225,8 @@ def _parent(i, state, en, width, rows=()):
         status = f"{done}/{len(rows)} {100 * done // len(rows)}%"
         if any(r.get("state") == "failed" for r in rows):
             status = STATES["failed"][en]
-    bar = "[" + "█" * fill + "·" * (size - fill) + "]"
+            tick = None
+    bar = _track(size, fill, tick if state == "running" else None)
     return _fit(_pad(label, column) + gap + bar + gap + status, width)
 
 
@@ -234,17 +248,17 @@ def _note(event):
     return note
 
 
-def _child(row, en, width):
+def _child(row, en, width, tick=None):
     column, size, _ = _layout(en, width)
     indent = 5 if width >= 72 else 4
     if width < 72:
         # Reserve the name and counters before sizing a compact track.
         column = min(14, max(8, width - 17))
         size = min(8 if width < 48 else 12, max(3, width - column - 15))
-    return " " * indent + _component(row, en, width - indent, column - indent, True, size)
+    return " " * indent + _component(row, en, width - indent, column - indent, True, size, tick)
 
 
-def render(event, elapsed, lang="zh", width=80):
+def render(event, elapsed, lang="zh", width=80, tick=None):
     """The first four steps appear progressively. Later steps include the pending list."""
     en = lang == "en"
     width = max(1, int(width))
@@ -260,12 +274,12 @@ def render(event, elapsed, lang="zh", width=80):
             downloads = event.get("downloads", ()) if i == 5 else ()
             lines.append(_parent(i, "done" if i < step else "waiting", en, width, downloads))
             continue
-        lines.append(_parent(i, "running", en, width, rows))
+        lines.append(_parent(i, "running", en, width, rows, tick))
         note = _note(event)
         if note or _metrics(event, en):
             lines.append(_fit("   " + "  ".join(filter(None, (note, *_metrics(event, en)))), width))
         if rows:
-            lines.extend(_child(row, en, width) for row in rows)
+            lines.extend(_child(row, en, width, tick) for row in rows)
     return lines
 
 
@@ -331,7 +345,10 @@ class _Terminal:
                     out.append(f"\x1b[{down}B")
                 if i >= len(old):
                     out.append("\r\n")
-            out.append("\r\x1b[K" + text + "\r")
+            # Overwrite equal-width frames directly, without briefly blanking the line.
+            same_width = i < len(old) and _width(old[i]) == _width(text)
+            clear = "" if same_width and "●" in text else "\x1b[K"
+            out.append("\r" + text + clear + "\r")
             y = i
         last = len(lines) - 1
         if y != last:
@@ -358,8 +375,8 @@ def _read(path):
     return None
 
 
-def _frame(event, elapsed, lang, width, height):
-    full = render(event, elapsed, lang, width)
+def _frame(event, elapsed, lang, width, height, tick=None):
+    full = render(event, elapsed, lang, width, tick)
     if len(full) <= height:
         return full
     step = event["step"]
@@ -367,8 +384,16 @@ def _frame(event, elapsed, lang, width, height):
     detail = [line for line in full[step+1:] if line.startswith("  ")]
     if len(detail) + 2 <= height:
         return [full[0], current] + detail
-    failed = STATES["failed"][lang == "en"]
-    detail.sort(key=lambda line: failed not in line)
+    # On short terminals, keep failed and active components ahead of finished ones.
+    rows = _rows(event)
+    if rows:
+        offset = len(detail) - len(rows)
+        def priority(pair):
+            state = pair[0].get("state")
+            return 0 if state == "failed" else 2 if state in COMPLETE or state in ("waiting", "awaiting_init") else 1
+        detail = detail[:offset] + [line for _, line in sorted(zip(rows, detail[offset:]), key=priority)]
+        if any(row.get("state") == "failed" for row in rows):
+            detail = detail[offset:] + detail[:offset]
     return ([full[0], current] + detail)[:height]
 
 
@@ -449,7 +474,7 @@ def watch(path, elapsed, lang):
                         lines = [_fit(line, width) for line in summary]
                     else:
                         seconds = elapsed + int(now - started)
-                        lines = _frame(event, seconds, lang, width, height)
+                        lines = _frame(event, seconds, lang, width, height, int((now - started) * 5))
                     terminal.draw(lines, columns)
                 else:
                     if event.get("complete") and not (previous and previous.get("complete")):

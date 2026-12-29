@@ -157,11 +157,11 @@ function codexPage(){
  <select id="cxSpeed" aria-label="${msg('ui.speed')}" title="${msg('ui.speed')}"></select></div>
  <div class="followControls"><select id="cxFollow" aria-label="${msg('ui.while_running')}" hidden><option value="queue">${msg('ui.queue')}</option><option value="steer">${msg('ui.steer')}</option></select><button class="softBtn" data-desk="follow" hidden>${msg('ui.send')}</button>
  <button type="button" id="cxSend" data-desk="send" aria-label="${msg('ui.send')}" title="${msg('ui.send')}">↑</button></div></div></div></div></div>
- <div id="cxBlank" hidden><div>${cxMark}<h2>${msg('ui.codex_is_not_connected')}</h2><p>${msg('ui.connect_your_computer_in_agent_to_see')}</p><button type="button" data-act="team" class="primary">${msg('ui.open_agent')}</button></div></div>
+ <div id="cxBlank" hidden><div>${cxMark}<h2>${msg('ui.not_connected')}</h2><p>${msg('ui.chat_connect_hint')}</p><button type="button" data-act="team" class="primary">${msg('ui.connect')}</button></div></div>
  </div></div>`
 }
 let cloudOpenSeq=0
-function cxModal(title,body,cls=''){
+function cxModal(title,body,cls='',dismissOutside=true){
  cloudOpenSeq++
  $('#cxDialog')?.remove()
  const el=document.createElement('dialog');el.id='cxDialog';el.className=cls
@@ -169,7 +169,7 @@ function cxModal(title,body,cls=''){
  el.innerHTML=`<div class="row"><h2 id="cxDialogTitle">${title}</h2><button type="button" data-desk="close" class="toggle" aria-label="${msg('ui.close')}">×</button></div>${body}`
  root.append(el)
  el.onclose=()=>el.remove()
- el.onclick=e=>{if(e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.close()}}
+ el.onclick=e=>{if(dismissOutside&&e.target===el){const r=el.getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)el.close()}}
  el.showModal()
 }
 function pcScope(d){
@@ -597,18 +597,76 @@ async function loadMembers(){
  await Promise.all([Portal.activity(),...Object.keys(providers).filter(k=>k!=='grok'||!$('#cxDialog[open] #wakeRead')).map(k=>detect(k))])
 }
 function issueStates(){return {todo:msg('ui.pending_3'),backlog:msg('ui.planned'),in_progress:msg('ui.active'),in_review:msg('ui.in_review'),done:msg('ui.completed'),cancelled:msg('ui.cancelled'),blocked:msg('ui.blocked')}}
+function routineName(member){
+ const name=member.name?.trim()
+ return name&&name!==providers.grok.name?'知衍 · '+name:'知衍'
+}
+function routinePrompt(member){
+ return msg('gw.template',{binding:member.binding,routine:routineName(member)})
+}
+function routineGuide(member,editable,button){
+ const entry=editable?`<div class="routineEntry"><label>${msg('ui.webhook_url')}<input id="hookURL" type="url" spellcheck="false" autocomplete="off"></label><label>${msg('ui.webhook_key')}<input id="hookKey" ${secretAttrs}></label></div>`:''
+ const name=esc(routineName(member))
+ const toggle='<span class="routineToggle" aria-hidden="true"></span>'
+ const paused=key=>`<div class="routineExampleRow">${icon('clock',17)}<span><strong>${msg('gw.'+key)}</strong><span>${msg('gw.examplePaused')}</span></span>${toggle}</div>`
+ const copy='<svg width="15" height="15" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 8h12v13H8zM4 16V3h12"/></svg>'
+ const masked='••••••••••••••••••••'
+ const field=(label,value,highlight)=>`<div class="routineExampleField ${highlight?'isTarget':''}"><span>${label}</span><div><b>${value}</b>${copy}</div></div>`
+ const example=`<span class="routineExampleLabel">${msg('gw.example')}</span>`
+ return `<div class="routineGuide" role="group" aria-label="${msg('gw.pathLabel')}">
+  <ol id="routineSteps">${['findStep','copyStep'].map((key,i)=>`<li><button type="button" data-step="${i+1}" aria-controls="routineStep${i+1}"><span>${i+1}</span>${msg('gw.'+key)}</button></li>`).join('')}</ol>
+  <div id="routineStep1">
+   <p>${msg('gw.openReply')}</p>
+   <figure class="routineExample">
+    <figcaption><b>${msg('gw.routines')}</b>${example}</figcaption>
+    <div class="routineExampleList">
+     <button id="routineExampleNext" type="button" class="routineExampleRow isTarget">${icon('clock',17)}<span><strong>${name}</strong><span>${msg('gw.trigger')}</span></span>${toggle}</button>
+     ${paused('exampleSummary')}${paused('exampleUsage')}
+    </div>
+   </figure>
+   <details><summary>${msg('gw.routineMissing')}${icon('expand',14)}</summary>
+    <p>${msg('gw.appFallback')}</p>
+    ${button('wakeCopy','gw.copy')}
+    <p id="routineCopyFeedback" role="status"></p>
+    <textarea id="wakePrompt" aria-label="${msg('ui.instructions')}" readonly rows="4" hidden></textarea>
+   </details>
+  </div>
+  <div id="routineStep2" hidden>
+   <p>${msg('gw.copyFields')}</p>
+   <figure class="routineExample">
+    <figcaption><b title="${name}">${name}</b>${example}</figcaption>
+    <div class="routineExampleWebhook">Webhook</div>
+    ${field('POST URL','https://example.invalid/…',true)}
+    ${field(msg('gw.exampleKey'),masked,true)}
+    ${field(msg('gw.exampleHeader'),masked,false)}
+   </figure>
+   ${entry}
+  </div>
+ </div>`
+}
 const grokWrites=new Set()
 function grokSetup(s,ticket){
- let editing=false
+ let editing=false,routineStep=1
  const bot=s.agent,binding=s.binding
  if(!bot||!binding||!Number.isSafeInteger(s.revision)||s.revision<0)throw Error(msg('api.connection_changed'))
- cxModal(msg('ui.connect_2')+esc(s.name||providers.grok.name),'<div id="cloudGuide" data-bot="'+esc(bot)+'" data-binding="'+esc(binding)+'"></div>')
+ cxModal(msg('ui.connect_2')+esc(s.name||providers.grok.name),'<div id="cloudGuide" data-bot="'+esc(bot)+'" data-binding="'+esc(binding)+'"></div>','routineDialog',false)
  const panel=$('#cloudGuide'),dialog=panel.closest('dialog')
  const active=()=>panel.isConnected&&dialog.open&&bot===grokAgent
  panel.ticket=ticket
  const find=id=>panel.querySelector('#'+id)
  const text=(id,key)=>{if(active()&&find(id))find(id).textContent=key?msg(key):''}
- let current=s,timer,serial=0,busy=false,until=0
+ let current=s,timer,serial=0,busy=false,until=0,confirming=false
+ const hasDraft=()=>!!(find('hookURL')?.value||find('hookKey')?.value)
+ dialog.requestClose=async()=>{
+  if(busy||confirming)return
+  confirming=true
+  try{
+   if(!hasDraft()||await askConfirm(msg('gw.discardTitle'),msg('gw.discardDetail'),msg('gw.discard'))){
+    if(dialog.open&&panel.isConnected)dialog.close()
+   }
+  }finally{confirming=false}
+ }
+ dialog.oncancel=e=>{e.preventDefault();dialog.requestClose()}
  const button=(id,key,primary=false)=>'<button type="button" class="'+(primary?'primary':'softBtn')+'" id="'+id+'">'+msg(key)+'</button>'
  const same=v=>v?.agent===bot&&v.binding===binding&&Number.isSafeInteger(v.revision)&&v.revision>=0
  // Only the rejection the user saw can be retried. Never adopt a new attempt on preflight.
@@ -627,6 +685,7 @@ function grokSetup(s,ticket){
  function stop(){
   clearTimeout(timer)
   serial++
+  lock(false)
   panel.dataset.phase='error';if(panel.ticket)memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
   panel.querySelectorAll('input').forEach(i=>i.value='')
   panel.innerHTML='<p class="bad" role="alert">'+msg('api.connection_changed')+'</p>'+deskButton('cloud',msg('ui.check_again'),'softBtn','grok')
@@ -660,8 +719,7 @@ function grokSetup(s,ticket){
    if(!manual&&current.phase===v.phase&&current.grokWake===v.grokWake&&current.revision===v.revision){
     if(!find('wakeSubmit')?.hidden)text('cloudError','');return
    }
-   editing=false
-   draw(v,manual?'gw.refreshed':'')
+   updateFromRead(v,manual?'gw.refreshed':'')
   }catch{
    if(active()&&n===serial){text('cloudError','gw.readFail');if(manual)text('wakeStatus','')}
   }finally{
@@ -693,7 +751,7 @@ function grokSetup(s,ticket){
    if(!same(v)){stop();return}
    if(v.phase==='error')throw Error()
    if(v.revision!==expected||v.phase!==current.phase||(!save&&(rejection(v)!==attempt||v.canVerifyReconnect!==current.canVerifyReconnect))){
-    editing=false;draw(v,'gw.changed');return
+    updateFromRead(v,'gw.changed');return
    }
    if(save){
     stage='save';text('wakeStatus','gw.saving')
@@ -729,6 +787,32 @@ function grokSetup(s,ticket){
    if(active()){lock(false);poll()}
   }
  }
+ function updateFromRead(v,note){
+  if(hasDraft()&&v.phase==='routine'){
+   current=v;paintCard(v);guidePhase(panel,'grok',v)
+   if(find('wakeSubmit'))find('wakeSubmit').hidden=false
+   text('wakeStatus','gw.draftRetained');text('cloudError','')
+   return
+  }
+  const discarded=hasDraft()
+  editing=false
+  draw(v,discarded?'gw.draftDiscarded':note)
+ }
+ function setRoutineStep(step,focus=false){
+  const steps=find('routineSteps')
+  if(!steps)return
+  routineStep=step
+  for(const button of steps.querySelectorAll('button')){
+   if(Number(button.dataset.step)===step){
+    button.setAttribute('aria-current','step')
+    if(focus)button.focus({preventScroll:true})
+   }else button.removeAttribute('aria-current')
+  }
+  find('routineStep1').hidden=step!==1
+  find('routineStep2').hidden=step!==2
+  if(find('routineSubmit'))find('routineSubmit').hidden=step!==2
+  if(find('routineNext'))find('routineNext').hidden=step!==1
+ }
  function draw(v,note=''){
   current=v;paintCard(v);guidePhase(panel,'grok',v)
   const phase=v.phase,form=phase==='routine'||editing
@@ -736,19 +820,27 @@ function grokSetup(s,ticket){
   const wake=waiting&&['sending','delivered','acknowledged'].includes(v.grokWake)?v.grokWake:'waiting'
   const detail=waiting?'gw.'+wake:({verify:'ui.grok_verify_help',ready:'ui.connected_to_paperclip',rejected:'ui.grok_rejected_help',recovery:'api.grok_recovery'})[phase]
   if(!form&&!detail&&phase!=='reconnect'){stop();return}
-  let body=form?'<p>'+msg(editing?'gw.replace':'gw.setup')+'</p>':phase==='reconnect'?reconnectHelp('grok',v):'<p>'+msg(detail)+'</p>'
+  let body=form?(editing?'<p>'+msg('gw.replace')+'</p>':''):phase==='reconnect'?reconnectHelp('grok',v):phase==='ready'?'':'<p>'+msg(detail)+'</p>'
   if(!form&&phase==='rejected'&&!rejection(v))body+='<small>'+msg('gw.noRetry')+'</small>'
-  if(form||canTest)body+='<p>'+msg('gw.route')+'</p><details><summary>'+msg('join.routineHelp')+'</summary>'+button('wakeCopy','gw.copy')+'</details>'
-  if(form)body+='<label>'+msg('ui.webhook_url')+'<input id="hookURL" type="url" spellcheck="false" autocomplete="off"></label><label>'+msg('ui.webhook_key')+'<input id="hookKey" '+secretAttrs+'></label><small>'+msg('gw.private')+'</small>'
+  if(form||canTest)body+=routineGuide(v,form,button)
   let actions=button('wakeRead','ui.check_again')
+  if(form)actions+=button('routineNext','ui.next',true)+'<span id="routineSubmit" hidden>'+button('wakeSubmit','ui.save_routine',true)+'</span>'
   if(!form&&(canTest||phase==='ready'||phase==='reconnect'))actions+=button('wakeEdit','ui.grok_edit')
-  if(form||phase==='verify'||v.canVerifyReconnect||rejection(v))actions+=button('wakeSubmit',form?'ui.save_routine':phase==='rejected'?'gw.retry':'ui.test_wake_up',true)
+  if(!form&&(phase==='verify'||v.canVerifyReconnect||rejection(v)))actions+=button('wakeSubmit',phase==='rejected'?'gw.retry':'ui.test_wake_up',true)
   if(phase==='ready'&&!form&&(view==='team'||$('#dotBoard')))actions+=deskButton('to-grok',msg('ui.open_chat'),'primary','grok')
   if(phase==='recovery'&&v.recovery&&!v.busy)actions+=button('wakeRecover','join.recover')
   if($('.roster')&&!v.busy)actions+=deskButton('remove-cloud',msg('ui.disconnect_2'),'softBtn resetRole','grok')
-  panel.innerHTML=cloudPill(phase)+body+'<p role="status" id="wakeStatus"></p><div role="alert" class="bad" id="cloudError"></div><div class="memberActions">'+actions+'</div>'
+  panel.innerHTML=(form?'':cloudPill(phase))+body+'<p role="status" id="wakeStatus"></p><div role="alert" class="bad" id="cloudError"></div><div class="memberActions">'+actions+'</div>'
   text('wakeStatus',note)
   find('wakeRead').onclick=()=>read(true)
+  if(find('routineSteps')){
+   setRoutineStep(routineStep)
+   find('routineSteps').onclick=e=>{
+    const chosen=e.target.closest('button[data-step]')
+    if(chosen)setRoutineStep(Number(chosen.dataset.step))
+   }
+  }
+  for(const id of ['routineNext','routineExampleNext'])if(find(id))find(id).onclick=()=>setRoutineStep(2,true)
   if(find('wakeRecover'))find('wakeRecover').onclick=async()=>{
    if(!await askConfirm(msg('join.recover')+' · '+(v.name||'Grok')+' · '+bot,msg('join.recoverWarning'))||!active()||busy||current!==v)return
    panel.ticket=beginMember('grok:'+bot)
@@ -762,15 +854,22 @@ function grokSetup(s,ticket){
     memberFeedback(panel.dataset.member,'failed',{ticket:panel.ticket})
    }
   }
-  if(find('wakeEdit'))find('wakeEdit').onclick=()=>{serial++;clearTimeout(timer);editing=true;draw(current)}
+  if(find('wakeEdit'))find('wakeEdit').onclick=()=>{serial++;clearTimeout(timer);editing=true;routineStep=2;draw(current)}
   if(find('wakeSubmit'))find('wakeSubmit').onclick=()=>submit(form)
   if(find('wakeCopy'))find('wakeCopy').onclick=async()=>{
+   const prompt=routinePrompt(v),field=find('wakePrompt')
    try{
-    await navigator.clipboard.writeText(msg('gw.template',{binding}))
-    text('wakeStatus','ui.copied')
-   }catch{text('cloudError','gw.clipFail')}
+    await navigator.clipboard.writeText(prompt)
+    if(!active()||!field.isConnected)return
+    field.hidden=true;field.value=''
+    text('routineCopyFeedback','ui.copied')
+   }catch{
+    if(!active()||!field.isConnected)return
+    field.value=prompt;field.hidden=false;if(routineStep===1)field.select()
+    text('routineCopyFeedback','join.manualCopy')
+   }
   }
-  if(note==='gw.unconfirmed')find('wakeSubmit').hidden=true
+  if(note==='gw.unconfirmed'&&find('wakeSubmit'))find('wakeSubmit').hidden=true
   if(grokWrites.has(bot)&&!busy){text('wakeStatus','gw.busy');if(find('wakeSubmit'))find('wakeSubmit').hidden=true}
  }
  until=Date.now()+120000
@@ -847,24 +946,21 @@ async function openCloud(k,action,live,expected){
   body=reconnectHelp(k,s)
   if(k==='dot'&&s.subscribed)next=button('event-test',msg('ui.test_wake_up'))
  }else if(s.phase==='local'){
-  body=`<p>${p.name} ${msg('ui.runs_in_the')} ${p.host} ${msg('ui.cloud_and_cannot_reach_localhost')}</p><small>${msg('ui.configure_a_paperclip_https_url_then_generate')}${k==='dot'?' Dot':' Bot'} ${msg('ui.target_chat')}</small>`
+  body='<p>'+msg('guide.publicAddress',{name:esc(p.name)})+'</p>'
  }else if(s.code){
-  const prompt=msg('guide.'+k,{url:s.endpoint})+(k==='grok'&&s.binding?'\n\n'+msg('gw.template',{binding:s.binding}):'')
-  body=`<p>${msg('ui.send_instructions_to')} ${p.name}</p><textarea aria-label="${msg('ui.instructions')}" readonly rows="4">${esc(prompt)}</textarea>
-  <p>${msg('guide.same_browser')}</p>
-  <small>${msg('guide.pair',{host:esc(new URL(s.endpoint).host)})}</small>
-  <details><summary>${msg('guide.manual_pair')}</summary><div class="codeRow"><code>${esc(s.code)}</code>${deskButton('copy-code',msg('guide.code'),'softBtn',k)}</div>
+  const prompt=msg('guide.'+k,{url:s.endpoint})+(k==='grok'&&s.binding?'\n\n'+routinePrompt(s):'')
+  body=`<p>${msg(k==='grok'?'guide.stepsGrok':'guide.stepsDot')}</p><textarea aria-label="${msg('ui.instructions')}" readonly rows="4" hidden>${esc(prompt)}</textarea>
+  ${k==='grok'?'<small>'+msg('guide.grokAccount')+'</small>':''}
+  <details><summary>${msg('guide.manualFallback')}</summary><div class="codeRow"><code>${esc(s.code)}</code>${deskButton('copy-code',msg('guide.code'),'softBtn',k)}</div>
   <small>${msg('ui.expires')} ${esc(new Date(s.expires).toLocaleString(locale,{timeZone:state.zone}))}</small>
   </details>`
   next=button('cloud-copy',msg(k==='grok'?'gw.onboard':'ui.copy_instructions'))
  }else if(['new','pairing','disabled'].includes(s.phase)){
-  body=`<p>${msg('ui.create_a_one_time_paperclip_invitation_for')}${p.host} ${msg('ui.destination_chat')}</p>`
-  if(k==='dot')body+='<small>'+msg('join.dotConsent')+'</small>'
+  body=`<p>${msg(k==='grok'?'guide.stepsGrok':'guide.stepsDot')}</p>`
   if(k==='grok'&&s.phase!=='pairing'){
    const adding=action==='add-bot'
-   body+='<small>'+msg('join.newRoute')+'</small>'
    body+=`<label>${msg('guide.routing_label')}<select id="botRoute"><option value="shared">${msg('guide.unified')}</option><option value="named" ${adding?'selected':''}>${msg('guide.named')}</option></select></label>
-   <small>${msg('guide.routing')}</small><label id="botLabel" ${adding?'':'hidden'}>${msg('ui.bot_name')}<input autocomplete="off" id="botName" data-add="${adding?'1':''}" maxlength="100" ${adding?'required':''} placeholder="${msg('guide.name')}"></label>`
+   <label id="botLabel" ${adding?'':'hidden'}>${msg('ui.bot_name')}<input autocomplete="off" id="botName" data-add="${adding?'1':''}" maxlength="100" ${adding?'required':''} placeholder="${msg('guide.name')}"></label>`
   }
   if(s.phase==='pairing')body+=("<small>"+msg('ui.a_new_code_invalidates_the_old_one')+"</small>")
   next=button('invite',s.phase==='pairing'?msg('ui.regenerate'):msg('ui.generate_instructions'))
@@ -872,10 +968,10 @@ async function openCloud(k,action,live,expected){
   body='<p>'+msg('join.subscribed')+'</p>'
   next=button('event-test',msg('ui.test_wake_up'))
  }else if(k==='dot'&&['expired','subscribe'].includes(s.phase)){
-  body='<p>'+msg('ui.dot_subscribe')+'</p><textarea readonly rows="4" aria-label="'+msg('ui.instructions')+'">'+esc(msg('ui.dot_renew'))+'</textarea>'
+  body='<p>'+msg('ui.dot_subscribe')+'</p><textarea hidden readonly rows="4" aria-label="'+msg('ui.instructions')+'">'+esc(msg('ui.dot_renew'))+'</textarea>'
   next=button('cloud-copy',msg('ui.copy_instructions'))
  }else{
-  body=`<p>${esc(({ready:msg('ui.connected_to_paperclip'),checking:msg('ui.checking_wake_up_status'),subscribe:msg('ui.subscribe_to_paperclip_events_in_dot_then'),approval:msg('ui.approve_the_member_in_paperclip_first')})[s.phase]||msg('ui.check_paperclip_authorization_and_retry'))}</p>`
+  if(s.phase!=='ready')body=`<p>${esc(({checking:msg('ui.checking_wake_up_status'),subscribe:msg('ui.subscribe_to_paperclip_events_in_dot_then'),approval:msg('ui.approve_the_member_in_paperclip_first')})[s.phase]||msg('ui.check_paperclip_authorization_and_retry'))}</p>`
  }
  if(s.phase==='approval'&&s.approvalId){
   body='<p>'+msg('ui.pending_approval')+'</p>'
@@ -1147,7 +1243,7 @@ root.addEventListener('click',async e=>{
  if(k==='copy-code'||k==='cloud-copy'){
   const field=$(k==='copy-code'?'#cloudGuide code':'#cloudGuide textarea')
   try{await navigator.clipboard.writeText(field.value||field.textContent);b.textContent=msg('ui.copied')}
-  catch{if(field.isConnected){window.getSelection().selectAllChildren(field);field.select?.();b.textContent=msg('join.manualCopy')}}
+  catch{if(field.isConnected){field.hidden=false;window.getSelection().selectAllChildren(field);field.select?.();b.textContent=msg('join.manualCopy')}}
   return
  }
  if(['cloud','invite','event-test','install-dot','add-bot'].includes(k)){
@@ -1166,7 +1262,10 @@ root.addEventListener('click',async e=>{
   finally{b.disabled=false;b.innerHTML=label}
   return
  }
- if(k==='close')return $('#cxDialog').close()
+ if(k==='close'){
+  const dialog=b.closest('dialog')
+  return dialog?.requestClose?dialog.requestClose():dialog?.close()
+ }
  if(k==='guide')return guide()
  if(k==='channels')return await go('channels')
  if(k==='verify'||k==='members'){
@@ -1376,7 +1475,7 @@ async function pairPage(id,prior=null){
   return response.json()
  }
  const label=msg('guide.authorize')
- const actions=`<button class="softBtn" id="manualPair">${msg('guide.manual_pair')}</button><button class="softBtn" id="readAgain">${msg('ui.check_again')}</button>`
+ const actions=`<button class="softBtn" id="manualPair" hidden>${msg('guide.manual_pair')}</button><button class="softBtn" id="readAgain">${msg('ui.check_again')}</button>`
  const wire=()=>{
   $('#manualPair').onclick=manual
   $('#readAgain').onclick=()=>current()&&pairPage(id,prior)
@@ -1390,7 +1489,7 @@ async function pairPage(id,prior=null){
   if(!current())return
   if(!items.length||items.some(item=>item.kind!=='dot'&&item.kind!=='grok'))throw Error()
   const client=`<b>${esc(req.clientName)}</b><p>${esc(req.clientOrigin||req.redirectOrigin)}</p>
-   <small>${msg('guide.callback')} ${esc(req.redirectOrigin)}</small>`
+   ${req.clientOrigin&&req.clientOrigin!==req.redirectOrigin?`<small>${msg('guide.callback')} ${esc(req.redirectOrigin)}</small>`:''}`
   frame(`${client}<label>${msg('ui.connect_members')}<select id="pendingAgent">${items.length>1||prior?`<option value="" disabled selected>— ${msg('ui.connect_members')} —</option>`:''}${items.map((item,i)=>`<option value="${i}">${item.kind==='dot'?'Dots':'Grok Bot'} · ${esc(memberLabel(items,item))}</option>`).join('')}</select></label>
    <div id="grantPreview"></div><div class="row actions">${actions}<button class="primary" id="grantApprove" disabled>${msg('guide.allow')}</button></div>`,label)
   page=generation
@@ -1405,13 +1504,13 @@ async function pairPage(id,prior=null){
   const remaining=guide=>Date.parse(guide.expires)-Date.now()-15000
   const invalid=()=>{
    if(!current())return
-   grant=null;approve.disabled=true;preview.textContent=msg('guide.invalid')
+   grant=null;approve.disabled=true;$('#manualPair').hidden=false;preview.textContent=msg('guide.invalid')
   }
   const show=async()=>{
    if(!current())return
    const n=++seq
    clearTimeout(timer)
-   grant=null;approve.disabled=true;preview.textContent=''
+   grant=null;approve.disabled=true;$('#manualPair').hidden=true;preview.textContent=''
    if(select.value==='')return
    preview.textContent=msg('ui.checking')
    try{
@@ -1425,7 +1524,7 @@ async function pairPage(id,prior=null){
     if(!(remaining(guide)>0)||info.agent?.id!==row.agent||info.providerKind!==provider)throw Error()
     preview.innerHTML=`<p><b>${esc(info.company.name)} · ${esc(info.agent.name)}</b></p>
     <p>${esc(info.permissions)}</p><small>${esc(info.accessDuration)}</small>`
-    grant=guide;approve.disabled=false
+    grant=guide;approve.disabled=false;$('#manualPair').hidden=true
     timer=setTimeout(invalid,remaining(guide))
    }catch{if(n===seq)invalid()}
   }
@@ -1440,13 +1539,13 @@ async function pairPage(id,prior=null){
     if(!current())return
     if(dest.protocol!=='https:'||dest.origin!==req.redirectOrigin)throw Error()
     location.replace(dest.href)
-   }catch{if(current()){invalid();$('#readAgain').disabled=false}}
+   }catch{if(current()){invalid();$('#readAgain').disabled=$('#manualPair').disabled=select.disabled=false}}
   }
   if(prior&&select.value==='')invalid()
   else await show()
  }catch{
   if(!current())return
   frame(`<p role="alert">${msg('guide.invalid')}</p><div class="row actions">${actions}</div>`,label);page=generation
-  wire()
+  wire();$('#manualPair').hidden=false
  }
 }

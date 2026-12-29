@@ -66,6 +66,8 @@ class Progress(unittest.TestCase):
         deployment=[event["rows"] for event in events if event["step"]==6]
         self.assertTrue(all(len(rows)==7 for rows in deployment))
         self.assertTrue(all(row["state"]=="done" for row in deployment[-1]))
+        setup=[[row["state"] for row in e["rows"]] for e in events if e["step"]==7]
+        self.assertEqual(setup,[["starting","waiting"],["done","starting"],["done","done"]])
         downloads=[event["rows"] for event in events if event["step"]==5 and event["rows"]]
         self.assertTrue(all(len(rows)==8 for rows in downloads))
         self.assertTrue(any(rows[-1]["state"]=="retrying" for rows in downloads))
@@ -169,6 +171,17 @@ class Progress(unittest.TestCase):
              patch.object(install,"dc",side_effect=["python:fixture",RuntimeError("board")]),self.assertRaisesRegex(RuntimeError,"board"):
             install.install()
         self.assertIn({"name":"Paperclip","state":"failed"},self.read()["rows"])
+
+    def test_checksum_reports_real_bytes(self):
+        data=self.root/"fixture"
+        data.write_bytes(b"x"*(2<<20))
+        seen=[]
+        def collect(state,detail,**metrics):
+            seen.append((state,detail,metrics["pct"]))
+        expected=install.download.digest(data)
+        self.assertEqual(install.download.digest(data,install.verification(collect)),expected)
+        self.assertEqual([s[2] for s in seen],[0,50,100])
+        self.assertEqual(seen[1],("verifying","1.0 / 2.0 MiB",50))
 
     def test_native_layers(self):
         rows=[]

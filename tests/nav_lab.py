@@ -314,16 +314,18 @@ async function run(){
  }
  await find(msg('ui.extraction_model'))
  verify(roleFocus()==='extract'&&$('#modelPanel'),'real model panel')
- const rows=[...document.querySelectorAll('[data-model-role]')]
+ const rows=[...document.querySelectorAll('[data-model-role]'),...$('#extraModelRoles').content.querySelectorAll('[data-model-role]')]
  verify(rows.length===roles.length+3,'all roles rendered')
  for(const row of rows){
   const key='model:'+row.dataset.modelRole
   verify(entries[key]===row.querySelector('b').textContent,'shared caption '+key)
   verify(await showPanel(key)&&roleFocus()===row.dataset.modelRole,'focus '+key)
  }
+ $('.auxModels[open]')?.close();await pause()
  $('#modelPanel [data-x=manage]').click();await pause()
  await find(msg('ui.role_vision'))
- verify(roleFocus()==='vision'&&$('#roles').closest('details').open,'nested role search')
+ verify(roleFocus()==='vision'&&$('#roles').closest('dialog').open,'auxiliary role search')
+ $('.auxModels[open]')?.close();await pause()
  $('#modelPanel [data-x=manage]').click();await pause()
  await find(msg('lib.learning'))
  verify($('dialog[open] [data-learning]').disabled,'learning needs model')

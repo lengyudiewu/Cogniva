@@ -50,13 +50,21 @@ async function exercise(){
   check(!isSecureContext,'expected plain HTTP')
   let revision='first',mutations=[]
   let fail=true,submitted=[],recovery=0,manualLost=true,historyFailed=true
+  let listCase='empty',targetReads=0
   Object.assign(window,{state:{zone:'UTC'},view:'schedule',active:()=>true,platforms:{weixin:'WeChat'},
    esc:s=>String(s).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('"','&quot;'),icon:()=>'',workFeedback:()=>{},
    Library:{pager:()=>'',bindPages:()=>{}},Migration:{page:()=>'',mount:()=>{}},api:async(op,args)=>{
     if(op==='plans/context')return {zone:'Asia/Shanghai',notify:'preview',channel:'weixin'}
-    if(op==='plans/list')return {jobs:[{revision,id:'test',name:'Fixed zone',zone:'America/New_York',ref:'',target:{kind:'native'},
-     schedule:{kind:'once',run_at:'2099-03-03T02:30:00Z'},state:'scheduled'},{id:'old',name:'Old',target:{kind:'agent',agent:'A'},revision:'legacy',needsReview:true,prompt:'Read',schedule:{kind:'cron',expr:'0 9 * * *'},state:'scheduled'}],total:2,page:1,ready:true,channel:'weixin',notify:'preview',zone:'Asia/Shanghai'}
+    if(op==='plans/list'){
+     if(listCase==='failed')throw Error('fixture list unavailable')
+     const jobs=[{revision,id:'test',name:'Fixed zone',zone:'America/New_York',ref:'',target:{kind:'native'},
+      schedule:{kind:'once',run_at:'2099-03-03T02:30:00Z'},state:'scheduled'},{id:'old',name:'Old',target:{kind:'agent',agent:'A'},revision:'legacy',needsReview:true,prompt:'Read',schedule:{kind:'cron',expr:'0 9 * * *'},state:'scheduled'}]
+     const visible=listCase==='empty'?[]:listCase==='partial'?jobs.slice(0,1):jobs
+     const unavailable=listCase==='partial'?['OpenViking']:[]
+     return {jobs:visible,total:visible.length,page:1,ready:true,channel:'weixin',notify:'preview',zone:'Asia/Shanghai',limited:!!unavailable.length,unavailable}
+    }
     if(op==='plans/targets'){
+     targetReads++
      if(fail)throw Error('503')
      return {members:[{id:'A',name:'Sample',models:['m1']},{id:'B',name:'Sample'}]}
     }
@@ -87,6 +95,17 @@ async function exercise(){
   if(typeof requestId==='undefined')window.requestId=()=>Array.from(crypto.getRandomValues(new Uint8Array(16)),x=>x.toString(16).padStart(2,'0')).join('')
   const mount=async()=>{$('main').innerHTML=Planner.page();await Planner.mount()}
   await mount()
+  check($('.calEmpty')?.textContent.includes(msg('cal.none'))&&!targetReads,'empty plans wait for targets')
+  listCase='partial'
+  await click('.calTools [data-plan=refresh]')
+  check(!!$('.calRow')&&$('.calNotice').textContent.includes('OpenViking')&&!targetReads,'partial list loses readable source')
+  listCase='failed'
+  await click('.calNotice [data-plan=refresh]')
+  check($('.calNotice').hidden&&$('[data-plan=new]').disabled,'list failure keeps previous readiness')
+  check($('.calEmpty')?.textContent.includes('fixture list unavailable'),'list failure has no error')
+  listCase='complete'
+  await click('.calEmpty [data-plan=refresh]')
+  check(document.querySelectorAll('.calRow').length===2&&!$('[data-plan=new]').disabled,'list retry does not restore plans')
   await click('[data-plan=new]')
   check($('dialog'),'HTTP editor')
   check($('dialog [type=submit]').disabled,'unknown members')
@@ -98,6 +117,7 @@ async function exercise(){
   const select=$('[name=reportModel]')
   select.value='m1'
   await click('[name=kind][value=backup]')
+  check($('[name=scopes][value=resources]').checked,'new scheduled backup includes resources')
   await click('[name=kind][value=edition]')
   check(select.value==='m1','retained model')
   check($('[name=notify]').value==='','quiet by default')
@@ -154,7 +174,7 @@ async function exercise(){
   await mount()
   await click('[data-plan=manual]')
   await click('dialog [type=submit]')
-  check(submitted[2].scopes.includes('knowledge'),'manual backup')
+  check(submitted[2].scopes.includes('knowledge')&&submitted[2].scopes.includes('resources'),'manual backup')
   await click('[name=scopes][value=knowledge]')
   await click('dialog [type=submit]')
   check(submitted.length===3&&$('dialog .hAlert').textContent===msg('api.plan_changed'),'changed scope recovery')

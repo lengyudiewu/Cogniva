@@ -127,8 +127,17 @@ def vault():
     if not result.get("recovery_keys_base64") or not result.get("root_token"):
         raise SystemExit("请核对凭证库初始化结果。")
 
+def prepare_files():
+    # Only this child directory belongs to the optional file store.
+    if Path("/resources").is_dir():
+        files=Path("/resources/files")
+        files.mkdir(mode=0o700,exist_ok=True)
+        if files.resolve()!=files:raise SystemExit("资源目录异常")
+        os.chown(files,10001,10001)
+
 def main():
     os.umask(0o077)
+    prepare_files()
     if sys.argv[1:] in (["vault"],["bootstrap"]):
         import locker
         vault()

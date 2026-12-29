@@ -28,7 +28,7 @@
 .aFolders h3,.aFolders summary{font-size:13px;color:var(--secondary);margin:16px 8px 6px;padding:4px 0}
 .aFolders .treeItem{min-height:39px;justify-content:flex-start;width:100%;padding-inline:12px;gap:10px;border-color:transparent;border-radius:9px}
 .aFolders details{border-top:1px solid #edf1f7;margin:6px 2px 0}
-.aFolders summary{list-style:none;display:flex;align-items:center;gap:8px;padding:9px;margin:4px 0 0;border-radius:8px;color:#3e5275;font-weight:600}
+.aFolders summary{list-style:none;display:flex;align-items:center;gap:8px;padding:9px;margin:4px 0 0;border-radius:8px;color:#3e5275;font-weight:600;overflow-wrap:anywhere}
 .aFolders summary::-webkit-details-marker{display:none}
 .aFolders details:not([open]) summary svg{transform:rotate(-90deg)}
 .aFolders summary:hover{background:#f3f6fc}

@@ -285,7 +285,7 @@ probe_loop(){
 
     def test_bootstrap_elapsed_and_failure(self):
         with tempfile.TemporaryDirectory() as tmp:
-            with patch.object(self,"helpers",self.helpers.replace("read -r -t 5","read -r -t 0.05")):
+            with patch.object(self,"helpers",self.helpers.replace("read -r -t 0.2","read -r -t 0.05").replace("last=$SECONDS","last=-1")):
                 result=self.shell("""
 log=log boot_tty=1 boot_width=79 boot_step=4
 slow(){ echo waiting; sleep 0.4; return 37; }
@@ -295,6 +295,33 @@ quiet slow
             self.assertIn("Installing",result.stdout)
             self.assertNotIn("waiting",result.stdout)
             self.assertEqual(Path(tmp,"log").read_text().strip(),"waiting")
+
+    def test_native_bootstrap_progress(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            result=self.shell(r"""
+work=. log=log boot_tty=1 boot_width=99 boot_step=2 boot_label=Runtime
+apt-get(){ echo 'pmstatus:pkg:42.1:example' >&3; sleep 0.7; }
+apt_run install
+boot_step=3 boot_label=Address
+curl(){ sleep 0.8; echo 1.1.1.1; }
+public_ip(){ cat; }
+boot_run lookup_address fixture
+[[ $(cat ip) == 1.1.1.1 ]]
+boot_step=4 boot_label=Cogniva archive=fixture
+curl(){
+    printf 'HTTP/2 302\r\nContent-Length: 7\r\nLocation: private\r\nHTTP/2 200\r\ncontent-length: 8\r\n\r\n'
+    printf abcd >fixture
+    sleep 0.8
+    return 23
+}
+boot_source=archive quiet archive_download
+""",tmp)
+            self.assertEqual(result.returncode,23,result.stderr)
+            self.assertIn("Install 42%",result.stdout)
+            self.assertIn("50%",result.stdout)
+            self.assertGreaterEqual(result.stdout.count("●"),2)
+            self.assertNotIn("private",result.stdout+Path(tmp,"log").read_text())
+            self.assertNotIn("1.1.1.1",result.stdout)
 
     def test_language_and_literal_notes(self):
         for override,locale,language,want in [("","","C","zh"),("","","en_US.UTF-8","en"),

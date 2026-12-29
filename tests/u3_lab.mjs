@@ -75,7 +75,7 @@ async function verify(lang,width){
  let capabilityLost=false,verified=0,mismatch=false,checks=[],jobFail=false,drift=false,broken=false,failed=false,received=0,list,offset=0,submitted=0,versionError=false
  window.api=async(name,d)=>{
   switch(name){
-   case 'knowledge/list':list=d;return {items:docs,more:false,partial:!!d.query}
+   case 'knowledge/list':list=d;return {items:d.role==='owner'?docs:[],more:false,partial:!!d.query}
    case 'knowledge/read':if(broken)throw Error('offline');return structuredClone(docs.find(r=>r.uri===d.uri))
    case 'knowledge/revisions':if(versionError)throw Error('offline');return d.revision?{content:'old'}:{items:[1,2,3].map(id=>({id,time:'2026-01-0'+id}))}
    case 'knowledge/graph':return {edges:[],unreadable:0,offset:1,more:true}
@@ -176,6 +176,37 @@ async function verify(lang,width){
   check(!!$('.aProcesses button:enabled'),'no recovery for partial capabilities')
   await click('[data-lib=dismiss]');capabilityLost=false
   if(!$('.aFolders'))await click('[data-lib=folders]')
+  state.assistant={profile:{name:'Fixture <Personal>'},workName:'Fixture Workspace'}
+  await page()
+  for(const [role,shelf,label,heading] of [
+   ['hermes','notebook','Hermes','taskSpaces'],['grok','notebook','Grok Bot','taskSpaces'],
+   ['personal','sessions','Fixture <Personal>','chatSpaces'],['workbench','sessions','Fixture Workspace','chatSpaces']
+  ]){
+   if(!$('.aFolders'))await click('[data-lib=folders]')
+   const choice=`[data-lib=shelf][data-val="${role}:${shelf}"]`
+   const group=$(choice)?.closest('details').querySelector('summary')
+   check(group?.textContent.includes(label),'wrong group '+role)
+   if(group&&!group.closest('details').open)group.click()
+   if(width===1280&&role==='workbench')$(choice).scrollIntoView({block:'nearest'})
+   await click(choice)
+   check(list.role===role&&list.shelf===shelf,'wrong knowledge scope '+role)
+   check($('.aEmpty')?.textContent.includes(msg('lib.noRecords')),'empty scope '+role)
+   check($('.aTrail')?.textContent.includes(label)&&$('.aTrail').textContent.includes(msg('lib.'+heading)),'missing breadcrumb identity '+role)
+   if(width===1280&&role==='workbench'){
+    const folders=$('.aFolders')
+    const bounds=folders.getBoundingClientRect()
+    const current=$(choice).getBoundingClientRect()
+    const heading=$(choice).closest('details').querySelector('summary').getBoundingClientRect()
+    check(folders.scrollTop>0&&heading.top>=bounds.top&&current.bottom<=bounds.bottom,'active archive hidden after redraw')
+    folders.scrollTop=40
+    const outer=window.scrollY,main=$('main').scrollTop
+    set($('[data-pick=sort]'),'oldest');await pause()
+    check($('.aFolders').scrollTop===40,'same archive redraw moves folder scroll')
+    check(window.scrollY===outer&&$('main').scrollTop===main,'archive redraw scrolls the page')
+   }
+  }
+  delete state.assistant
+  if(!$('.aFolders'))await click('[data-lib=folders]')
   check(!!$('[data-val="owner:memory"]'),'no owner experience')
   await click('[data-val="owner:memory"]')
   check(list.role==='owner'&&list.shelf==='memory','wrong owner memory query')
@@ -224,6 +255,12 @@ async function verify(lang,width){
   await Library.locate(docs[0])
   check($('.aArticle').innerText.includes(msg('cal.sent')),'missing receipt')
   await page('lock');await click('[data-lib=add]')
+  check($('[name=kind]').required&&!$('[name=kind]').value&&!$('[name=item-private]'),'all categories should not preselect a type')
+  await click('[data-lib=dismiss]')
+  if(!$('[data-lib=shelf][data-val="owner:certificate"]'))await click('[data-lib=folders]')
+  await click('[data-lib=shelf][data-val="owner:certificate"]')
+  await click('[data-lib=add]')
+  check($('[name=kind]').value==='certificate','selected category should prefill new credential')
   check(!$('[name=item-private]').required,'certificate needs private')
   const original=File.prototype.text
   const f=new File(['-----BEGIN PRIVATE KEY-----\nexample\n-----END PRIVATE KEY-----'],'sample.pem')
@@ -360,8 +397,9 @@ async function verify(lang,width){
   select(1);await click('form [type=submit]')
   check(!$('[name=scopes]')&&$('form').innerText.includes(msg('move.replaced')),'begin silently adopted foreign complete upload')
   const mount=async()=>{
-   active={id:'A',kind:'content',scopes:['history','settings'],size:12,offset:12}
+   active={id:'A',kind:'content',scopes:['history','resources','settings'],size:12,offset:12}
    document.body.innerHTML=Migration.page();Migration.mount();await pause()
+   check($('[value=resources]').checked&&!$('[value=settings]').checked,'resource files selected independently of settings')
   }
   const confirm=async()=>{
    $('[value=settings]').checked=true;await click('form [type=submit]')

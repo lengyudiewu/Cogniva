@@ -10,14 +10,43 @@ if(!shell||!/^chrome-headless-shell(.exe)?$/i.test(basename(shell)))throw Error(
 const read=name=>readFileSync(new URL('../web/'+name,import.meta.url))
 const packs=Object.fromEntries(['zh-CN','en'].map(k=>[k,JSON.parse(read('locales/'+k+'.json'))]))
 const preview=process.env.STUDIO_PREVIEW
-if(preview&&!['model','pending','channel','credential'].includes(preview))throw Error('Unknown preview')
+if(preview&&!['model','pending','channel','credential','setup-model','aux-model','setup-vector'].includes(preview))throw Error('Unknown preview')
 const extra=process.env.U1_STRINGS
 if(extra&&existsSync(extra))for(const [key,[zh,en]] of Object.entries(JSON.parse(readFileSync(extra)))){
  packs['zh-CN'].messages[key]=zh;packs.en.messages[key]=en
 }
 let finish
+let uploadFailures=1,assetFiles=new Map()
+const listing=()=>({
+ items:[...assetFiles.values()].map(file=>({id:file.id,name:file.name,bytes:file.body.length,type:'image',created:file.id,group:0,tags:[],gone:false})),
+ groups:[{id:0,parent:0,name:''}],tags:[]
+})
 const server=createServer((req,res)=>{
  const path=req.url.slice(1)
+ if(path==='api/resources/list'){res.setHeader('Content-Type','application/json');return res.end(JSON.stringify(listing()))}
+ if(path==='api/resources/upload'&&req.method==='POST'){
+  const chunks=[]
+  req.on('data',chunk=>chunks.push(chunk)).on('end',()=>{
+   const name=decodeURIComponent(req.headers['x-file-name']||'')
+   res.setHeader('Content-Type','application/json')
+   if(req.headers['x-resource-source']!=='avatar'){res.statusCode=400;return res.end(JSON.stringify({error:'Expected avatar source'}))}
+   setTimeout(()=>{
+    if(uploadFailures-->0){res.statusCode=503;return res.end(JSON.stringify({error:'Fixture upload failed'}))}
+    const body=Buffer.concat(chunks)
+    const known=[...assetFiles.values()].find(f=>f.body.equals(body))
+    if(known)return res.end(JSON.stringify({id:known.id,reused:true}))
+    const id=assetFiles.size+1
+    assetFiles.set(id,{id,body,name})
+    res.end(JSON.stringify({id}))
+   },280)
+  })
+  return
+ }
+ if(/^api\/resources\/\d+$/.test(path)){
+  const item=assetFiles.get(Number(path.split('/').pop()))
+  if(!item){res.writeHead(404).end();return}
+  res.setHeader('Content-Type','image/png');return res.end(item.body)
+ }
  if(path==='result'&&req.method==='POST'){
   let report=''
   req.setEncoding('utf8').on('data',s=>report+=s).on('end',()=>{res.end();finish(report)})
@@ -38,6 +67,7 @@ server.listen(0,'127.0.0.1')
 await once(server,'listening')
 try{
  for(const [lang,width] of [['zh-CN',390],['en',1280]]){
+  uploadFailures=1;assetFiles=new Map()
   const profile=mkdtempSync(join(tmpdir(),'studio-'))
   const report=new Promise(resolve=>{finish=resolve})
   const child=spawn(shell,['--user-data-dir='+profile,'--disable-background-networking','--disable-gpu','--no-first-run','--no-proxy-server','--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1','--window-size='+width+',844',...(preview?['--screenshot='+join(tmpdir(),preview+'-'+width+'.png'),'--virtual-time-budget=10000']:[]),'http://127.0.0.1:'+server.address().port+'/#'+lang],{windowsHide:true,timeout:30000})
@@ -66,7 +96,7 @@ function fixture(preview){
   routes[name]=new Promise(r=>{release=r})
   return value=>{delete routes[name];release(value)}
  }
- const model={provider:'Demo',id:'sample',ref:'one'}
+ const model={provider:'Demo',id:'sample',ref:'one',url:'mock'}
  const account={step:'channels',zone:'UTC',zones:['UTC'],members:[],profileModels:{main:{...model,personal:true,workbench:true},extra:{...model,id:'other'}},assistant:{active:true,profile:{name:'Test'},model,refs:{one:{url:'mock',label:'One'},two:{url:'mock',label:'Two'}},channels:{telegram:'Sample'},notify:'telegram',bindings:{telegram:'version1'}}}
  const items=['A','B','C'].map(id=>({id,created:1,folder:'',title:'Chat '+id}))
  const history=Object.fromEntries(items.map(({id})=>[id,[{question:'Q'+id,answer:'Reply '+id}]]))
@@ -83,6 +113,7 @@ function fixture(preview){
  window.onunhandledrejection=e=>problems.push(String(e.reason))
  const post=window.fetch.bind(window)
  window.fetch=async(url,options={})=>{
+  if(url.startsWith('/api/resources/'))return post(url,options)
   const name=url.slice(5),data=JSON.parse(options.body||'{}')
   requests.push({name,data})
   const request=routes[name]??responses[name]??{}
@@ -97,6 +128,19 @@ function fixture(preview){
   const send=async()=>{input().form.requestSubmit();await wait()}
   try{
    await wait()
+   if(['setup-model','aux-model','setup-vector'].includes(preview)){
+    account.step='model'
+    info.roles=['workbench','fallback','vision','title_generation']
+    responses['knowledge/vector']={stage:'ready',local:true,available:true,model:'BGE',dim:512,models:[]}
+    await load()
+    if(preview==='aux-model')await click('[data-x=modelRoles]')
+    if(preview==='setup-vector'){
+     await click('[data-vector-open]')
+     await change('.vectorDialog [name=pick]','new')
+    }
+    return
+   }
+   const nativeConfirm=askConfirm
    askConfirm=async()=>true
    await click('[data-x=preview]')
    const delivery=calls('studio/deliver')[0]?.data
@@ -465,8 +509,17 @@ function fixture(preview){
    check(calls('studio/model').length===1&&!!$('.roleModal[open]'),'verify skipped')
    if(!$('.roleModal[open]'))await click('[data-x=role][data-v=main]')
    $('[name=model]').value='slow'
+   const previousConfirm=askConfirm
+   askConfirm=nativeConfirm
    const finish=pause('studio/model')
    await click('.roleModal [type=submit]')
+   check($('.confirmBox[open]')?.textContent.includes(msg('ui.assignments_tip')),'changed main model confirms follower impact')
+   await click('.confirmBox [value=cancel]')
+   for(let i=0;i<20&&$('.roleModal [type=submit]')?.disabled;i++)await wait()
+   check(calls('studio/model').length===1&&$('[name=model]').value==='slow','cancel preserves model draft without saving')
+   await click('.roleModal [type=submit]')
+   await click('.confirmBox [value=yes]')
+   askConfirm=previousConfirm
    const old=$('.roleModal')
    old.close();old.onclose()
    editRole(roleDialog('extract',''))
@@ -490,20 +543,60 @@ function fixture(preview){
    check($('[role=status].modelWarning')&&state.chatOptions?.extra?.efforts[0]==='low','archive notice or model capabilities')
    await setupView('profile')
    check($('[name=call]').maxLength===50,'nickname max length')
-   await click('[data-x=upload][data-v=personal]')
-   const picker=$('.cropper input[type=file]')
+   for(const key of ['style','workStyle'])check(getComputedStyle($('[name='+key+']')).resize==='none','resizable '+key)
+   check(!$('[data-x=upload]'),'duplicate avatar upload')
+   await click('#photo-personal button')
+   await click('.cropper [data-tab=upload]')
+   check(!$('.cropper input[type=file]')&&!$('.cropper .resourcePick'),'duplicate library entrance')
+   await click('.cropper .dropZone')
+   const picker=()=>$('.assetChooser[open] input[type=file]')
    const upload=async file=>{
     const bundle=new DataTransfer()
-    bundle.items.add(file);picker.files=bundle.files;picker.dispatchEvent(new Event('change'));await wait(90)
+    bundle.items.add(file);picker().files=bundle.files;picker().dispatchEvent(new Event('change'));await wait(90)
+   }
+   const until=async(selector,condition=el=>!!el)=>{
+    for(let n=0;n<100&&!condition($(selector));n++)await wait()
+    check(condition($(selector)),'Picker condition not reached '+selector)
    }
    const canvas=document.createElement('canvas')
    const png=await new Promise(resolve=>canvas.toBlob(resolve))
-   await upload(new File([png],'demo.png',{type:'image/png'}))
-   for(let n=0;n<100&&$('.cropper .primary').disabled;n++)await wait()
-   check(!$('.cropper .primary').disabled,'initial upload did not finish')
+   const file=new File([png],'demo.png',{type:'image/png'})
+   await upload(file)
+   await until('.assetChooser[open] [role=progressbar]:not([hidden])')
+   await until('.assetChooser[open] .assetActions:not([hidden])')
+   check($('.assetChooser[open] .assetUpload small')?.textContent==='Fixture upload failed','wrong response after first upload')
+   await click('.assetChooser[open] .assetActions button')
+   await until('.assetChooser[open] [data-id="1"][aria-pressed=true]')
+   await click('.assetChooser[open] [data-r-view=list]')
+   check(!!$('.assetList .assetItems [data-id="1"][aria-pressed=true]'),'view switch lost the selection')
+   await click('.assetChooser[open] .rFlipOrder')
+   check(!!$('.assetItems [data-id="1"][aria-pressed=true]'),'reverse order lost the selection')
+   await click('.assetChooser[open] [data-action=use]')
+   await until('.cropper .primary',el=>el&&!el.disabled)
+   await click('.cropper [data-pick]')
+   await until('.assetChooser[open] input[type=file]')
    await upload(new File(['bad'],'broken.txt',{type:'text/plain'}))
-   check(!$('.cropper .primary').disabled&&!$('.cropper [role=alert]').hidden,'replacement disabled existing crop')
-   $('.cropper').close()
+   await until('.assetChooser[open] .assetActions:not([hidden])')
+   await click('.assetChooser[open] header [data-action=close]')
+   check(!$('.cropper .primary').disabled&&!$('.cropper .cropArea').hidden,'invalid replacement lost existing crop')
+   const drag=new DataTransfer();drag.items.add(file)
+   $('.cropper').dispatchEvent(new DragEvent('drop',{dataTransfer:drag,bubbles:true,cancelable:true}))
+   await until('.assetChooser[open] [data-id="1"][aria-pressed=true]')
+   check(document.querySelectorAll('.assetChooser[open] [data-id]').length===1,'deduplicated upload was added twice')
+   await click('.assetChooser[open] [data-action=use]')
+   await until('.cropper .primary',el=>el&&!el.disabled)
+   await click('.cropper [data-pick]')
+   await upload(file)
+   await until('.assetChooser[open] [data-progress=saving]')
+   const pendingAsset=$('.assetChooser[open] .assetUpload')
+   const closedProgress=pendingAsset.querySelector('small')
+   const beforeClose=closedProgress.textContent
+   await click('.assetChooser[open] header [data-action=close]')
+   await wait(330)
+   check(!$('.assetChooser[open]')&&closedProgress.textContent===beforeClose&&!$('.cropper .primary').disabled,
+    'late upload response changed the closed picker or the active crop')
+   await click('.cropper .primary')
+   check(draftPhotos.personalResource==='1','crop did not retain the original resource ID')
    routes['studio/status']=fail
    await setupView('install').catch(()=>{})
    check(!!$('[data-x=retryProgress]'),'no progress retry')

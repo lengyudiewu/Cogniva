@@ -28,7 +28,10 @@ def apply(source,root):
     updates=json.loads((source/"ops/previous.json").read_text("utf8"))
     release=(root/".release").read_text("ascii").splitlines()
     version=release[0].split()[0]
-    if version=="v0.3.0-preview.13":
+    if version=="v0.3.0-preview.14":
+        if release[1:]!=["84fc964ab1345cd128584a9dff2bb661a5050fc492898c0b80b9d3c9192ab70f"]:
+            raise SystemExit("Unsupported build")
+    elif version=="v0.3.0-preview.13":
         if release[1:]!=["2228a1cad851b9167619be818e6339a597e6d4dd7e4c8ccddef343edf555262b"]:
             raise SystemExit("Unsupported build")
     elif version=="v0.3.0-preview.12":

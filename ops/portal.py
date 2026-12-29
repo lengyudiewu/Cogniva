@@ -61,9 +61,13 @@ def decode(ts):
     except (ValueError,TypeError):return 0
 
 def issue(i):
-    return dict(id=i["id"],number=i.get("identifier") or "",title=i.get("title",""),status=i["status"],
+    row=dict(id=i["id"],number=i.get("identifier") or "",title=i.get("title",""),status=i["status"],
                 src=i.get("createdByAgentId"),agent=i.get("assigneeAgentId"),parent=i.get("parentId"),
                 owner=bool(i.get("assigneeUserId")),finished=i.get("completedAt"),at=i.get("updatedAt") or i.get("createdAt"))
+    marks=i.get("kvLabels")
+    if isinstance(marks,dict) and marks.get(cloud.DIRECT_CHAT_LABEL)==cloud.DIRECT_CHAT_VALUE:
+        row["privateChat"]=True
+    return row
 
 def work(c,**params):
     # The native index projection retains status, dates, creator, assignee
@@ -83,6 +87,29 @@ def pages(c,*,start=0,**params):
         rows.extend(part)
         if len(part)<100:return rows,False
     return rows,True
+
+def task_rows(db,rows):
+    """Private chats use native issues too. Match their origin, never their title."""
+    rows=[r for r in rows if not r.get("privateChat")]
+    if not rows:return []
+    keys=[r["id"] for r in rows]
+    slots="("+",".join("?" for _ in keys)+")"
+    direct={r[0] for r in db.execute("SELECT issue FROM jobs WHERE coalesce(origin,'web')='web' AND issue IN "+slots,keys)}
+    direct.update(r[0] for r in db.execute("SELECT receipt FROM member_requests WHERE scope='direct' AND receipt IN "+slots,keys))
+    # A grouped or archived legacy conversation can predate request receipts.
+    direct.update(r[0] for r in db.execute("SELECT issue FROM member_chat_layout WHERE issue IN "+slots,keys))
+    # Legacy reply subscriptions were created exclusively by direct assistant chats.
+    direct.update(r[0] for r in db.execute("SELECT issue FROM dot_delivery WHERE issue IN "+slots,keys))
+    return [r for r in rows if r["id"] not in direct]
+
+def recent_tasks(db,c,results):
+    items={r["id"]:r for r in results}
+    # Bound the scan just like pages(), even for a busy chat-only site.
+    for offset in range(0,1000,100):
+        batch=work(c,status="done",offset=offset,limit=100)
+        items.update((r["id"],r) for r in task_rows(db,batch))
+        if len(items)>=20 or len(batch)<100:break
+    return sorted(items.values(),key=lambda r:r["at"] or "",reverse=True)[:20]
 
 def project(rows,dates,zone):
     indexed={r["id"]:r for r in rows}
@@ -219,6 +246,7 @@ def overview(db,zone,ids,c):
     today,reviews,missing,limited=pending_sources(c)
     errors=["Paperclip"] if missing else []
     partial=limited
+    today=task_rows(db,today)
     rows={r["id"]:r for r in today}
     agents={}
     totals={}
@@ -232,16 +260,15 @@ def overview(db,zone,ids,c):
         try:
             recent,truncated=completed.result()
             partial|=truncated
+            recent=task_rows(db,recent)
             rows.update({r["id"]:r for r in recent})
             totals=project(rows.values(),dates,zone)
             if len(recent)<20:
                 # Older results fill the card only. They do not affect work
                 # in progress or this week's collaboration count.
-                older=work(c,status="done",limit=20)
-                results={r["id"]:r for r in older+totals["results"]}
-                totals["results"]=sorted(results.values(),key=lambda r:r["at"] or "",reverse=True)[:20]
+                totals["results"]=recent_tasks(db,c,totals["results"])
         except UNAVAILABLE:errors.append("Paperclip")
-        try:rows.update({r["id"]:r for r in latest.result()})
+        try:rows.update({r["id"]:r for r in task_rows(db,latest.result())})
         except UNAVAILABLE:errors.append("Paperclip")
     if "tasks" in missing:
         # The chart needs both activity and completion counts.
@@ -290,10 +317,9 @@ def activity(db,c,d):
         if not batch:break
         keys=[r["id"] for r in batch]
         slots="("+",".join("?" for _ in batch)+")"
-        direct={r[0] for r in db.execute("SELECT issue FROM jobs WHERE coalesce(origin,'web')='web' AND issue IN "+slots,keys)}
         scheduled={r[0] for r in db.execute("SELECT issue FROM occurrences WHERE issue IN "+slots,keys)} if has_schedule else set()
-        for r in batch:
-            if r["id"] in direct or not r["src"]:continue
+        for r in task_rows(db,batch):
+            if not r["src"]:continue
             joint=bool(r["agent"] and r["src"]!=r["agent"])
             kind="team" if joint else "self"
             timed=r["id"] in scheduled
@@ -544,7 +570,7 @@ def handle(db,action,d):
             filters.pop("limit")
             filters.pop("offset")
             rows,partial=pages(c,updatedSince=utc(meter.bounds(day,zone)[0]),**filters)
-            rows=[r for r in rows if meter.date_of(decode(r["finished"] or r["at"]),zone)==day]
+            rows=[r for r in task_rows(db,rows) if meter.date_of(decode(r["finished"] or r["at"]),zone)==day]
             return dict(items=rows[offset:offset+size],more=len(rows)>offset+size,partial=partial,
                         total=None if partial else len(rows))
         items=work(c,**filters)

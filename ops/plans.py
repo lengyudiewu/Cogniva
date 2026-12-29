@@ -1,5 +1,6 @@
 """Hermes owns dates and triggers. Local rows link a native occurrence to its authorized action."""
 import calendar
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import hashlib
 import json
@@ -20,7 +21,7 @@ MUTATE=threading.Lock()
 # Native OVPack exports may take minutes. Keep one exporter and let
 # Paperclip accept and return assignments independently of that work.
 WORK={kind:threading.Event() for kind in ("agent","backup")}
-SCOPES=("knowledge","history","memory","compiled","settings")
+SCOPES=("knowledge","history","memory","compiled","resources","settings")
 
 def schema(db):
     desktop.report_schema(db)
@@ -760,6 +761,24 @@ def page_of_jobs(db,jobs,d):
     items=[data_for(db,row) for row in rows[offset:offset+size]]
     return dict(jobs=items,total=len(rows),more=offset+size<len(rows),page=offset//size+1)
 
+def compile_jobs():
+    import synthesis
+    ensure(locker.read("knowledge-ready.json"),"api.knowledge_model")
+    client=viking.Client()
+    drifted=[]
+    items=synthesis.schedules(client,skip_drift=True,drifted=drifted)
+    def activity(job):
+        try:
+            spec=synthesis.job_spec(job["target"]["source"])
+            runs=synthesis.history(client,spec)
+            job["busy"]=any(run["status"] in ("pending","queued","running","cancelling") for run in runs)
+        except (OSError,KeyError,ValueError,TypeError,RuntimeError,studio.Issue):
+            job["unconfirmed"]=True
+    if items:
+        with ThreadPoolExecutor(max_workers=4) as pool:
+            list(pool.map(activity,items))
+    return items,bool(drifted or any(j.get("unconfirmed") for j in items))
+
 def handle(db,action,d):
     import delivery
     schema(db)
@@ -808,33 +827,31 @@ def handle(db,action,d):
         jobs=[]
         unavailable=[]
         errors=(OSError,KeyError,ValueError,TypeError,RuntimeError,studio.Issue)
-        try:online=ready(db)
-        except errors:online=False
-        if cfg.get("active") and cfg.get("model"):
+        online=False
+        # Overlap independent reads. SQLite and reconciliation stay on this thread.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            compiled=pool.submit(compile_jobs)
+            if cfg.get("active") and cfg.get("model"):
+                health=pool.submit(studio.report,cfg)
+                try:
+                    with MUTATE:
+                        jobs=control("list")["jobs"]
+                        pending={r["ref"]:r["proof"] for r in db.execute("SELECT ref,proof FROM plan_writes WHERE route IS NOT NULL")}
+                        for j in jobs:
+                            ref=j.get("ref")
+                            if ref in pending and pending[ref]==native_proof(j):
+                                reconcile(db,j)
+                except errors:
+                    unavailable.append("Hermes")
+                    online=False
+                else:
+                    try:online=bool(health.result().get("online"))
+                    except errors:pass
             try:
-                with MUTATE:
-                    jobs=control("list")["jobs"]
-                    pending={r["ref"]:r["proof"] for r in db.execute("SELECT ref,proof FROM plan_writes WHERE route IS NOT NULL")}
-                    for j in jobs:
-                        ref=j.get("ref")
-                        if ref in pending and pending[ref]==native_proof(j):
-                            reconcile(db,j)
-            except errors:
-                unavailable.append("Hermes")
-                online=False
-        try:
-            import synthesis
-            ensure(locker.read("knowledge-ready.json"),"api.knowledge_model")
-            client=viking.Client()
-            drifted=[]
-            compiled=synthesis.schedules(client,skip_drift=True,drifted=drifted)
-            jobs.extend(compiled)
-            for job in compiled:
-                spec=synthesis.job_spec(job["target"]["source"])
-                runs=synthesis.history(client,spec)
-                job["busy"]=any(run["status"] in ("pending","queued","running","cancelling") for run in runs)
-            if drifted:unavailable.append("OpenViking")
-        except errors:unavailable.append("OpenViking")
+                items,partial=compiled.result()
+                jobs.extend(items)
+                if partial:unavailable.append("OpenViking")
+            except errors:unavailable.append("OpenViking")
         page=page_of_jobs(db,jobs,d)
         return dict(**page,ready=online,zone=zone(db),**notice_context(db),
                     limited=bool(unavailable),unavailable=unavailable,

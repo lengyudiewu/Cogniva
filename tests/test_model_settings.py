@@ -93,6 +93,26 @@ class ModelSettings(unittest.TestCase):
         self.call("install")
         self.assertEqual(self.settings()["modelId"],"third")
 
+    def test_list_an_existing_services_models_without_copying_the_credential(self):
+        self.enable()
+        ref=self.call(provider="DeepSeek",model="main",key="fixture")["assistant"]["model"]["ref"]
+        self.probe.return_value={"data":[{"id":"main"},{"id":"second"},{"id":"second"},None,
+                                        {"id":"illegal name"},{"id":25}]}
+        result=self.call("compatible-models",ref=ref,url="https://ignored.invalid")
+        self.assertEqual(result,{"models":["main","second"]})
+        self.assertEqual(self.probe.call_args.args,(studio.providers["DeepSeek"]+"/models",))
+        self.assertEqual(self.probe.call_args.kwargs["headers"],{"Authorization":"Bearer fixture"})
+        self.vault.assert_called_with(ref)
+        with self.assertRaisesRegex(studio.Issue,"api.credential_missing"):
+            self.call("compatible-models",ref="unknown")
+        self.probe.return_value={"data":None}
+        with self.assertRaisesRegex(studio.Issue,"api.model_list_failed"):
+            self.call("compatible-models",ref=ref)
+        self.probe.return_value={"choices":[{"message":{"content":"ok"}}]}
+        routes=self.call(role="workbench",provider="DeepSeek",ref=ref,model="manually-entered")["assistant"]
+        self.assertEqual(routes["routes"]["workbench"]["id"],"manually-entered")
+        self.assertEqual(set(routes["refs"]),{ref})
+
     def test_pin_main_survives_change_and_relay_uses_original_binding(self):
         self.enable()
         self.call(provider="deepseek",model="first",key="fixture")

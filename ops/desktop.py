@@ -222,6 +222,9 @@ def handle(db,action,f,origin="web",*,followup=None):
         require(not db.execute("""SELECT 1 FROM followups f JOIN jobs j ON f.job=j.id
                 WHERE j.device=? AND f.state='pending'""",(key,)).fetchone(),"api.wait_task")
         db.execute("DELETE FROM desktop WHERE slot=1 AND fingerprint=? AND code=?",(key,f["code"]))
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='resource_references'").fetchone():
+            import resources,studio
+            resources.bind(db,studio.avatar_slot(avatar_id(d)),None)
         return {}
     d=device(db)
     require(d,"api.local")

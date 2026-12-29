@@ -15,6 +15,7 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 .siteHint{margin:9px 0 18px;line-height:1.6;overflow-wrap:anywhere}
 #siteImpact{margin-top:10px;padding:10px 12px;border-radius:10px;background:#fff4da;color:#795017;font-size:13px;line-height:1.55;overflow-wrap:anywhere}
 #siteStatus{font-size:13px;line-height:1.55;height:3.1em;overflow:auto;overflow-wrap:anywhere;margin:10px 0;color:var(--secondary)}
+#siteStatus:empty,#certHint:empty{display:none}
 #siteStatus.siteUnverified{height:auto;color:#815018}
 #siteStatus:has(progress){color:var(--blue)}
 .siteProtocol{display:flex;align-items:center;justify-content:space-between;gap:12px}
@@ -25,7 +26,37 @@ input:focus,select:focus{border-color:#5178ed;box-shadow:0 0 0 3px #3a69ff12}
 #certOptions>label{margin-top:12px}
 #certHint{margin-bottom:10px}
 #siteSetup .actions{margin-top:14px}
-#certList{overflow-wrap:anywhere}
+
+#certImport{margin-top:8px}
+#certImport .certButton{max-width:100%;min-height:36px;margin:0}
+.certDialog{width:min(480px,calc(100% - 28px));max-height:calc(100dvh - 24px);padding:0;border:1px solid var(--line);border-radius:17px;color:#132745;box-shadow:0 22px 84px #13254e33}
+.certDialog::backdrop{background:#10254c52;backdrop-filter:blur(3px)}
+.certHeader,.certFooter{padding:14px 20px;display:flex;align-items:center;justify-content:space-between;gap:10px;background:#fff}
+.certHeader{border-bottom:1px solid var(--line)}
+.certHeader h2{margin:0;font-size:19px}
+.certBody{padding:16px 20px}
+.certFooter{position:sticky;bottom:0;z-index:1;justify-content:flex-end;border-top:1px solid var(--line)}
+#certDialog button{margin:0}
+#certDialog .certIcon{height:32px;min-width:32px;min-height:32px;font-size:22px;color:#3c5a84}
+#certDialog .certIcon:hover{background:#edf3ff;color:#214dcb}
+.certDrop{display:flex;width:100%;min-height:76px;margin-top:9px!important;padding:12px;gap:12px;background:#f5f8ff;border:1px dashed #a9bdf0;color:var(--blue)}
+.certDrop:hover,.certDrop.dragging{background:#edf3ff;border-color:var(--blue)}
+.certDrop svg{width:23px;height:23px;flex:none}
+.certDrop small{display:block;margin:3px 0 0;color:var(--secondary)}
+#certList{list-style:none;padding:0;margin:0;min-height:86px;max-height:86px;overflow:auto;scrollbar-gutter:stable}
+#certList li{display:flex;align-items:center;justify-content:space-between;gap:8px;min-height:42px;border-bottom:1px solid var(--line);font-size:14px}
+#certList span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.certNotice{margin:9px 0 0;color:var(--secondary);font-size:13px;line-height:1.5}
+#certMessage{margin:9px 0 0;color:#a7312f;font-size:14px;line-height:1.45}
+.fieldHelpRow{display:flex;align-items:center;gap:7px;font-weight:600}
+.fieldHelp{position:relative;display:inline-flex;align-items:center;vertical-align:middle}
+button.helpDot{width:18px;height:18px;min-height:18px;border-radius:50%;font-size:11px;line-height:1;border:1px solid #7189b0;color:#4265a3;font-weight:600}
+.helpDot:focus-visible{outline:2px solid var(--blue);outline-offset:2px}
+.helpText{display:none;pointer-events:none;position:absolute;z-index:3;top:100%;left:-45px;width:min(245px,72vw);margin-top:6px;padding:9px 12px;border-radius:8px;color:white;background:#193153;box-shadow:0 8px 24px #192e5532;line-height:1.6;font-size:13px;font-weight:400}
+.fieldHelp:focus-within:not([data-tapped=off]) .helpText,.fieldHelp[data-tapped=on] .helpText{display:block}
+@media(hover:hover){.fieldHelp:hover:not([data-tapped=off]) .helpText{display:block}}
+@media (max-height:560px){.certHeader,.certFooter{padding:8px 16px}.certBody{padding:9px 16px}}
+
 #siteSettings,#certExport{max-width:560px}
 #certList button,#certLinks{overflow-wrap:anywhere;max-width:100%}
 #certOptions{margin-bottom:9px}
@@ -140,7 +171,7 @@ input[aria-invalid=true]{border-color:#d74e40}
 .confirmBox{width:min(420px,92vw);padding:26px;border:none;border-radius:20px;color:#13213e;box-shadow:0 16px 70px #1229582b}
 .confirmBox::backdrop{background:#12254459}
 .confirmBox h2{margin:0;line-height:1.45;font-size:19px}
-.confirmBox p,#wxTip:not([hidden]){display:block;color:#506585;line-height:1.65;margin:12px 0}
+.confirmBox p{display:block;color:#506585;line-height:1.65;margin:12px 0}
 .confirmBox p{white-space:pre-line;overflow-wrap:anywhere}
 .confirmBox form>div{display:flex;gap:12px;justify-content:flex-end;margin-top:24px}
 input.secretField{-webkit-text-security:disc}

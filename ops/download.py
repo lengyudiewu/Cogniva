@@ -10,11 +10,16 @@ import urllib.request
 
 BLOCK = 256 * 1024
 
-def digest(path):
+def digest(path, verify=None):
     with path.open("rb") as f:
         h = hashlib.sha256()
+        if verify:
+            total = path.stat().st_size
+            verify(0, total)
         for chunk in iter(lambda: f.read(1024 * 1024), b""):
             h.update(chunk)
+            if verify:
+                verify(f.tell(), total)
         return h.hexdigest()
 
 def manifest(path, chunk_size):
@@ -25,7 +30,7 @@ def manifest(path, chunk_size):
 class NoRange(Exception):
     pass
 
-def fetch(url, target, meta, workers, update, notify=print):
+def fetch(url, target, meta, workers, update, notify=print, verify=None):
     """Store verified chunks on disk until the entire file has passed SHA-256."""
     total, size, hashes = meta["size"], meta["chunk"], meta["parts"]
     if not url.startswith("https://") or size <= 0 or total <= 0 or len(hashes) != (total + size - 1) // size:
@@ -131,7 +136,7 @@ def fetch(url, target, meta, workers, update, notify=print):
             for path in chunks:
                 with path.open("rb") as input_stream:
                     shutil.copyfileobj(input_stream, out, BLOCK)
-    if partial.stat().st_size != total or digest(partial) != meta["sha256"]:
+    if partial.stat().st_size != total or digest(partial, verify) != meta["sha256"]:
         raise RuntimeError("下载校验失败，未启用")
     partial.replace(target)
     for path in chunks:

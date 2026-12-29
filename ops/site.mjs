@@ -33,22 +33,26 @@ if (process.env.COGNIVA_SITE === '1') {
   })
 }
 
-// The pinned Paperclip runner has two serverInfo literals (SDK initialize
-// and per-request discovery). The same preload runs in built and cached images.
-const runnerBrand = registerHooks({
+// Brand the pinned agent connection. Keep the protocol identifier and personal MCP profile.
+registerHooks({
   load(url, context, nextLoad) {
     const mod = nextLoad(url, context)
-    if (!url.endsWith('/node_modules/@paperclipai/server/dist/routes/public-mcp.js')) return mod
-    runnerBrand.deregister()
-    if (createHash('sha256').update(mod.source).digest('hex') !== '7351ce712def6bf54264405d7993d0759c1b9c2835895ed60780570e4adc6d38') {
-      console.warn('Cogniva: unrecognized Paperclip MCP route, keeping native icons')
+    const route=url.endsWith('/node_modules/@paperclipai/server/dist/routes/public-mcp.js')
+    const discovery=url.endsWith('/node_modules/@paperclipai/server/dist/services/public-mcp/discovery.js')
+    if (!route && !discovery) return mod
+    const expected=route ? '7351ce712def6bf54264405d7993d0759c1b9c2835895ed60780570e4adc6d38' :
+      '614cde218dd6eb837f3f1121cbf555068a0b6802d8cdda7e93efe4f1bc7d931c'
+    if (createHash('sha256').update(mod.source).digest('hex') !== expected) {
+      console.warn('Cogniva: unrecognized Paperclip MCP module, keeping native branding')
       return mod
     }
+    const source=mod.source.toString()
+    if (discovery) return {...mod, source: source.replace('dot ? "Paperclip agent" : "Paperclip"', 'dot ? "知衍" : "Paperclip"')}
     const info = '{ name: "paperclip", version: "0.1.0" }'
-    const branded = `(agentConnection ? { ...${info}, icons: [
+    const branded = `(agentConnection ? { ...${info}, title: "知衍", icons: [
       { src: oauth.config.origin + "/cogniva-3126ce85dab1.png", mimeType: "image/png", sizes: ["256x256"] },
       { src: oauth.config.origin + "/cogniva.svg?v=3126ce85dab1", mimeType: "image/svg+xml", sizes: ["any"] }
     ] } : ${info})`
-    return {...mod, source: mod.source.toString().replaceAll(info, branded)}
+    return {...mod, source: source.replaceAll(info, branded)}
   }
 })

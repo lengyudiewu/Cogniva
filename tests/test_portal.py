@@ -121,6 +121,7 @@ class Workspace(unittest.TestCase):
 
     def test_sparse_activity_and_pending_cross_window(self):
         desktop.init(self.db)
+        portal.cloud.delivery_schema(self.db)
         c=dict(company="fake")
         tasks=[portal.issue(dict(id=str(i),title="T",status="todo",
                 createdByAgentId="a" if i in (*range(10),999,1000) else None,
@@ -157,6 +158,8 @@ class Workspace(unittest.TestCase):
                 self.assertEqual(native.call_count,1)
 
     def test_pending_sources_fail_independently_and_paginate(self):
+        desktop.init(self.db)
+        portal.cloud.delivery_schema(self.db)
         self.db.executescript("CREATE TABLE owner(zone); INSERT INTO owner VALUES('UTC'); CREATE TABLE external_members(agent,name)")
         studio.dbinit(self.db)
         tasks=[portal.issue(dict(id=str(i),title="Task",status="todo",assigneeUserId="me")) for i in range(21)]
@@ -230,6 +233,35 @@ class Workspace(unittest.TestCase):
             self.assertEqual(listing.call_args.args[2:3],("owner",))
             self.assertEqual(result["knowledge"],[hit])
             self.assertIn("OpenViking",result["missing"])
+
+    def test_dashboard_excludes_private_chats_even_in_older_results(self):
+        desktop.init(self.db)
+        portal.cloud.delivery_schema(self.db)
+        self.db.execute("INSERT INTO jobs(id, issue, origin) VALUES ('local','codex','web')")
+        self.db.execute("INSERT INTO dot_delivery(issue,after_id,target,bot) VALUES('legacy','test','test','bot')")
+        for origin,uid in [('direct','grok'),('direct','dot'),('delegate','real')]:
+            self.db.execute("INSERT INTO member_requests(request,scope,issue,receipt,signature) VALUES(?,?,?,?,?)",
+                            (uid,origin,uid,uid,'fake'))
+        rows=[portal.issue(dict(id=uid,createdByAgentId='a',assigneeAgentId='b',
+                    title='Same title',status='done',completedAt=portal.utc(time.time())))
+              for uid in ['grok','codex','real','dot','legacy','unmarked']]
+        with patch.object(portal,'pending_sources',return_value=([],[],[],False)), \
+             patch.object(portal,'pages',return_value=(rows[:3],False)), \
+             patch.object(portal,'work',return_value=rows),patch.object(portal,'labels',return_value={}), \
+             patch.object(portal,'roster',return_value=[]),patch.object(desktop,'pc',return_value=[]), \
+             patch.object(portal,'prefs',return_value={'seats':[]}):
+            data=portal.overview(self.db,'UTC',{},dict(company='test'))['metrics']
+        self.assertEqual({r['id'] for r in data['results']},{'real','unmarked'})
+        self.assertEqual(sum(data['trend']),1)
+
+    def test_older_task_after_a_full_page_of_archived_chats(self):
+        desktop.init(self.db)
+        portal.cloud.delivery_schema(self.db)
+        self.db.executemany("INSERT INTO member_chat_layout(company,agent,issue,archived) VALUES('test','bot',?,1)",
+                            [(str(i),) for i in range(100)])
+        rows=[dict(id=str(i),at="",title="Same title") for i in range(101)]
+        with patch.object(portal,'work',side_effect=lambda c,offset,limit,**kw:rows[offset:offset+limit]):
+            self.assertEqual(portal.recent_tasks(self.db,{},[]),rows[100:])
 
     def test_old_result_does_not_inflate_joint_activity(self):
         dates=meter.days("UTC",7,"2026-12-27")

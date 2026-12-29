@@ -77,9 +77,9 @@ certificate_limit
         # Run the original fragment with in-process shell doubles only.
         script = (ROOT / "install.sh").read_text("utf8")
         fragment = script[script.index("    if [[ -z $prior ]]; then"):script.index("    begin 3 识别访问地址")]
-        harness = """
+        harness = script[script.index("boot_run() {"):script.index("quiet() {")] + """
 set -eu
-dir=. prior=existing pending= engine=off
+dir=. work=. prior=existing pending= engine=off
 die(){ exit 31; }
 begin(){ :; }
 checkpoint(){ :; }

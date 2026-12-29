@@ -6,8 +6,8 @@ case "${COGNIVA_LANG:-${LC_ALL:-${LANG:-}}}" in
     *) lang=zh ;;
 esac
 export COGNIVA_LANG=$lang LC_ALL=C.UTF-8
-version=v0.3.0-preview.14
-checksum=84fc964ab1345cd128584a9dff2bb661a5050fc492898c0b80b9d3c9192ab70f
+version=v0.3.0-preview.15
+checksum=04247b820d7d40f9876486181bcdba349cd12e07a8c555e45bcb8779d06b5d44
 repo=https://github.com/lengyudiewu/Cogniva
 dir=/opt/cogniva
 work= log= watcher= label= hint= failed=1
@@ -41,6 +41,7 @@ die() { hint=$(msg "$1" "$2"); exit 1; }
 # Before the package exists, match the column stops in install_view._parent.
 bootstrap_line() {
     local i=$1 text=$2 done=$3 w=$4 size=20 col=20 gap='  ' bar status
+    local tick=${5:-} pct=${6:-} phase=${7:-} extra=${8:-}
     local short=('' System Runtime Address Cogniva)
     [[ $lang != en ]] || col=28
     if ((w<64)); then
@@ -52,8 +53,37 @@ bootstrap_line() {
     if [[ $lang == en ]] && ((3+${#text}>col)); then text=${short[i]}; fi
     local cells=${#text}
     [[ $lang == en ]] || cells=$((cells*2))
+    if ((col<3+cells)); then
+        if [[ $lang == en ]]; then text=${text:0:col-3}; cells=${#text}
+        else text=${text:0:(col-3)/2}; cells=$((${#text}*2)); fi
+    fi
     if ((done)); then bar='████████████████████'; status=$(msg 已完成 Done)
     else bar='····················'; status=$(msg 运行中 Running); fi
+    if [[ $tick ]]; then
+        local pos end=$((size-1)) fill room=$((w-col-size-2-2*${#gap}))
+        if [[ $phase ]]; then status=$phase; fi
+        if [[ $status == Download && $room -lt 8 ]]; then status=Pull; fi
+        fill=0
+        if [[ $pct ]]; then
+            fill=$((size*pct/100))
+            local solid='████████████████████'
+            bar="${solid:0:fill}${bar:fill}"
+            if ((room>=14)); then status+=" $pct%"; else status="$pct%"; fi
+        fi
+        if ((fill<end)); then
+            end=$((end-fill))
+            pos=$((tick%(2*end)))
+            if ((pos>end)); then pos=$((2*end-pos)); fi
+            pos=$((pos+fill))
+            bar="${bar:0:pos}●${bar:pos+1}"
+        fi
+        if [[ $extra ]]; then
+            local available=$((room-${#status}-2))
+            if [[ $lang != en ]]; then available=$((available-3)); fi
+            if ((available<${#extra})); then extra=${extra%%  *}; fi
+            if ((available>=${#extra})); then status+="  $extra"; fi
+        fi
+    fi
     printf '%d. %s%*s%s[%s]%s%s' "$i" "$text" "$((col-3-cells))" '' "$gap" "${bar:0:size}" "$gap" "$status"
 }
 bootstrap_title() {
@@ -84,11 +114,10 @@ begin() {
             bootstrap_title
             printf '\n'
         elif ((boot_tty)); then
-            printf '\r\033[%dA\033[K' "$(($1-1))"
-            bootstrap_title
-            printf '\r\033[%dB\033[K' "$(($1-1))"
-            bootstrap_line "$(($1-1))" "$boot_label" 1 "$boot_width"
-            if (($1<5)); then printf '\n'; else printf '\r'; fi
+            local up=$(($1-1))
+            printf '\r\033[%dA%s\033[K\r\033[%dB%s\033[K\r' "$up" "$(bootstrap_title)" "$up" \
+                "$(bootstrap_line "$up" "$boot_label" 1 "$boot_width")"
+            if (($1<5)); then printf '\n'; fi
         fi
         if (($1<=4)); then
             boot_label=$label
@@ -109,19 +138,80 @@ logged() {
         -e '/(password|secret|token|cookie|authorization|api[_-]?key|credential|密码|私钥|密钥)/Id' \
         -e 's#(https?://)[^ /]+@#\1[hidden]@#g;s#\?[^ ]+#?[hidden]#g' >>"$log"
 }
-quiet() {
-    local rc
+bootstrap_wait() {
+    local tick=0 rc last=$SECONDS pct phase extra bytes total start=$SECONDS line kind value previous=
+    # The command owns the write end until it exits. No background painter survives a prompt.
+    while :; do
+        if IFS= read -r -t 0.2 _; then continue; else rc=$?; fi
+        if ((rc<=128)); then break; fi
+        if ((SECONDS!=last)); then
+            last=$SECONDS
+            printf '\r\033[%dA%s\r\033[%dB' "$boot_step" "$(bootstrap_title)" "$boot_step"
+        fi
+        pct= phase=${boot_phase:-} extra=
+        if [[ ${boot_source:-} == archive && -f $archive ]]; then
+            bytes=$(stat -c %s "$archive" 2>/dev/null || echo 0)
+            total=
+            if [[ -f $work/length ]]; then read -r total <"$work/length" || :; fi
+            extra="$((bytes/1048576)) MiB"
+            if [[ $total =~ ^[1-9][0-9]{0,15}$ ]] && ((bytes<=total)); then
+                pct=$((100*bytes/total))
+                extra="$((bytes/1048576))/$((total/1048576)) MiB"
+            fi
+            if ((last>start)); then extra+="  $((bytes/1024/(last-start))) KiB/s"; fi
+        elif [[ ${boot_source:-} == apt && -s $work/apt ]]; then
+            line=$(tail -n 1 "$work/apt")
+            IFS=: read -r kind _ value _ <<<"$line"
+            if [[ $kind == dlstatus || $kind == pmstatus ]] && [[ $value =~ ^([0-9]{1,3})([.][0-9]+)?$ ]]; then
+                value=$((10#${BASH_REMATCH[1]}))
+                if ((value<=100)); then pct=$value; fi
+                if [[ $kind == dlstatus ]]; then phase=$(msg 下载中 Download)
+                else phase=$(msg 安装中 Install); fi
+            fi
+        fi
+        line=$(bootstrap_line "$boot_step" "${boot_label:-}" 0 "$boot_width" "$tick" "$pct" "$phase" "$extra")
+        if [[ $line != "$previous" ]]; then
+            printf '\r%s\033[K\r' "$line"
+            previous=$line
+        fi
+        tick=$((tick+1))
+    done
+}
+boot_run() {
     if [[ ${boot_tty:-0} == 1 && $boot_step -le 4 ]]; then
-        # logged writes to the file. Its pipe stays open until the command exits.
-        # pipefail preserves that command's result, including a download error.
-        logged "$@" | while :; do
-            if IFS= read -r -t 5 _; then continue; else rc=$?; fi
-            if ((rc<=128)); then break; fi
-            printf '\r\033[%dA\033[K%s\r\033[%dB' "$boot_step" "$(bootstrap_title)" "$boot_step"
-        done
+        "$@" | bootstrap_wait
     else
-        logged "$@"
+        "$@"
     fi
+}
+docker_probe() {
+    docker "$@" </dev/null >/dev/null 2>&1
+}
+docker_query() {
+    docker "$@" </dev/null >"$work/query"
+}
+quiet() {
+    boot_run logged "$@"
+}
+apt_run() {
+    local boot_source=apt
+    quiet apt-get -o APT::Status-Fd=3 "$@" 3>"$work/apt"
+}
+archive_download() {
+    local code= field value
+    # Keep only the final 200 response size. Redirect locations may contain signed URLs.
+    curl -D - "$@" | while IFS=$' \t\r' read -r field value _; do
+        case ${field,,} in
+            http/*) code=$value; : >"$work/length" ;;
+            content-length:)
+                if [[ ${code:-} == 200 && $value =~ ^[1-9][0-9]{0,15}$ ]]; then
+                    printf '%s\n' "$value" >"$work/length"
+                fi ;;
+        esac
+    done
+}
+lookup_address() {
+    curl -4fsS --max-time 8 --noproxy '*' "$1" 2>>"$log" | public_ip >"$work/ip"
 }
 public_ip() {
     python3 -I -B -c 'import ipaddress,sys
@@ -308,37 +398,39 @@ main() {
     umask 022
     export DEBIAN_FRONTEND=noninteractive NEEDRESTART_MODE=l COMPOSE_DISABLE_ENV_FILE=1 COMPOSE_IGNORE_ORPHANS=1 DOCKER_BUILDKIT=1
     begin 2 准备运行环境 "Prepare runtime" '请检查软件源和 Docker 服务' 'Check apt and Docker.'
-    if ! command -v python3 >/dev/null || ! docker compose version >/dev/null 2>&1 || ! docker buildx version >/dev/null 2>&1; then
-        quiet apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 update
+    if ! command -v python3 >/dev/null || ! boot_run docker_probe compose version || ! boot_run docker_probe buildx version; then
+        apt_run -o Acquire::Retries=3 -o Acquire::http::Timeout=60 update
         local packages=(ca-certificates curl python3)
         if ! command -v docker >/dev/null; then packages+=(docker.io); fi
-        if ! docker compose version >/dev/null 2>&1; then
+        if ! boot_run docker_probe compose version; then
             if dpkg-query -W docker-ce-cli >/dev/null 2>&1; then packages+=(docker-compose-plugin)
             else packages+=(docker-compose-v2); fi
         fi
-        if ! docker buildx version >/dev/null 2>&1; then
+        if ! boot_run docker_probe buildx version; then
             if dpkg-query -W docker-ce-cli >/dev/null 2>&1; then packages+=(docker-buildx-plugin)
             else packages+=(docker-buildx); fi
         fi
-        quiet apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 --no-remove install -y "${packages[@]}"
+        apt_run -o Acquire::Retries=3 -o Acquire::http::Timeout=60 --no-remove install -y "${packages[@]}"
     fi
-    docker info >/dev/null 2>&1 || quiet systemctl enable --now docker
+    boot_run docker_probe info || quiet systemctl enable --now docker
     quiet docker compose version
     quiet docker buildx version
     export COGNIVA_EXISTING_EDGE=0
     if [[ -n $prior && -n $pending ]]; then
         # A live site must never be replaced by an unconfirmed setup.
         local status
-        status=$(docker ps -a --filter label=com.docker.compose.project=cogniva --filter label=com.docker.compose.service=ingress --format '{{.State}}') ||
+        boot_run docker_query ps -a --filter label=com.docker.compose.project=cogniva --filter label=com.docker.compose.service=ingress --format '{{.State}}' ||
             die '无法核对 HTTPS 入口状态，请检查 Docker。' 'Cannot check HTTPS status. Check Docker.'
+        status=$(<"$work/query")
         if [[ -n $status && $status != created ]]; then
             pending=
             export COGNIVA_EXISTING_EDGE=1
         elif [[ $pending == first-ip ]]; then
             # Even with no container, a previous ingress may have served TLS.
             local existing_tls
-            existing_tls=$(docker volume ls -q --filter name='^cogniva_tls$') ||
+            boot_run docker_query volume ls -q --filter name='^cogniva_tls$' ||
                 die '无法核对证书卷。' 'Cannot check the certificate volume.'
+            existing_tls=$(<"$work/query")
             if [[ -n $existing_tls ]]; then
                 pending=
                 export COGNIVA_EXISTING_EDGE=1
@@ -349,7 +441,7 @@ main() {
     if [[ -n $pending ]] && ! public_ip <<<"$domain" >/dev/null; then domain=; fi
     if [[ -z $domain ]]; then
         for service in https://api.ipify.org https://checkip.amazonaws.com; do
-            if ip=$(curl -4fsS --max-time 8 --noproxy '*' "$service" 2>>"$log" | public_ip); then
+            if boot_run lookup_address "$service" && read -r ip <"$work/ip"; then
                 domain=$ip; break
             fi
         done
@@ -367,14 +459,16 @@ main() {
     if [[ $package_ready == 0 ]]; then
         if [[ -z $prior ]]; then
             local volumes
-            volumes=$(docker volume ls -q --filter name='^cogniva_') || die '无法核对已有数据卷。' 'Cannot check existing volumes.'
+            boot_run docker_query volume ls -q --filter name='^cogniva_' || die '无法核对已有数据卷。' 'Cannot check existing volumes.'
+            volumes=$(<"$work/query")
             [[ -z $volumes ]] || die '检测到已有数据卷，请先恢复原目录' 'Restore the matching installation.'
         fi
         archive=$work/archive.tgz
-        quiet curl --connect-timeout 15 --max-time 900 --speed-limit 1024 --speed-time 60 --retry-max-time 1800 --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r14.tar.gz" -o "$archive"
-        printf '%s  %s\n' "$checksum" "$archive" | sha256sum --check --status - || die '安装包校验未通过' 'Checksum mismatch.'
+        boot_source=archive boot_phase=$(msg 下载中 Download) quiet archive_download --connect-timeout 15 --max-time 900 --speed-limit 1024 --speed-time 60 --retry-max-time 1800 --proto '=https' --proto-redir '=https' -fsSL --retry 4 "$repo/releases/download/$version/cogniva-linux-amd64-r15.tar.gz" -o "$archive"
+        printf '%s  %s\n' "$checksum" "$archive" >"$work/checksum"
+        boot_phase=$(msg 校验中 Check) quiet sha256sum --check --status "$work/checksum" || die '安装包校验未通过' 'Checksum mismatch.'
         mkdir -m 700 "$work/app"
-        quiet tar -xzf "$archive" -C "$work/app" --no-same-owner
+        boot_phase=$(msg 解压中 Unpack) quiet tar -xzf "$archive" -C "$work/app" --no-same-owner
         printf '%s %s\n%s\n' "$version" "$domain" "$checksum" >"$work/app/.release"
         if [[ -n $prior ]]; then
             hint="$(msg '请检查旧版文件或备份目录' 'Check the previous files or backup directory.')"
@@ -397,6 +491,7 @@ main() {
     if [[ $COGNIVA_HTTPS_PORT != 443 ]]; then export COGNIVA_ORIGIN="$COGNIVA_ORIGIN:$COGNIVA_HTTPS_PORT"; fi
     export COGNIVA_PAPERCLIP_ORIGIN="$COGNIVA_ORIGIN" COGNIVA_PROGRESS="$work/progress"
     begin 5 安装组件 "Install components" '检查网络、磁盘和服务日志' 'Check the log, disk space and registry access.'
+    printf '{"step":5}\n' >"$work/progress"
     COGNIVA_BOOTSTRAP=$boot_tty python3 -IBu ops/install_view.py watch "$work/progress" "$SECONDS" "$lang" </dev/null 9>&- &
     watcher=$!
     if ! quiet python3 -I -B install.py; then

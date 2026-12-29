@@ -49,6 +49,35 @@ class AssistantOptions(unittest.TestCase):
             return json.loads((self.home/folder/"config.yaml").read_text(encoding="utf8"))
         return profile("."),profile("profiles/workbench"),profile("profiles/team")
 
+    def test_independent_owner_personalization(self):
+        def update(**fields):
+            studio.handle(self.db,{"step":"home"},"profile",
+                          dict(name="Leaf",call="River",style="Personal-only",**fields))
+            self.apply()
+            def soul(folder):
+                return (self.home/folder/"SOUL.md").read_text("utf8")
+            personal,work,team=map(soul,(".","profiles/workbench","profiles/team"))
+            for text in (personal,work):
+                self.assertIn("River",text)
+            for marker in ("Leaf","Personal-only"):
+                self.assertIn(marker,personal)
+                self.assertNotIn(marker,work)
+            for marker in ("Orbit","Work-only"):
+                self.assertNotIn(marker,personal)
+            for marker in ("Leaf","Orbit","River","Personal-only","Work-only"):
+                self.assertNotIn(marker,team)
+            self.assertIn("managing Cogniva",work)
+            self.assertIn("workspace_status",work)
+            return work
+        self.assertIn("concise and professional",update())
+        work=update(workName="Orbit",workStyle="Work-only")
+        self.assertIn("Orbit",work)
+        self.assertIn("Work-only",work)
+        self.assertEqual(update(),work)  # Older clients omit workspace preferences.
+        self.assertIn("concise and professional",update(workStyle=" "))
+        with self.assertRaises(studio.Issue):
+            update(workStyle="x"*1601)
+
     def test_native_scopes_and_restore(self):
         studio.activate(self.db,self.cfg)
         baseline=self.apply()

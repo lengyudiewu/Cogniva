@@ -255,7 +255,7 @@ class Test(unittest.TestCase):
     def test_avatar_and_activation(self):
         studio.save(self.db,dict(active=True,model=dict(id="local"),profile=dict(name="keep",call="",style="")))
         settings=dict(profile=dict(avatar="/avatar-01.svg",name="new",call="昵称",style="短句"),
-                      workAvatar="/motion-cloud.svg")
+                      workAvatar="/motion-cloud.svg",workStyle="简短")
         with patch.object(studio,"write") as write:
             local.settings(self.db,settings,local.Result(False))
             write.assert_not_called()
@@ -263,6 +263,11 @@ class Test(unittest.TestCase):
             cfg=studio.config(self.db)
             self.assertEqual(cfg["profile"],dict(name="keep",call="昵称",style="短句",avatar="/avatar-01.svg"))
             self.assertEqual(cfg["workAvatar"],settings["workAvatar"])
+            self.assertEqual(write.call_args.args[1]["workStyle"],settings["workStyle"])
+            knowledge.bookmarks(self.db)
+            with patch.object(parcels,"store") as store:
+                parcels.preferences(None,self.db)
+                self.assertEqual(store.call_args.args[2]["workStyle"],settings["workStyle"])
             self.assertEqual(write.call_args.args[1]["rev"],cfg["rev"])
             self.assertEqual(write.call_args.args[1]["model"],dict(id="local"))
             local.settings(self.db,settings,local.Result(True))

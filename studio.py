@@ -29,6 +29,8 @@ def ensure(value,msg):
     if not value: raise Issue(msg)
 
 def dbinit(db):
+    import resources
+    resources.init(db)
     db.executescript("""
     CREATE TABLE IF NOT EXISTS member_avatars(identity TEXT PRIMARY KEY, avatar TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS studio(id INTEGER PRIMARY KEY CHECK(id=1), config TEXT NOT NULL);
@@ -100,7 +102,7 @@ def reconcile(db):
     if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
     if db.execute("SELECT 1 FROM pending_runtime").fetchone():
         cfg=config(db)
-        job={k:cfg[k] for k in ("active","profile","workName","model","rev","channels","homes",
+        job={k:cfg[k] for k in ("active","profile","workName","workStyle","model","rev","channels","homes",
                                 "routes","recall","assistantOptions","channelRefs","bindings") if k in cfg}
         job["zone"]=db.execute("SELECT zone FROM owner").fetchone()[0]
         write("job.json",job)
@@ -289,6 +291,22 @@ def model(db,cfg,data):
         vault(ref,key)
         refs[ref]={"label":data.get("label","").strip()[:45] or provider+" · "+ref[:4],"url":endpoint}
     return dict(provider=provider,id=name,url=endpoint,ref=ref)
+
+def compatible_model_ids(cfg,ref):
+    ensure(isinstance(ref,str),"api.credential_missing")
+    endpoint=cfg.get("refs",{}).get(ref,{}).get("url")
+    ensure(endpoint,"api.credential_missing")
+    try:
+        result=http(endpoint+"/models",headers={"Authorization":"Bearer "+vault(ref)})
+        rows=result["data"]
+        if not isinstance(rows,list):raise ValueError
+        names=dict.fromkeys(name for row in rows if isinstance(row,dict)
+                            and isinstance(name:=row.get("id"),str)
+                            and 0<len(name)<=160 and name.isprintable()
+                            and not any(c.isspace() for c in name))
+        return {"models":list(names)[:500]}
+    except (OSError,ValueError,KeyError,TypeError):
+        raise Issue("api.model_list_failed") from None
 
 # Hermes v1.1 task names. Keep fallback separate from the native auxiliary map.
 roles=("workbench","fallback","vision","title_generation","compression","memory_query_rewrite","background_review",
@@ -845,6 +863,39 @@ def validate_avatar(src):
     ensure(isinstance(src,str) and (not src or src in AVATARS or
         (len(src)<240000 and re.fullmatch(r"data:image/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+",src))),"api.avatar_size")
 
+def avatar_slot(key):
+    if key=="work":return "workbench"
+    if key=="personal":return key
+    return "member:"+key.replace(":","_",1)
+
+def raster_type(raw):
+    if raw.startswith(b"\x89PNG\r\n\x1a\n"):return "image/png"
+    if raw.startswith(b"\xff\xd8\xff"):return "image/jpeg"
+    if raw[:4]==b"RIFF" and raw[8:12]==b"WEBP":return "image/webp"
+    if raw[:6] in (b"GIF87a",b"GIF89a"):return "image/gif"
+    return None
+
+def link_avatar(db,key,src,selection=None):
+    # Keep the crop portable. Only a library selection refers to an original.
+    import resources
+    slot=avatar_slot(key)
+    if not src.startswith("data:"):
+        resources.bind(db,slot,None)
+        return
+    if selection is None:return
+    ensure(isinstance(selection,str),"api.invalid")
+    if selection.isdecimal():
+        resources.bind(db,slot,int(selection))
+        return
+    ensure(selection=="upload","api.invalid")
+    try:raw=base64.b64decode(src.split(",",1)[1],validate=True)
+    except (ValueError,IndexError):raise Issue("api.avatar_size") from None
+    mime=raster_type(raw)
+    ensure(mime and src.startswith("data:"+mime+";"),"api.avatar_size")
+    suffix=mime.split("/")[1]
+    saved=resources.upload(db,"avatar-"+hashlib.sha256(raw).hexdigest()[:8]+"."+suffix,raw,"avatar")
+    resources.bind(db,slot,saved["id"])
+
 def member_identities(db):
     import desktop
     pc=desktop.device(db)
@@ -862,7 +913,7 @@ def avatar_state(db):
     return dict(avatarOptions=AVATARS,avatarIds=ids,avatars=photos)
 
 def update_avatar(db,row,d):
-    ensure(row["step"] in ("check","home") and set(d)=={"id","avatar"},"api.invalid")
+    ensure(row["step"] in ("check","home") and set(d)-{"resource"}=={"id","avatar"},"api.invalid")
     key,src=d["id"],d["avatar"]
     validate_avatar(src)
     if not db.in_transaction:db.execute("BEGIN IMMEDIATE")
@@ -876,6 +927,7 @@ def update_avatar(db,row,d):
         ensure(any(identity==key for _,identity in member_identities(db)),"api.connection_changed")
         if src:db.execute("INSERT OR REPLACE INTO member_avatars VALUES(?,?)",(key,src))
         else:db.execute("DELETE FROM member_avatars WHERE identity=?",(key,))
+    link_avatar(db,key,src,d.get("resource"))
     return {"ok":True}
 
 def handle(db,row,action,d):
@@ -889,6 +941,9 @@ def handle(db,row,action,d):
             raise Issue("api.operation_failed") from None
     if action=="info":
         return {"providers":providers,"catalog":read("catalog.json",{}),"roles":roles}
+    if action=="compatible-models":
+        ensure(row["step"] in ("model","roles","home"),"api.step")
+        return compatible_model_ids(cfg,d.get("ref",""))
     if action=="device":
         slug=d.get("provider")
         ensure(cfg.get("active") and read("catalog.json",{}).get(slug,{}).get("mode")=="device","api.device_auth")
@@ -924,6 +979,11 @@ def handle(db,row,action,d):
         for src in (avatar,work_avatar):validate_avatar(src)
         cfg["workAvatar"]=work_avatar
         cfg["workName"]=d.get("workName",cfg.get("workName","")).strip()[:28]
+        work_style=d.get("workStyle",cfg.get("workStyle",""))
+        ensure(isinstance(work_style,str) and len(work_style)<=1600,"api.format")
+        link_avatar(db,"personal",avatar,d.get("personalResource"))
+        link_avatar(db,"work",work_avatar,d.get("workResource"))
+        cfg["workStyle"]=work_style.strip()
         cfg["profile"]=dict(name=name,avatar=avatar,call=d.get("call","")[:50],style=d.get("style","")[:1600])
         activate(db,cfg,(row,"model"))
     elif action=="model":

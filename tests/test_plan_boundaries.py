@@ -139,6 +139,33 @@ class Boundaries(unittest.TestCase):
             self.collect("done","final")
             learn.assert_called_once()
 
+    def test_list_reads_sources_concurrently_and_retries_failed_history(self):
+        import threading
+        barrier=threading.Barrier(3,timeout=4)
+        def native(op):
+            self.assertEqual(op,"list")
+            barrier.wait()
+            return {"jobs":[]}
+        def health(cfg):
+            barrier.wait()
+            return {"online":True}
+        def ov(op,**kw):
+            if op=="compile/configs":
+                barrier.wait()
+                return dict(configs=[dict(synthesis.job_spec("analysis"),
+                    update_schedule=dict(frequency="daily"),auto_update=True)])
+            if failed:raise OSError()
+            return dict(runs=[dict(task_id="test",status="running",created_at=1)])
+        with patch.object(plans.locker,"read",return_value=True),patch.object(plans,"control",native), \
+             patch.object(studio,"report",health),patch.object(plans.viking,"Client",return_value=ov):
+            for failed in (True,False):
+                result=plans.handle(self.db,"list",{})
+                self.assertTrue(result["ready"])
+                self.assertEqual(result["limited"],failed)
+                row,=result["jobs"]
+                self.assertEqual(row.get("unconfirmed",False),failed)
+                self.assertEqual(row.get("busy",False),not failed)
+
     def test_native_failure_does_not_hide_compile(self):
         job=dict(id="compile:one",target=dict(kind="compile"),state="scheduled")
         with patch.object(plans.locker,"read",return_value=True),patch.object(plans,"control",side_effect=OSError),\
